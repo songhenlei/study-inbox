@@ -190,6 +190,7 @@ def sync_platform(platform: str):
         raise HTTPException(502, '适配器启动失败或输出无效') from None
     try:
         store.upsert_many(items)
+        store.prune_completed()
     except sqlite3.Error:
         raise HTTPException(503, '同步写入失败，请稍后重试') from None
     return {'synced': len(items), 'platform': platform}
