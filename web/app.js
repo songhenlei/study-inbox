@@ -38,6 +38,54 @@ let allTasks = [];
 let demoMode = false;
 const pendingTasks = new Set();
 const taskError = document.querySelector("#task-error");
+const networkError = document.querySelector("#network-error");
+const networkErrorText = document.querySelector("#network-error-text");
+const retryLoadButton = document.querySelector("#retry-load");
+const dismissErrorButton = document.querySelector("#dismiss-error");
+const CACHE_KEY = "study-inbox:last-tasks";
+let hasLoadedOnce = false;
+
+function saveCachedTasks(tasks) {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify(tasks));
+  } catch {
+    // Ignore storage quota or private-mode failures.
+  }
+}
+
+function loadCachedTasks() {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.every((task) => task && typeof task === "object" && !Array.isArray(task))) {
+      return parsed;
+    }
+  } catch {
+    // Ignore malformed cache.
+  }
+  return null;
+}
+
+function showNetworkError(text) {
+  if (!networkError || !networkErrorText) return;
+  networkErrorText.textContent = text;
+  networkError.hidden = false;
+}
+
+function hideNetworkError() {
+  if (!networkError) return;
+  networkError.hidden = true;
+}
+
+if (dismissErrorButton) {
+  dismissErrorButton.addEventListener("click", hideNetworkError);
+}
+if (retryLoadButton) {
+  retryLoadButton.addEventListener("click", () => {
+    checkConnection().then(loadTasks).catch(showLoadFailure);
+  });
+}
 document.querySelector("#export-calendar").onclick = () => {
   window.location.href = api + "/api/export/ics";
 };
@@ -193,7 +241,10 @@ function makeCard(task, now, editing = false, hideCourse = false) {
           await card.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, fill: "forwards" }).finished;
         }
         const updated = allTasks.find(item => item.id === task.id);
-        if (updated) updated.status = status;
+        if (updated) {
+          updated.status = status;
+          saveCachedTasks(allTasks);
+        }
       } catch (error) {
         taskError.textContent = `《${task.title}》状态更新失败（${error.message}），请重试。`;
       } finally {
@@ -218,6 +269,77 @@ function statePanel(title, detail, kind) {
   panel.setAttribute("role", "status");
   panel.append(element("h2", title), element("p", detail));
   return panel;
+}
+
+function makeSkeleton() {
+  const wrap = element("div", "", "skeleton-list");
+  wrap.setAttribute("role", "status");
+  wrap.setAttribute("aria-label", "正在读取事务");
+  wrap.append(element("span", "正在读取事务…", "sr-only"));
+  const widths = [
+    { title: "sk sk-title", meta: "sk sk-meta" },
+    { title: "sk sk-title sk-title-mid", meta: "sk sk-meta sk-meta-short" },
+    { title: "sk sk-title sk-title-short", meta: "sk sk-meta" }
+  ];
+  for (const spec of widths) {
+    const card = element("div", "", "skeleton-card");
+    card.setAttribute("aria-hidden", "true");
+    const content = element("div", "", "sk-content");
+    const body = element("div", "", "sk-body");
+    body.append(element("span", "", spec.title), element("span", "", spec.meta));
+    const actionsEl = element("div", "", "sk-actions");
+    actionsEl.append(element("span", "", "sk sk-btn"), element("span", "", "sk sk-btn sk-btn-sm"));
+    content.append(body, actionsEl);
+    card.append(element("span", "", "sk sk-tag"), content);
+    wrap.append(card);
+  }
+  return wrap;
+}
+
+function emptyStateConfig(filter, hasAnyTasks, view) {
+  const coursePrefix = view === "course" ? "课程视图下" : "";
+  if (filter === "all") {
+    return {
+      title: view === "course" ? "暂无课程事务" : "还没有学习事务",
+      detail: "连接学习平台同步，或手动导入第一条学习事务。",
+      actionLabel: "手动导入",
+      actionAttr: "import"
+    };
+  }
+  if (filter === "unsubmitted") {
+    if (hasAnyTasks) {
+      return {
+        title: "未交任务已清空",
+        detail: `${coursePrefix}当前所有任务都已完成，可切到「全部」或开启「显示已完成」回顾记录。`,
+        actionLabel: "查看全部事务",
+        actionAttr: "resetFilter"
+      };
+    }
+    return {
+      title: "暂无未交任务",
+      detail: "收件箱里还没有待办事务，同步平台或手动导入后会出现在这里。",
+      actionLabel: "手动导入",
+      actionAttr: "import"
+    };
+  }
+  if (filter === "week") {
+    return {
+      title: "未来 7 天没有截止任务",
+      detail: hasAnyTasks
+        ? `${coursePrefix}近期暂无紧迫截点，可以看看「更晚」安排或切到「全部」。`
+        : "同步平台或手动导入后，7 天内截止的任务会自动汇总到这里。",
+      actionLabel: hasAnyTasks ? "查看全部事务" : "手动导入",
+      actionAttr: hasAnyTasks ? "resetFilter" : "import"
+    };
+  }
+  return {
+    title: "没有待确认截止时间的任务",
+    detail: hasAnyTasks
+      ? `${coursePrefix}所有任务都已有明确截止时间，安排很清晰。`
+      : "缺少明确截止时间的任务会归类到这里，方便逐条核对。",
+    actionLabel: hasAnyTasks ? "查看全部事务" : "手动导入",
+    actionAttr: hasAnyTasks ? "resetFilter" : "import"
+  };
 }
 
 function filterTasks(tasks, now) {
@@ -482,26 +604,13 @@ function renderTasks(tasks) {
   const now = Date.now();
   updateControls(tasks, now);
 
-  if (!tasks.length) {
-    const empty = currentView === "course"
-      ? statePanel("暂无课程事务", "收件箱里还没有任何课程任务，可以同步或手动导入。", "empty")
-      : statePanel("收件箱为空", "可以手动导入第一条学习事务。", "empty");
-    const button = element("button", "手动导入");
-    button.type = "button";
-    button.dataset.import = "";
-    empty.append(button);
-    inbox.replaceChildren(empty);
-    return;
-  }
-
   const filtered = filterTasks(tasks, now);
-  if (!filtered.length) {
-    const empty = currentView === "course"
-      ? statePanel("当前筛选下没有课程事务", "可以切换筛选条件或显示已完成事务。", "empty")
-      : statePanel("当前筛选下没有事务", "可以切换筛选条件或显示已完成事务。", "empty");
-    const button = element("button", "查看全部事务");
+  if (!tasks.length || !filtered.length) {
+    const cfg = emptyStateConfig(currentFilter, tasks.length > 0, currentView);
+    const empty = statePanel(cfg.title, cfg.detail, "empty");
+    const button = element("button", cfg.actionLabel);
     button.type = "button";
-    button.dataset.resetFilter = "";
+    button.dataset[cfg.actionAttr] = "";
     empty.append(button);
     inbox.replaceChildren(empty);
     return;
@@ -728,6 +837,8 @@ async function syncTasks(items) {
     }
     if (succeeded) {
       allTasks = await taskList(await request(api + "/api/tasks"));
+      saveCachedTasks(allTasks);
+      hideNetworkError();
       renderTasks(allTasks);
       showStatus(allTasks, false);
     }
@@ -746,21 +857,43 @@ async function syncTasks(items) {
 
 async function loadTasks() {
   inbox.setAttribute("aria-busy", "true");
-  inbox.replaceChildren(statePanel("正在读取事务", "正在整理收件箱…", "loading"));
-  let tasks;
-  let demo = false;
+  if (!hasLoadedOnce) {
+    inbox.replaceChildren(makeSkeleton());
+  }
   try {
-    tasks = await taskList(await request(api + "/api/tasks"));
+    const tasks = await taskList(await request(api + "/api/tasks"));
+    allTasks = tasks;
+    demoMode = false;
+    hasLoadedOnce = true;
+    saveCachedTasks(tasks);
+    hideNetworkError();
+    renderTasks(allTasks);
+    showStatus(allTasks, false);
   } catch {
-    demo = true;
-    tasks = await loadSamples();
+    if (hasLoadedOnce) {
+      showNetworkError("无法连接本地服务（127.0.0.1:8788），已保留上次渲染的事务列表。");
+      return;
+    }
+    const cached = loadCachedTasks();
+    if (cached && cached.length) {
+      allTasks = cached;
+      demoMode = false;
+      hasLoadedOnce = true;
+      showNetworkError("无法连接本地服务（127.0.0.1:8788），已保留上次缓存的事务列表。");
+      renderTasks(allTasks);
+      showStatus(allTasks, false);
+      return;
+    }
+    const samples = await loadSamples();
+    allTasks = samples;
+    demoMode = true;
+    hasLoadedOnce = true;
+    showNetworkError("无法连接本地服务（127.0.0.1:8788），当前展示本地样例数据。");
+    renderTasks(allTasks);
+    showStatus(allTasks, true);
   } finally {
     inbox.setAttribute("aria-busy", "false");
   }
-  allTasks = tasks;
-  demoMode = demo;
-  renderTasks(allTasks);
-  showStatus(allTasks, demo);
 }
 
 function showLoadFailure() {

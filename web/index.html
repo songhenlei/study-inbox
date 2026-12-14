@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="style.css">
@@ -48,9 +48,39 @@
     </div>
   </div>
 
+  <div class="shell error-bar" id="network-error" role="alert" hidden>
+    <p class="error-bar-text" id="network-error-text"></p>
+    <div class="error-bar-actions">
+      <button type="button" class="text-button" id="retry-load">重试</button>
+      <button type="button" class="text-button error-close" id="dismiss-error" aria-label="关闭提示">关闭</button>
+    </div>
+  </div>
   <p class="shell" id="task-error" role="alert"></p>
   <main class="shell" id="inbox" aria-busy="true">
-    <div class="state-panel loading" role="status"><h2>正在读取事务</h2><p>正在整理收件箱…</p></div>
+    <div class="skeleton-list" role="status" aria-label="正在读取事务">
+      <span class="sr-only">正在读取事务…</span>
+      <div class="skeleton-card" aria-hidden="true">
+        <span class="sk sk-tag"></span>
+        <div class="sk-content">
+          <div class="sk-body"><span class="sk sk-title"></span><span class="sk sk-meta"></span></div>
+          <div class="sk-actions"><span class="sk sk-btn"></span><span class="sk sk-btn sk-btn-sm"></span></div>
+        </div>
+      </div>
+      <div class="skeleton-card" aria-hidden="true">
+        <span class="sk sk-tag"></span>
+        <div class="sk-content">
+          <div class="sk-body"><span class="sk sk-title sk-title-mid"></span><span class="sk sk-meta sk-meta-short"></span></div>
+          <div class="sk-actions"><span class="sk sk-btn"></span><span class="sk sk-btn sk-btn-sm"></span></div>
+        </div>
+      </div>
+      <div class="skeleton-card" aria-hidden="true">
+        <span class="sk sk-tag"></span>
+        <div class="sk-content">
+          <div class="sk-body"><span class="sk sk-title sk-title-short"></span><span class="sk sk-meta"></span></div>
+          <div class="sk-actions"><span class="sk sk-btn"></span><span class="sk sk-btn sk-btn-sm"></span></div>
+        </div>
+      </div>
+    </div>
   </main>
 
   <dialog id="import-dialog" aria-labelledby="import-title">
