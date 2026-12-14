@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Study Inbox · 学习事务收件箱</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="page-header">
+    <div class="shell header-layout">
+      <h1>Study Inbox <span>· 学习事务收件箱</span></h1>
+      <div class="header-actions">
+        <div class="sync" role="status">
+          <span id="data-source">加载中…</span>
+          <span id="sync-time"></span>
+        </div>
+        <button type="button" class="primary" data-import>手动导入</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="inbox" aria-busy="true">
+    <p role="status">加载中…</p>
+  </main>
+
+  <dialog id="import-dialog" aria-labelledby="import-title">
+    <div class="dialog-heading">
+      <h2 id="import-title">手动导入</h2>
+      <button id="close-import" type="button">关闭</button>
+    </div>
+    <form id="parse-form">
+      <label for="paste-text">粘贴事务内容</label>
+      <textarea id="paste-text" rows="5" required></textarea>
+      <button class="primary" type="submit">解析</button>
+    </form>
+    <p id="import-message" role="status" hidden></p>
+    <form id="draft-form" hidden>
+      <div id="draft-preview"></div>
+      <button class="primary" type="submit">确认添加</button>
+    </form>
+  </dialog>
+
+  <!-- Keep this embedded copy in sync with mock.json for file:// and missing static files. -->
+  <script type="application/json" id="offline-tasks">
+[
+  {
+    "id": "sample-1",
+    "source": "chaoxing",
+    "native_id": "demo-1",
+    "type": "homework",
+    "title": "线性代数习题",
+    "course": "线性代数",
+    "start_at": null,
+    "due_at": "2026-12-14T15:00:00.000Z",
+    "status": "todo",
+    "url": "https://example.invalid/detail/1",
+    "url_kind": "detail",
+    "source_state": "ok",
+    "last_synced_at": "2026-12-14T01:00:00Z",
+    "confirmed_at": null,
+    "created_at": "2026-12-13T01:00:00Z",
+    "updated_at": "2026-12-14T01:00:00Z"
+  },
+  {
+    "id": "sample-2",
+    "source": "chaoxing",
+    "native_id": "demo-2",
+    "type": "homework",
+    "title": "课堂练习",
+    "course": "大学英语",
+    "start_at": null,
+    "due_at": "2026-12-16T15:00:00.000Z",
+    "status": "todo",
+    "url": "https://example.invalid/course/2",
+    "url_kind": "course",
+    "source_state": "ok",
+    "last_synced_at": "2026-12-14T01:00:00Z",
+    "confirmed_at": null,
+    "created_at": "2026-12-13T01:00:00Z",
+    "updated_at": "2026-12-14T01:00:00Z"
+  },
+  {
+    "id": "sample-3",
+    "source": "manual",
+    "native_id": "demo-3",
+    "type": "homework",
+    "title": "课堂练习",
+    "course": "程序设计",
+    "start_at": null,
+    "due_at": null,
+    "status": "todo",
+    "url": null,
+    "url_kind": "none",
+    "source_state": "manual",
+    "last_synced_at": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-13T01:00:00Z",
+    "updated_at": "2026-12-14T01:00:00Z"
+  },
+  {
+    "id": "sample-4",
+    "source": "chaoxing",
+    "native_id": "demo-4",
+    "type": "course",
+    "title": "实验课安排",
+    "course": "大学物理",
+    "start_at": null,
+    "due_at": "2026-12-24T15:00:00.000Z",
+    "status": "todo",
+    "url": "https://example.invalid/course/4",
+    "url_kind": "course",
+    "source_state": "needs_reauth",
+    "last_synced_at": "2026-12-14T01:00:00Z",
+    "confirmed_at": null,
+    "created_at": "2026-12-13T01:00:00Z",
+    "updated_at": "2026-12-14T01:00:00Z"
+  },
+  {
+    "id": "sample-5",
+    "source": "jw",
+    "native_id": "demo-5",
+    "type": "exam",
+    "title": "期中考试",
+    "course": "数据结构",
+    "start_at": null,
+    "due_at": "2026-12-18T15:00:00.000Z",
+    "status": "todo",
+    "url": "https://example.invalid/notice/5",
+    "url_kind": "notice",
+    "source_state": "ok",
+    "last_synced_at": "2026-12-14T01:00:00Z",
+    "confirmed_at": null,
+    "created_at": "2026-12-13T01:00:00Z",
+    "updated_at": "2026-12-14T01:00:00Z"
+  },
+  {
+    "id": "sample-6",
+    "source": "jw",
+    "native_id": "demo-6",
+    "type": "notice",
+    "title": "选课结果公示",
+    "course": "通识教育",
+    "start_at": null,
+    "due_at": "2026-12-12T15:00:00.000Z",
+    "status": "todo",
+    "url": "https://example.invalid/notice/6",
+    "url_kind": "notice",
+    "source_state": "stale",
+    "last_synced_at": "2026-12-14T01:00:00Z",
+    "confirmed_at": null,
+    "created_at": "2026-12-13T01:00:00Z",
+    "updated_at": "2026-12-14T01:00:00Z"
+  }
+]
+  </script>
+</body>
+</html>

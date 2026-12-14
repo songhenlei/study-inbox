@@ -1,0 +1,9 @@
+[
+  {"source":"chaoxing","native_id":"hw-1","type":"homework","title":"第一章练习","course":"高等数学A","due_at":"2026-12-18T23:59:00","status":"todo","url_kind":"detail","source_state":"ok"},
+  {"source":"chaoxing","native_id":"hw-2","type":"homework","title":"第一章练习","course":"大学英语2","due_at":"2026-12-19T23:59:00","status":"todo","url_kind":"detail","source_state":"ok"},
+  {"source":"jw","native_id":"change-1","type":"homework","title":"课程练习","course":"大学物理","due_at":"2026-12-20T23:59:00","status":"todo","url_kind":"detail","source_state":"ok"},
+  {"source":"jw","native_id":"change-1","type":"homework","title":"课程练习","course":"大学物理","due_at":"2026-12-22T23:59:00","status":"todo","url_kind":"detail","source_state":"ok"},
+  {"source":"manual","native_id":null,"type":"notice","title":"提交材料","course":null,"due_at":null,"status":"unknown","url_kind":"none","source_state":"manual"},
+  {"source":"chaoxing","native_id":"unavailable-1","type":"homework","title":"课后练习","course":"线性代数","due_at":null,"status":"unknown","url_kind":"course","source_state":"needs_reauth"},
+  {"source":"jw","native_id":"exam-1","type":"exam","title":"期末考试","course":"大学英语2","due_at":"2027-01-08T09:00:00","status":"todo","url_kind":"notice","source_state":"ok"}
+]
