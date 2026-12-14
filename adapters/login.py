@@ -45,6 +45,12 @@ PLATFORMS = {
         "cookies": ("yiban_uid", "YBUID"),
         "home": "https://www.yiban.cn/",
     },
+    "yuketang": {
+        "url": "https://www.yuketang.cn/",
+        # 雨课堂网页版登录后会跳到 /v2/web/index，且带 sessionid
+        "cookies": ("sessionid",),
+        "home": "https://www.yuketang.cn/v2/web/index",
+    },
 }
 
 

@@ -17,6 +17,11 @@ ADAPTERS: dict[str, dict[str, str]] = {
         "script": "adapters/yiban.py",
         "cookies": ".cache/yiban-cookies.json",
     },
+    "yuketang": {
+        "label": "雨课堂",
+        "script": "adapters/yuketang.py",
+        "cookies": ".cache/yuketang-cookies.json",
+    },
     # 占位：登录抓包完成后再打开
     # "mooc": {"label": "中国大学MOOC", "script": "adapters/mooc.py", "cookies": ".cache/mooc-cookies.json"},
 }
