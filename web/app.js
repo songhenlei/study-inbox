@@ -35,6 +35,12 @@ function writeViewToHash(view) {
 }
 
 let allTasks = [];
+let demoMode = false;
+const pendingTasks = new Set();
+const taskError = document.querySelector("#task-error");
+document.querySelector("#export-calendar").onclick = () => {
+  window.location.href = api + "/api/export/ics";
+};
 let currentView = readViewFromHash();
 let currentFilter = "unsubmitted";
 let showDone = false;
@@ -162,7 +168,33 @@ function makeCard(task, now, editing = false, hideCourse = false) {
     button.disabled = task.source_state === "needs_reauth" || kind === "none" || !url;
     if (!button.disabled) button.dataset.openUrl = url;
     if (task.source_state === "needs_reauth") button.title = "登录已失效，重新授权后可打开";
-    card.append(button);
+    const controls = element("div", "", "card-actions");
+    const toggle = element("button", isDone ? "撤销" : "完成", "card-action");
+    toggle.type = "button";
+    toggle.disabled = demoMode || pendingTasks.has(task.id);
+    if (demoMode) toggle.title = "样例任务仅供预览";
+    toggle.onclick = async () => {
+      if (pendingTasks.has(task.id)) return;
+      pendingTasks.add(task.id);
+      toggle.disabled = true;
+      taskError.textContent = "";
+      const status = isDone ? "todo" : "done";
+      try {
+        await request(api + "/api/tasks/" + encodeURIComponent(task.id), { status }, "PATCH");
+        if (!isDone && !showDone && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          await card.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, fill: "forwards" }).finished;
+        }
+        const updated = allTasks.find(item => item.id === task.id);
+        if (updated) updated.status = status;
+      } catch (error) {
+        taskError.textContent = `《${task.title}》状态更新失败（${error.message}），请重试。`;
+      } finally {
+        pendingTasks.delete(task.id);
+        renderTasks(allTasks);
+      }
+    };
+    controls.append(button, toggle);
+    card.append(controls);
   }
 
   if (task.source_state === "needs_reauth") {
@@ -474,10 +506,10 @@ function renderTasks(tasks) {
   }
 }
 
-async function request(url, body) {
+async function request(url, body, method = "POST") {
   const options = { signal: AbortSignal.timeout(5000), cache: "no-store" };
   if (body !== undefined) {
-    options.method = "POST";
+    options.method = method;
     options.headers = { "Content-Type": "application/json" };
     options.body = JSON.stringify(body);
   }
@@ -586,6 +618,7 @@ async function loadTasks() {
     inbox.setAttribute("aria-busy", "false");
   }
   allTasks = tasks;
+  demoMode = demo;
   renderTasks(allTasks);
   showStatus(allTasks, demo);
 }
