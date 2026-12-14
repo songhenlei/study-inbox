@@ -118,7 +118,9 @@ function makeCard(task, now, editing = false, hideCourse = false) {
   const body = element("div", "", "card-body");
   const isDone = task.status === "done";
   card.classList.toggle("done", isDone);
-  card.append(element("span", types[type], "badge " + type), body);
+  const content = element("div", "", "card-content");
+  content.append(body);
+  card.append(element("span", types[type], "badge " + type), content);
 
   if (editing) {
     const titleLabel = element("label", "标题");
@@ -194,7 +196,7 @@ function makeCard(task, now, editing = false, hideCourse = false) {
       }
     };
     controls.append(button, toggle);
-    card.append(controls);
+    content.append(controls);
   }
 
   if (task.source_state === "needs_reauth") {
@@ -504,6 +506,7 @@ function renderTasks(tasks) {
   } else {
     renderTimeView(filtered, now);
   }
+  inbox.append(element("p", `已经到底了 · ${filtered.length} 条`, "list-end"));
 }
 
 async function request(url, body, method = "POST") {
