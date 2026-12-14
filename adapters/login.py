@@ -1,0 +1,98 @@
+"""本地登录助手：开一个可见浏览器，用户自己扫码/输密码，登录成功后把 cookie 存到 .cache/。
+
+用法：
+    python adapters/login.py --platform chaoxing
+    python adapters/login.py --platform mooc
+    python adapters/login.py --platform yiban
+
+设计原则：
+- 不代填密码，不碰输入框，只负责开窗 + 等 + 存 cookie
+- cookie 只写本机 .cache/（gitignore），不上传
+- 用户随时关窗即取消
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = ROOT / ".cache"
+(CACHE / "tmp").mkdir(parents=True, exist_ok=True)
+tempfile.tempdir = str(CACHE / "tmp")
+os.environ.setdefault("TMP", str(CACHE / "tmp"))
+os.environ.setdefault("TEMP", str(CACHE / "tmp"))
+
+PLATFORMS = {
+    "chaoxing": {
+        "url": "https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com",
+        "cookies": ("_uid", "uf"),
+        "home": "https://i.chaoxing.com/base",
+    },
+    "mooc": {
+        "url": "https://www.icourse163.org/member/login.htm",
+        "cookies": ("NTESSTUDYSI", "STUDY_SESS"),
+        "home": "https://www.icourse163.org/mylearning/mycourse.htm",
+    },
+    "yiban": {
+        "url": "https://www.yiban.cn/login",
+        "cookies": ("yiban_uid", "YBUID"),
+        "home": "https://www.yiban.cn/",
+    },
+}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--platform", required=True, choices=sorted(PLATFORMS))
+    ap.add_argument("--minutes", type=float, default=10)
+    args = ap.parse_args()
+
+    cfg = PLATFORMS[args.platform]
+    out = CACHE / f"{args.platform}-cookies.json"
+
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(
+            str(CACHE / f"profile-{args.platform}"),
+            channel="msedge",
+            headless=False,
+            viewport={"width": 1100, "height": 850},
+        )
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto(cfg["url"], wait_until="domcontentloaded", timeout=60000)
+        print(f"READY {args.platform} -> 请在窗口里登录", flush=True)
+
+        deadline = time.time() + args.minutes * 60
+        ok = False
+        while time.time() < deadline:
+            try:
+                names = {c["name"] for c in ctx.cookies()}
+                if set(cfg["cookies"]) & names:
+                    ok = True
+                    break
+                if page.url.startswith(cfg["home"].split("?")[0]):
+                    ok = True
+                    break
+            except Exception:
+                pass
+            time.sleep(2)
+
+        if ok:
+            out.write_text(
+                json.dumps(ctx.cookies(), ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            print(f"LOGGED_IN cookies -> {out}", flush=True)
+        else:
+            print("TIMEOUT", flush=True)
+        time.sleep(2)
+        ctx.close()
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
