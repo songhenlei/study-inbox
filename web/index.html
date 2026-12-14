@@ -19,6 +19,7 @@
         </div>
         <button type="button" class="primary" id="sync-button">同步</button>
         <button type="button" data-import>手动导入</button>
+        <button type="button" id="export-calendar">导出日历</button>
       </div>
     </div>
     <div class="shell" id="sync-banner" hidden><span role="status" id="sync-message"></span> <span id="elapsed"></span></div>
@@ -46,6 +47,7 @@
     </div>
   </div>
 
+  <p class="shell" id="task-error" role="alert"></p>
   <main class="shell" id="inbox" aria-busy="true">
     <div class="state-panel loading" role="status"><h2>正在读取事务</h2><p>正在整理收件箱…</p></div>
   </main>

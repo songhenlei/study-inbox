@@ -414,6 +414,8 @@ button:disabled {
   background: #e8eae9;
   color: #626865;
 }
+.card-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+#task-error { color: #a22a38; }
 .card-action {
   min-height: 36px;
   padding: 0.3rem 0.7rem;
@@ -477,7 +479,7 @@ textarea { resize: vertical; }
     align-items: start;
     padding: 0.68rem 0.75rem;
   }
-  .card > .card-action {
+  .card > .card-actions {
     grid-column: 2;
     justify-self: start;
     min-height: 36px;
