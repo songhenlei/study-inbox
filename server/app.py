@@ -172,6 +172,9 @@ def sync_platform(platform: str):
                 capture_output=True, timeout=900, cwd=str(ROOT), env=env,
             )
             if proc.returncode != 0:
+                err = (proc.stderr or b'').decode('utf-8', 'replace')
+                if 'NEEDS_REAUTH' in err:
+                    raise HTTPException(401, f'{cfg["label"]} 登录已失效，请重新登录')
                 raise HTTPException(502, '适配器执行失败，请检查登录状态后重试')
             rows = json.loads(out.read_text(encoding='utf-8'))
         if not isinstance(rows, list):
