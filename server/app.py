@@ -8,19 +8,33 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlparse
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel
 from core.paste import parse
-from core.store import FIELDS, Store, normalize_due
+from core.store import FIELDS, ManualDeadlineConflict, Store, normalize_date_hint, normalize_due
 from adapters.registry import ADAPTERS, describe as describe_adapters
 
 ROOT = Path(__file__).resolve().parent.parent
 store = Store(os.environ.get('STUDY_INBOX_DB', str(ROOT / 'server' / 'tasks.sqlite3')))
 app = FastAPI()
-app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], allow_headers=['*'])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'], www_redirect=False)
+
+
+@app.middleware('http')
+async def require_local_browser_origin(request: Request, call_next):
+    if request.url.path.startswith('/api/') and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
+        origin = request.headers.get('origin')
+        expected = f'{request.url.scheme}://{request.url.netloc}'
+        cross_site = request.headers.get('sec-fetch-site') not in {None, 'same-origin', 'none'}
+        if (origin is not None and origin != expected) or cross_site:
+            return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
+    return await call_next(request)
 
 Due = Annotated[str | None, AfterValidator(normalize_due)]
+DueDateHint = Annotated[str | None, AfterValidator(normalize_date_hint)]
 
 class TaskInput(BaseModel):
     id: str | None = None
@@ -31,6 +45,7 @@ class TaskInput(BaseModel):
     course: str | None = None
     start_at: str | None = None
     due_at: Due = None
+    due_date_hint: DueDateHint = None
     status: Literal['todo', 'done', 'unknown']
     url: str | None = None
     url_kind: Literal['detail', 'course', 'notice', 'none']
@@ -39,6 +54,15 @@ class TaskInput(BaseModel):
     confirmed_at: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
+
+class PreviousDeadline(BaseModel):
+    due_at: Due
+    due_date_hint: DueDateHint
+
+
+class TaskCreateInput(TaskInput):
+    replace_manual_deadline: PreviousDeadline | None = None
+
 
 class PatchInput(BaseModel):
     status: Literal['todo', 'done', 'unknown'] | None = None
@@ -57,8 +81,18 @@ def tasks():
     return store.list()
 
 @app.post('/api/tasks', status_code=201)
-def create(task: TaskInput):
-    return store.upsert(task.model_dump())
+def create(task: TaskCreateInput):
+    approval = task.replace_manual_deadline
+    try:
+        return store.upsert(
+            task.model_dump(exclude={'replace_manual_deadline'}),
+            protect_manual_deadline=True,
+            expected_deadline=(approval.due_at, approval.due_date_hint) if approval else None,
+        )
+    except ManualDeadlineConflict as exc:
+        raise HTTPException(409, detail={
+            'code': 'manual_deadline_conflict', 'due_at': exc.due_at, 'due_date_hint': exc.due_date_hint,
+        }) from None
 
 @app.patch('/api/tasks/{task_id}')
 def patch(task_id: str, update: PatchInput):
@@ -257,3 +291,12 @@ def sync_platform(platform: str):
     except sqlite3.Error:
         raise HTTPException(503, '同步写入失败，请稍后重试') from None
     return {'synced': len(items), 'platform': platform}
+
+
+
+@app.get('/', include_in_schema=False)
+def home():
+    return RedirectResponse('/web/')
+
+
+app.mount('/web', StaticFiles(directory=ROOT / 'web', html=True), name='web')
