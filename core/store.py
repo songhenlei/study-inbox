@@ -71,6 +71,16 @@ class Store:
                 db.execute('INSERT INTO tasks (' + ','.join(FIELDS) + ') VALUES (' + ','.join('?' for _ in FIELDS) + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in FIELDS if k not in ('id', 'created_at')), tuple(task[k] for k in FIELDS))
         return tasks
 
+    def prune_completed(self) -> int:
+        """删掉「已完成且已过期」的条目；已完成但还没到期的保留。"""
+        cutoff = now()
+        with self.connect() as db:
+            cur = db.execute(
+                "DELETE FROM tasks WHERE status='done' AND due_at IS NOT NULL AND due_at < ?",
+                (cutoff,),
+            )
+            return cur.rowcount
+
     def list(self):
         with self.connect() as db:
             return [dict(row) for row in db.execute('SELECT * FROM tasks ORDER BY due_at IS NULL, due_at ASC, id ASC')]
