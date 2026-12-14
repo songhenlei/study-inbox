@@ -22,8 +22,24 @@
     </div>
   </header>
 
+  <div class="toolbar-wrap">
+    <div class="shell toolbar" aria-label="筛选与显示选项">
+      <div class="filter-bar" role="radiogroup" aria-label="任务筛选">
+        <button type="button" class="filter-btn" role="radio" aria-checked="false" data-filter="all">全部 <span class="tab-count" data-count="all">0</span></button>
+        <button type="button" class="filter-btn is-active" role="radio" aria-checked="true" data-filter="unsubmitted">未交 <span class="tab-count" data-count="unsubmitted">0</span></button>
+        <button type="button" class="filter-btn" role="radio" aria-checked="false" data-filter="week">7天内 <span class="tab-count" data-count="week">0</span></button>
+        <button type="button" class="filter-btn" role="radio" aria-checked="false" data-filter="unconfirmed">待确认 <span class="tab-count" data-count="unconfirmed">0</span></button>
+      </div>
+      <label class="done-toggle" for="toggle-done">
+        <input type="checkbox" id="toggle-done">
+        <span class="toggle-track" aria-hidden="true"></span>
+        <span class="toggle-label">显示已完成 (<span id="done-count">0</span>)</span>
+      </label>
+    </div>
+  </div>
+
   <main class="shell" id="inbox" aria-busy="true">
-    <p role="status">加载中…</p>
+    <div class="state-panel loading" role="status"><h2>正在读取事务</h2><p>正在整理收件箱…</p></div>
   </main>
 
   <dialog id="import-dialog" aria-labelledby="import-title">
@@ -33,7 +49,7 @@
     </div>
     <form id="parse-form">
       <label for="paste-text">粘贴事务内容</label>
-      <textarea id="paste-text" rows="5" required></textarea>
+      <textarea id="paste-text" rows="5" autofocus placeholder="粘贴课程通知或作业要求…" required></textarea>
       <button class="primary" type="submit">解析</button>
     </form>
     <p id="import-message" role="status" hidden></p>

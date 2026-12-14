@@ -27,6 +27,7 @@ data/local/
 *.db
 .pytest_cache/
 .coverage
+.cache/
 
 # æ—¥å¿—ä¸Žä¸´æ—¶æ–‡ä»¶
 *.log
@@ -38,3 +39,7 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Í¬²½ÁÙÊ±²úÎï
+study-inbox-*.json
+
