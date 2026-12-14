@@ -1124,3 +1124,36 @@ textarea { resize: vertical; }
 .heading-row { display: flex; align-items: center; gap: 10px; }
 .heading-row .course-ignore { margin-left: auto; font-size: 12px; color: var(--label-secondary); background: none; border: 0; padding: 2px 4px; cursor: pointer; }
 .heading-row .course-ignore:hover { color: var(--red); }
+
+.type-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 14px auto 2px;
+}
+.type-tab {
+  border: 0;
+  background: none;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--label-secondary);
+  cursor: pointer;
+}
+.type-tab .tab-count {
+  font-weight: 500;
+  color: var(--label-tertiary);
+  margin-left: 2px;
+}
+.type-tab.is-active {
+  background: var(--surface);
+  color: var(--label);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+.type-tab.is-active .tab-count {
+  color: var(--label-secondary);
+}
+body.tab-course .filter-bar,
+body.tab-course .view-switch {
+  display: none;
+}

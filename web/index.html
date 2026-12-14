@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=20261214g">
-  <script src="app.js?v=20261214g" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261214i">
+  <script src="app.js?v=20261214i" defer></script>
 </head>
 <body>
   <header class="page-header">
@@ -29,6 +29,11 @@
   </header>
 
   <div class="toolbar-wrap">
+    <div class="shell type-tabs" role="tablist" aria-label="内容分类">
+      <button type="button" class="type-tab is-active" role="tab" aria-selected="true" data-tab="homework">作业 <span class="tab-count" data-tab-count="homework">0</span></button>
+      <button type="button" class="type-tab" role="tab" aria-selected="false" data-tab="exam">考试 <span class="tab-count" data-tab-count="exam">0</span></button>
+      <button type="button" class="type-tab" role="tab" aria-selected="false" data-tab="course">课程 <span class="tab-count" data-tab-count="course">0</span></button>
+    </div>
     <div class="shell toolbar" aria-label="筛选与显示选项">
       <div class="filter-bar" role="radiogroup" aria-label="任务筛选">
         <button type="button" class="filter-btn" role="radio" aria-checked="false" data-filter="all">全部 <span class="tab-count" data-count="all">0</span></button>

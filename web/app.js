@@ -200,6 +200,7 @@ document.querySelector("#export-calendar").onclick = () => {
 };
 let currentView = readViewFromHash();
 let currentFilter = "unsubmitted";
+let currentTab = "homework";
 let showDone = false;
 let unconfirmedExpanded = false;
 let laterExpanded = false;
@@ -483,6 +484,7 @@ function emptyStateConfig(filter, hasAnyTasks, view) {
 }
 
 function filterTasks(tasks, now) {
+  if (currentTab === "course") return tasks.slice();
   const { later } = getBounds(now);
   return tasks.filter((task) => {
     const isDone = task.status === "done";
@@ -769,11 +771,19 @@ function triggerInboxFadeIn() {
   inbox.addEventListener("animationend", () => inbox.classList.remove("inbox-fade-in"), { once: true });
 }
 
-function renderTasks(tasks) {
+function renderTasks(allIn) {
   const fromSkeleton = !!inbox.querySelector(".skeleton-list");
   const now = Date.now();
+  const tasks = currentTab === "homework"
+    ? allIn.filter((t) => t.type !== "exam")
+    : currentTab === "exam"
+      ? allIn.filter((t) => t.type === "exam")
+      : allIn;
+  document.body.classList.toggle("tab-course", currentTab === "course");
+  updateTabCounts(allIn);
   // 数据没变就不重绘，避免自动刷新时整页闪一下
   const renderKey = JSON.stringify([
+    currentTab,
     currentFilter,
     currentView,
     showDone,
@@ -1192,6 +1202,36 @@ function showLoadFailure() {
   timeEl.textContent = "";
   timeEl.hidden = true;
 }
+
+function updateTabCounts(all) {
+  const homework = all.filter((t) => t.type !== "exam").length;
+  const exam = all.filter((t) => t.type === "exam").length;
+  const courses = new Set(all.map((t) => t.course).filter(Boolean)).size;
+  const map = { homework, exam, course: courses };
+  for (const el of document.querySelectorAll("[data-tab-count]")) {
+    el.textContent = String(map[el.dataset.tabCount] ?? 0);
+  }
+  for (const btn of document.querySelectorAll("[data-tab]")) {
+    const on = btn.dataset.tab === currentTab;
+    btn.classList.toggle("is-active", on);
+    btn.setAttribute("aria-selected", String(on));
+  }
+}
+
+document.querySelector(".type-tabs").addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-tab]");
+  if (!btn) return;
+  const tab = btn.dataset.tab;
+  if (tab === currentTab) return;
+  currentTab = tab;
+  if (tab === "course") {
+    currentView = "course";
+  } else if (currentView === "course") {
+    currentView = "time";
+    writeViewToHash("time");
+  }
+  renderTasks(allTasks);
+});
 
 filterBar.addEventListener("click", (event) => {
   const button = event.target.closest("[data-filter]");
