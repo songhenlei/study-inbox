@@ -11,7 +11,7 @@
 <body>
   <header class="page-header">
     <div class="shell header-layout">
-      <h1>Study Inbox <span>· 学习事务收件箱</span></h1>
+      <h1>Study Inbox <span>学习事务收件箱</span></h1>
       <div class="header-actions">
         <div class="sync" role="status">
           <span id="data-source">加载中…</span>
@@ -20,7 +20,7 @@
         <button type="button" class="primary" id="sync-button" hidden>全部同步</button>
         <span class="sync-elapsed" id="sync-elapsed" aria-live="off" hidden></span>
         <button type="button" class="secondary" id="export-calendar">导出日历</button>
-        <button type="button" class="text-button" data-import>手动导入</button>
+        <button type="button" class="secondary" data-import>手动导入</button>
       </div>
     </div>
     <div class="shell" id="login-banner" aria-live="polite" hidden></div>
@@ -101,6 +101,21 @@
       <button class="primary" type="submit">确认添加</button>
     </form>
   </dialog>
+
+  <nav class="ios-tabbar" aria-hidden="true">
+    <div class="ios-tab is-active">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>
+      <span>首页</span>
+    </div>
+    <div class="ios-tab">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2.5"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+      <span>课程</span>
+    </div>
+    <div class="ios-tab">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .68.39 1.3 1.01 1.58.16.07.33.11.5.11H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+      <span>设置</span>
+    </div>
+  </nav>
 
   <!-- Keep this embedded copy in sync with mock.json for file:// and missing static files. -->
   <script type="application/json" id="offline-tasks">
