@@ -35,6 +35,7 @@ function writeViewToHash(view) {
 }
 
 let allTasks = [];
+let lastRenderKey = "";
 let demoMode = false;
 const pendingTasks = new Set();
 const taskError = document.querySelector("#task-error");
@@ -725,6 +726,19 @@ function triggerInboxFadeIn() {
 function renderTasks(tasks) {
   const fromSkeleton = !!inbox.querySelector(".skeleton-list");
   const now = Date.now();
+  // 数据没变就不重绘，避免自动刷新时整页闪一下
+  const renderKey = JSON.stringify([
+    currentFilter,
+    currentView,
+    showDone,
+    tasks.map((task) => [task.id, task.status, task.due_at, task.title]),
+  ]);
+  if (!fromSkeleton && renderKey === lastRenderKey && inbox.childElementCount) {
+    updateControls(tasks, now);
+    return;
+  }
+  lastRenderKey = renderKey;
+  const scrollY = window.scrollY;
   updateControls(tasks, now);
 
   const filtered = filterTasks(tasks, now);
@@ -766,6 +780,7 @@ function renderTasks(tasks) {
     empty.append(actionsRow);
     inbox.replaceChildren(empty);
     if (fromSkeleton) triggerInboxFadeIn();
+    restoreScroll(scrollY);
     return;
   }
 
@@ -776,6 +791,11 @@ function renderTasks(tasks) {
   }
   inbox.append(element("p", `已经到底了 · ${filtered.length} 条`, "list-end"));
   if (fromSkeleton) triggerInboxFadeIn();
+  restoreScroll(scrollY);
+}
+
+function restoreScroll(y) {
+  requestAnimationFrame(() => window.scrollTo(0, y));
 }
 
 async function request(url, body, method = "POST") {
@@ -956,6 +976,24 @@ function enqueueSync(items) {
   syncQueue = syncQueue.then(() => syncTasks(items));
 }
 syncButton.onclick = () => enqueueSync(connected());
+
+// 后台静默同步：每 5 分钟一次，不碰按钮、不弹 toast；数据没变时 renderTasks 会跳过重绘
+async function silentSync() {
+  const items = connected();
+  if (!items.length || demoMode) return;
+  await Promise.allSettled(
+    items.map((item) =>
+      fetch(api + "/api/sync/" + encodeURIComponent(item.platform), {
+        method: "POST",
+        signal: AbortSignal.timeout(240000),
+      })
+    )
+  );
+  await loadTasks();
+}
+setInterval(() => {
+  if (document.visibilityState === "visible") silentSync().catch(() => {});
+}, 5 * 60 * 1000);
 
 async function syncPlatform(platform) {
   const response = await fetch(api + "/api/sync/" + encodeURIComponent(platform), { method: "POST", signal: AbortSignal.timeout(240000) });
