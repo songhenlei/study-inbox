@@ -41,5 +41,9 @@ def parse(text, today=None):
             first = first[:match.end()] + first[clock.end():]
     title = DATE.sub('', first, count=1)
     title = re.sub(r'\b\d{1,2}:\d{2}(?::\d{2})?\b', '', title)
-    title = re.sub(r'考试|作业|通知', '', title).strip(' ：:，,；;\t') or '未命名事项'
+    title = re.sub(r'考试|作业|通知', '', title)
+    # 去掉尾部动词短语：「…前提交」「…截止」「…前完成」
+    title = re.sub(r'[\s：:，,；;]*[（(]?前?(提交|完成|截止)[)）]?.*$', '', title)
+    title = re.sub(r'\s{2,}', ' ', title).strip(' ：:，,；;\t-—')
+    title = title or '未命名事项'
     return prepare({'source': 'manual', 'type': kind, 'title': title, 'course': course.group(1).strip() if course else None, 'due_at': due, 'status': 'unknown', 'url_kind': 'none', 'source_state': 'manual'})
