@@ -828,16 +828,71 @@ function triggerInboxFadeIn() {
   inbox.addEventListener("animationend", () => inbox.classList.remove("inbox-fade-in"), { once: true });
 }
 
+let ignoredItems = [];
+
+function renderIgnoredPanel() {
+  if (!ignoredItems.length) {
+    inbox.replaceChildren(statePanel("没有被忽略的内容", "在作业卡片或课程页里点「忽略」，就会出现在这里。", "empty"));
+    return;
+  }
+  const list = element("div", "", "card-list");
+  for (const item of ignoredItems) {
+    const row = element("article", "", "card");
+    const body = element("div", "", "card-body");
+    const label = item.kind === "course" ? item.ref.split("|")[1] : "单条作业";
+    body.append(element("h3", label), element("div", "已忽略", "card-meta"));
+    const restore = element("button", "恢复", "card-action");
+    restore.type = "button";
+    restore.onclick = async () => {
+      const params = new URLSearchParams();
+      if (item.kind === "task") {
+        params.set("task_id", item.ref);
+      } else {
+        const [source, ...rest] = item.ref.split("|");
+        params.set("source", source);
+        params.set("course", rest.join("|"));
+      }
+      await fetch(api + "/api/ignore?" + params.toString(), { method: "DELETE" });
+      await loadTasks();
+    };
+    const controls = element("div", "", "card-actions");
+    controls.append(restore);
+    const content = element("div", "", "card-content");
+    content.append(body, controls);
+    row.append(content);
+    list.append(row);
+  }
+  inbox.replaceChildren(list);
+}
+
+function renderSettingsPanel() {
+  const wrap = element("div", "", "settings-panel");
+  wrap.append(element("h2", "已连接的平台", "group-heading"));
+  const list = element("div", "", "card-list");
+  for (const item of connected()) {
+    const row = element("article", "", "card");
+    const body = element("div", "", "card-body");
+    body.append(element("h3", item.label || item.platform), element("div", "登录态已保存", "card-meta"));
+    const content = element("div", "", "card-content");
+    content.append(body);
+    row.append(content);
+    list.append(row);
+  }
+  wrap.append(list);
+  inbox.replaceChildren(wrap);
+}
+
 function renderTasks(allIn) {
   const fromSkeleton = !!inbox.querySelector(".skeleton-list");
   const now = Date.now();
+  updateTabCounts(allIn);
+  if (currentTab === "ignored") { renderIgnoredPanel(); return; }
+  if (currentTab === "settings") { renderSettingsPanel(); return; }
   const tasks = currentTab === "homework"
     ? allIn.filter((t) => t.type !== "exam")
     : currentTab === "exam"
       ? allIn.filter((t) => t.type === "exam")
       : allIn;
-  document.body.classList.toggle("tab-course", currentTab === "course");
-  updateTabCounts(allIn);
   // 数据没变就不重绘，避免自动刷新时整页闪一下
   const renderKey = JSON.stringify([
     currentTab,
@@ -987,6 +1042,10 @@ async function readAdapters() {
 
 function renderConnections() {
   const active = connected();
+  setTabCount("settings", active.length);
+  document.querySelector("#sidebar-platforms")?.replaceChildren(
+    ...active.map(item => element("li", item.label || item.platform))
+  );
   syncButton.hidden = !active.length && !syncButton.disabled;
   loginBanner.hidden = !adapters.length;
   loginBanner.replaceChildren();
@@ -1098,8 +1157,10 @@ async function refreshIgnoredButton() {
     const res = await request(api + "/api/ignore");
     const data = await res.json();
     const n = (data.items || []).length;
+    ignoredItems = data.items || [];
     restoreIgnoredBtn.hidden = n === 0;
     restoreIgnoredBtn.textContent = `恢复忽略 (${n})`;
+    setTabCount("ignored", n);
   } catch {
     restoreIgnoredBtn.hidden = true;
   }
@@ -1262,35 +1323,50 @@ function showLoadFailure() {
   timeEl.hidden = true;
 }
 
+function setTabCount(tab, count) {
+  const badge = document.querySelector(`[data-tab-count="${tab}"]`);
+  if (badge) badge.textContent = String(count);
+}
+
 function updateTabCounts(all) {
   const homework = all.filter((t) => t.type !== "exam").length;
   const exam = all.filter((t) => t.type === "exam").length;
   const courses = new Set(all.map((t) => t.course).filter(Boolean)).size;
-  const map = { homework, exam, course: courses };
-  for (const el of document.querySelectorAll("[data-tab-count]")) {
-    el.textContent = String(map[el.dataset.tabCount] ?? 0);
-  }
-  for (const btn of document.querySelectorAll("[data-tab]")) {
-    const on = btn.dataset.tab === currentTab;
-    btn.classList.toggle("is-active", on);
-    btn.setAttribute("aria-selected", String(on));
-  }
+  setTabCount("homework", homework);
+  setTabCount("exam", exam);
+  setTabCount("course", courses);
 }
 
-document.querySelector(".type-tabs").addEventListener("click", (event) => {
-  const btn = event.target.closest("[data-tab]");
-  if (!btn) return;
-  const tab = btn.dataset.tab;
+function setTab(tab) {
   if (tab === currentTab) return;
   currentTab = tab;
+  // 管理面板替换了列表的 DOM，返回同一列表时也要重新渲染。
+  lastRenderKey = "";
+  for (const btn of document.querySelectorAll("[data-tab]")) {
+    const on = btn.dataset.tab === tab;
+    btn.classList.toggle("is-active", on);
+    btn.setAttribute("aria-current", on ? "page" : "false");
+  }
+  const label = document.querySelector(".side-item.is-active .tab-label");
+  document.querySelector("#tab-title").textContent = label.textContent;
+  document.body.classList.toggle("tab-course", tab === "course");
+  document.querySelector(".toolbar-wrap").hidden = tab === "ignored" || tab === "settings";
   if (tab === "course") {
     currentView = "course";
   } else if (currentView === "course") {
     currentView = "time";
     writeViewToHash("time");
   }
+  window.scrollTo(0, 0);
   renderTasks(allTasks);
-});
+}
+
+for (const nav of document.querySelectorAll(".sidebar-nav, .ios-tabbar, .type-tabs")) {
+  nav.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-tab]");
+    if (btn) setTab(btn.dataset.tab);
+  });
+}
 
 filterBar.addEventListener("click", (event) => {
   const button = event.target.closest("[data-filter]");
