@@ -1,6 +1,6 @@
 # study-inbox · 学习事务收件箱
 
-把散落在学习通、智慧树、中国大学 MOOC、雨课堂、教务系统里的**作业、考试、通知**，
+把散落在学习通、易班优课、中国大学 MOOC、教务系统里的**作业、考试、通知**，
 收进一个列表：按紧急度排、点一下直达提交页、到期前提醒。
 
 ## 定位
@@ -20,25 +20,57 @@
 
 ```
 适配器(每平台一个) → 归一化 schema → 事务库(SQLite) → 提醒 / 深链跳转
-                                              └→ AI 行动项抽取
 ```
+
+## 怎么跑（本机）
+
+```powershell
+cd D:\harness\study-inbox
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r server\requirements.txt
+
+# 1) 起后端（8788）
+.\.venv\Scripts\python -m uvicorn server.app:app --port 8788
+
+# 2) 另开一个窗口起静态页（8789）
+.\.venv\Scripts\python -m http.server 8789
+
+# 3) 浏览器打开
+#    http://127.0.0.1:8789/web/
+```
+
+- 没有后端时，页面自动降级读 `web/mock.json`（6 条合成样例）
+- 顶部「同步」= 跑学习通适配器；第一次需要先有本地登录态 `\.cache\cx-cookies.json`
+- 「手动导入」= 粘贴一条通知，本地规则解析，不联网
+
+## 已打通的接口
+
+| 平台 | 状态 | 文档 |
+|---|---|---|
+| 学习通（超星） | ✅ 只读：12 门课 / 36 条作业，深链直达 | `docs/interfaces/chaoxing.md` |
+| 易班 / 优课 | ⬜ 待登录抓包 | — |
+| 中国大学 MOOC | ⬜ 待登录抓包 | — |
+| 闪动校园 | ⛔ 无网页端，只做手动卡片 | — |
 
 ## 边界（写进答辩）
 
 - 只读、本人账号、不代做、不代考
 - 不复制平台内容，只存标题、时间、来源、链接
-- 凭据本地加密，可一键清空
+- 凭据只在本机 `.cache/`（已 gitignore），可一键清空
 - 平台改版会让适配器失效 → 适配器可插拔、可远程更新
 
 ## 目录
 
 ```
-docs/        决策记录、数据与授权说明
-adapters/    各平台适配器（一期只做学习通 + 教务）
-core/        归一化 schema、事务库、提醒
-web/         前端
+adapters/    各平台适配器
+core/        归一化 schema、SQLite 存储、粘贴解析
+server/      FastAPI（5 个接口 + 同步）
+web/         单页前端（无构建、无 CDN）
+docs/        决策记录、接口清单、数据与授权说明
+samples/     合成样例（不含真实数据）
 ```
 
 ## 状态
 
-D0：骨架。适配器未开工。
+D2 完成：学习通适配器 + 一键同步 + 前端三轮打磨。
+D3 进行中：易班 / MOOC 抓包。
