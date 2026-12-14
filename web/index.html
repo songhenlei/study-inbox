@@ -18,6 +18,7 @@
           <span id="sync-time"></span>
         </div>
         <button type="button" class="primary" id="sync-button" hidden>全部同步</button>
+        <span class="sync-elapsed" id="sync-elapsed" aria-live="off" hidden></span>
         <button type="button" class="secondary" id="export-calendar">导出日历</button>
         <button type="button" class="text-button" data-import>手动导入</button>
       </div>
@@ -83,6 +84,7 @@
     </div>
   </main>
 
+  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="false"></div>
   <dialog id="import-dialog" aria-labelledby="import-title">
     <div class="dialog-heading">
       <h2 id="import-title">手动导入</h2>

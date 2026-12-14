@@ -39,10 +39,10 @@ let demoMode = false;
 const pendingTasks = new Set();
 const taskError = document.querySelector("#task-error");
 const networkError = document.querySelector("#network-error");
-const networkErrorText = document.querySelector("#network-error-text");
-const retryLoadButton = document.querySelector("#retry-load");
-const dismissErrorButton = document.querySelector("#dismiss-error");
+const toastRegion = document.querySelector("#toast-region");
+const syncElapsed = document.querySelector("#sync-elapsed");
 const CACHE_KEY = "study-inbox:last-tasks";
+const prefersReducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 let hasLoadedOnce = false;
 
 function saveCachedTasks(tasks) {
@@ -67,24 +67,132 @@ function loadCachedTasks() {
   return null;
 }
 
+function dismissToast(node) {
+  if (!node || node.dataset.closing) return;
+  node.dataset.closing = "true";
+  if (prefersReducedMotion()) {
+    node.remove();
+    return;
+  }
+  node.classList.remove("toast-enter");
+  node.classList.add("toast-leave");
+  node.addEventListener("animationend", () => node.remove(), { once: true });
+  setTimeout(() => node.remove(), 220);
+}
+
+function showToast(text, options = {}) {
+  if (!toastRegion || !text) return null;
+  const { type = "info", duration = type === "error" ? 3000 : 2500, actionLabel = "", onAction = null } = options;
+
+  // Avoid stacking duplicate active toasts with identical message.
+  for (const existing of toastRegion.querySelectorAll(".toast")) {
+    if (!existing.dataset.closing && existing.dataset.message === text) {
+      dismissToast(existing);
+    }
+  }
+
+  const toast = element("div", "", `toast toast-${type}` + (prefersReducedMotion() ? "" : " toast-enter"));
+  toast.dataset.message = text;
+  toast.setAttribute("role", type === "error" ? "alert" : "status");
+
+  toast.append(element("span", text, "toast-body"));
+
+  const actionsEl = element("div", "", "toast-actions");
+  if (actionLabel && typeof onAction === "function") {
+    const act = element("button", actionLabel, "text-button toast-retry");
+    act.type = "button";
+    act.addEventListener("click", () => {
+      dismissToast(toast);
+      onAction();
+    });
+    actionsEl.append(act);
+  }
+  const close = element("button", "关闭", "text-button toast-close");
+  close.type = "button";
+  close.setAttribute("aria-label", "关闭提示");
+  close.addEventListener("click", () => dismissToast(toast));
+  actionsEl.append(close);
+  toast.append(actionsEl);
+  toastRegion.append(toast);
+
+  if (duration > 0) {
+    let remaining = duration;
+    let startedAt = Date.now();
+    let timer = setTimeout(() => dismissToast(toast), remaining);
+
+    const pause = () => {
+      clearTimeout(timer);
+      remaining = Math.max(400, remaining - (Date.now() - startedAt));
+    };
+    const resume = () => {
+      if (toast.dataset.closing) return;
+      startedAt = Date.now();
+      clearTimeout(timer);
+      timer = setTimeout(() => dismissToast(toast), remaining);
+    };
+    toast.addEventListener("mouseenter", pause);
+    toast.addEventListener("mouseleave", resume);
+    toast.addEventListener("focusin", pause);
+    toast.addEventListener("focusout", resume);
+  }
+  return toast;
+}
+
 function showNetworkError(text) {
-  if (!networkError || !networkErrorText) return;
-  networkErrorText.textContent = text;
-  networkError.hidden = false;
+  if (networkError) networkError.hidden = true;
+  showToast(text, {
+    type: "error",
+    duration: 3000,
+    actionLabel: "重试",
+    onAction: () => checkConnection().then(loadTasks).catch(showLoadFailure)
+  });
 }
 
 function hideNetworkError() {
-  if (!networkError) return;
-  networkError.hidden = true;
+  if (networkError) networkError.hidden = true;
 }
 
-if (dismissErrorButton) {
-  dismissErrorButton.addEventListener("click", hideNetworkError);
+async function animateCardCollapse(card) {
+  if (prefersReducedMotion() || !card || !card.isConnected) return;
+  const rect = card.getBoundingClientRect();
+  const cs = getComputedStyle(card);
+  card.style.overflow = "hidden";
+  try {
+    await card.animate([
+      {
+        opacity: 1,
+        height: rect.height + "px",
+        paddingTop: cs.paddingTop,
+        paddingBottom: cs.paddingBottom,
+        marginTop: cs.marginTop,
+        borderTopWidth: cs.borderTopWidth,
+        borderBottomWidth: cs.borderBottomWidth
+      },
+      {
+        opacity: 0,
+        height: "0px",
+        paddingTop: "0px",
+        paddingBottom: "0px",
+        marginTop: "0px",
+        borderTopWidth: "0px",
+        borderBottomWidth: "0px"
+      }
+    ], { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)", fill: "forwards" }).finished;
+  } catch {
+    // Ignore cancelled animation.
+  }
 }
-if (retryLoadButton) {
-  retryLoadButton.addEventListener("click", () => {
-    checkConnection().then(loadTasks).catch(showLoadFailure);
-  });
+
+async function animateCardSoftSwitch(card) {
+  if (prefersReducedMotion() || !card || !card.isConnected) return;
+  try {
+    await card.animate(
+      [{ opacity: 1 }, { opacity: 0.45 }, { opacity: 1 }],
+      { duration: 180, easing: "ease-out" }
+    ).finished;
+  } catch {
+    // Ignore cancelled animation.
+  }
 }
 document.querySelector("#export-calendar").onclick = () => {
   window.location.href = api + "/api/export/ics";
@@ -168,6 +276,7 @@ function compareByDueAsc(a, b) {
 
 function makeCard(task, now, editing = false, hideCourse = false) {
   const card = element("article", "", "card");
+  if (!editing) card.tabIndex = 0;
   const type = Object.hasOwn(types, task.type) ? task.type : "notice";
   const body = element("div", "", "card-body");
   const isDone = task.status === "done";
@@ -233,12 +342,15 @@ function makeCard(task, now, editing = false, hideCourse = false) {
       if (pendingTasks.has(task.id)) return;
       pendingTasks.add(task.id);
       toggle.disabled = true;
-      taskError.textContent = "";
+      if (taskError) taskError.textContent = "";
       const status = isDone ? "todo" : "done";
+      const willLeaveSlot = (!isDone && !showDone) || currentView === "course";
       try {
         await request(api + "/api/tasks/" + encodeURIComponent(task.id), { status }, "PATCH");
-        if (!isDone && !showDone && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          await card.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, fill: "forwards" }).finished;
+        if (willLeaveSlot) {
+          await animateCardCollapse(card);
+        } else {
+          await animateCardSoftSwitch(card);
         }
         const updated = allTasks.find(item => item.id === task.id);
         if (updated) {
@@ -246,7 +358,7 @@ function makeCard(task, now, editing = false, hideCourse = false) {
           saveCachedTasks(allTasks);
         }
       } catch (error) {
-        taskError.textContent = `《${task.title}》状态更新失败（${error.message}），请重试。`;
+        showToast(`《${task.title}》状态更新失败（${error.message}），请重试。`, { type: "error", duration: 3000 });
       } finally {
         pendingTasks.delete(task.id);
         renderTasks(allTasks);
@@ -600,7 +712,16 @@ function renderCourseView(all, filtered, now) {
   inbox.replaceChildren(fragment);
 }
 
+function triggerInboxFadeIn() {
+  if (prefersReducedMotion()) return;
+  inbox.classList.remove("inbox-fade-in");
+  void inbox.offsetWidth;
+  inbox.classList.add("inbox-fade-in");
+  inbox.addEventListener("animationend", () => inbox.classList.remove("inbox-fade-in"), { once: true });
+}
+
 function renderTasks(tasks) {
+  const fromSkeleton = !!inbox.querySelector(".skeleton-list");
   const now = Date.now();
   updateControls(tasks, now);
 
@@ -608,11 +729,41 @@ function renderTasks(tasks) {
   if (!tasks.length || !filtered.length) {
     const cfg = emptyStateConfig(currentFilter, tasks.length > 0, currentView);
     const empty = statePanel(cfg.title, cfg.detail, "empty");
-    const button = element("button", cfg.actionLabel);
-    button.type = "button";
-    button.dataset[cfg.actionAttr] = "";
-    empty.append(button);
+    const actionsRow = element("div", "", "state-actions");
+    const hasConnected = connected().length > 0;
+
+    if (!tasks.length) {
+      if (hasConnected) {
+        const syncBtn = element("button", "全部同步", "primary");
+        syncBtn.type = "button";
+        syncBtn.dataset.syncAll = "";
+        actionsRow.append(syncBtn);
+      }
+      const importBtn = element("button", "手动导入", hasConnected ? "secondary" : "primary");
+      importBtn.type = "button";
+      importBtn.dataset.import = "";
+      actionsRow.append(importBtn);
+    } else {
+      const resetBtn = element("button", "查看全部事务", "primary");
+      resetBtn.type = "button";
+      resetBtn.dataset.resetFilter = "";
+      actionsRow.append(resetBtn);
+      if (hasConnected) {
+        const syncBtn = element("button", "全部同步", "secondary");
+        syncBtn.type = "button";
+        syncBtn.dataset.syncAll = "";
+        actionsRow.append(syncBtn);
+      } else {
+        const importBtn = element("button", "手动导入", "secondary");
+        importBtn.type = "button";
+        importBtn.dataset.import = "";
+        actionsRow.append(importBtn);
+      }
+    }
+
+    empty.append(actionsRow);
     inbox.replaceChildren(empty);
+    if (fromSkeleton) triggerInboxFadeIn();
     return;
   }
 
@@ -622,6 +773,7 @@ function renderTasks(tasks) {
     renderTimeView(filtered, now);
   }
   inbox.append(element("p", `已经到底了 · ${filtered.length} 条`, "list-end"));
+  if (fromSkeleton) triggerInboxFadeIn();
 }
 
 async function request(url, body, method = "POST") {
@@ -726,15 +878,20 @@ function renderConnections() {
   }
 }
 
-async function checkConnection() {
+async function checkConnection(silent = false) {
   try {
     adapters = await readAdapters();
     renderConnections();
   } catch {
-    loginBanner.hidden = false;
-    const retry = element("button", "读取平台失败，点击重试", "text-button");
-    retry.onclick = checkConnection;
-    loginBanner.replaceChildren(retry);
+    loginBanner.hidden = true;
+    if (!silent) {
+      showToast("读取平台状态失败，请确认本机 8788 服务已启动。", {
+        type: "error",
+        duration: 3000,
+        actionLabel: "重试",
+        onAction: () => checkConnection(false)
+      });
+    }
   }
 }
 
@@ -759,6 +916,7 @@ async function login({ platform, logged_in }) {
         pending.delete(platform);
         loginErrors.set(platform, "登录超时，请重试");
         renderConnections();
+        showToast("登录超时，请重试。", { type: "error", duration: 3000 });
         return;
       }
       checking = true;
@@ -786,6 +944,7 @@ async function login({ platform, logged_in }) {
     pending.delete(platform);
     loginErrors.set(platform, "无法启动登录，请重试");
     renderConnections();
+    showToast("无法启动登录，请重试。", { type: "error", duration: 3000 });
   }
 }
 
@@ -812,27 +971,31 @@ async function syncTasks(items) {
   if (!items.length) return;
   syncButton.disabled = true;
   syncButton.hidden = false;
-  banner.hidden = false;
+  banner.hidden = true;
   banner.classList.remove("error");
-  const results = [];
   let succeeded = false;
   const start = performance.now();
-  const tick = () => { elapsed.textContent = "已等待 " + Math.floor((performance.now() - start) / 1000) + "s"; };
+  const tick = () => {
+    const text = "已等待 " + Math.floor((performance.now() - start) / 1000) + "s";
+    if (syncElapsed) {
+      syncElapsed.textContent = text;
+      syncElapsed.hidden = false;
+    }
+    if (elapsed) elapsed.textContent = text;
+  };
   tick();
   const timer = setInterval(tick, 1000);
   try {
     for (const [index, item] of items.entries()) {
-      syncButton.textContent = `同步中 ${index + 1}/${items.length} · ${item.label}`;
-      syncMessage.textContent = results.length ? results.join(" · ") : "正在同步";
       const name = Object.hasOwn(sources, item.platform) ? sources[item.platform] : item.label;
+      syncButton.textContent = `同步中 ${index + 1}/${items.length} · ${name}`;
       try {
         const count = await syncPlatform(item.platform);
-        results.push(name + " +" + count);
+        showToast(`${name} +${count}`, { type: "success", duration: 2500 });
         succeeded = true;
       } catch (error) {
-        banner.classList.add("error");
         const reason = error instanceof TypeError ? "无法连接本机服务" : error.name === "TimeoutError" ? "请求超时" : error.message;
-        results.push(name + " 同步失败：" + reason);
+        showToast(`${name} 同步失败：${reason}`, { type: "error", duration: 3000 });
       }
     }
     if (succeeded) {
@@ -843,12 +1006,14 @@ async function syncTasks(items) {
       showStatus(allTasks, false);
     }
   } catch {
-    banner.classList.add("error");
-    results.push("列表刷新失败");
+    showToast("同步完成，但列表刷新失败，请稍后重试。", { type: "error", duration: 3000 });
   } finally {
     clearInterval(timer);
-    elapsed.textContent = "";
-    syncMessage.textContent = results.join(" · ");
+    if (syncElapsed) {
+      syncElapsed.textContent = "";
+      syncElapsed.hidden = true;
+    }
+    if (elapsed) elapsed.textContent = "";
     syncButton.disabled = false;
     syncButton.hidden = !connected().length;
     syncButton.textContent = "全部同步";
@@ -989,6 +1154,12 @@ inbox.addEventListener("click", (event) => {
     return;
   }
 
+  const syncAllBtn = event.target.closest("[data-sync-all]");
+  if (syncAllBtn) {
+    enqueueSync(connected());
+    return;
+  }
+
   const resetBtn = event.target.closest("[data-reset-filter]");
   if (resetBtn) {
     currentFilter = "all";
@@ -1021,6 +1192,8 @@ document.addEventListener("click", (event) => {
   if (!event.target.closest("[data-import]") || dialog.open) return;
   importSession++;
   pasteText.readOnly = false;
+  parseButton.textContent = "解析";
+  addButton.textContent = "确认添加";
   setBusy(false);
   parseForm.reset();
   clearDraft();
@@ -1048,8 +1221,9 @@ parseForm.addEventListener("submit", async (event) => {
   }
   const session = importSession;
   setBusy(true);
+  parseButton.textContent = "解析中…";
   pasteText.readOnly = true;
-  setMessage("正在解析…");
+  setMessage("");
   try {
     const response = await request(api + "/api/import/paste", { text });
     const result = await response.json();
@@ -1069,9 +1243,11 @@ parseForm.addEventListener("submit", async (event) => {
     else if (error instanceof TypeError) reason = "无法连接解析服务，请确认本机 8788 服务已启动。";
     else if (error.message.startsWith("HTTP ")) reason = "解析服务返回 " + error.message + "，请检查内容后重试。";
     setMessage(reason);
+    showToast(reason, { type: "error", duration: 3000 });
   } finally {
     if (session === importSession) {
       pasteText.readOnly = false;
+      parseButton.textContent = "解析";
       setBusy(false);
     }
   }
@@ -1097,20 +1273,29 @@ draftForm.addEventListener("submit", async (event) => {
     : Number.isFinite(due) ? new Date(due).toISOString() : null;
   const session = importSession;
   setBusy(true);
+  addButton.textContent = "添加中…";
   pasteText.readOnly = true;
-  setMessage("正在添加…");
+  setMessage("");
   try {
     await request(api + "/api/tasks", { ...draft, title, due_at });
-    if (session === importSession) dialog.close();
+    if (session === importSession) {
+      dialog.close();
+      showToast(`已添加「${title}」`, { type: "success", duration: 2500 });
+    }
     await loadTasks().catch(showLoadFailure);
   } catch {
-    if (session === importSession) setMessage("添加失败，请确认服务已启动后重试。");
+    if (session === importSession) {
+      const reason = "添加失败，请确认服务已启动后重试。";
+      setMessage(reason);
+      showToast(reason, { type: "error", duration: 3000 });
+    }
   } finally {
     if (session === importSession) {
       pasteText.readOnly = false;
+      addButton.textContent = "确认添加";
       setBusy(false);
     }
   }
 });
 
-checkConnection().then(loadTasks).catch(showLoadFailure);
+checkConnection(true).then(loadTasks).catch(showLoadFailure);
