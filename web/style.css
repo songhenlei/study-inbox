@@ -1108,7 +1108,14 @@ textarea { resize: vertical; }
   color: var(--blue);
   font-weight: 600;
 }
+.card-top .course-top {
+  color: var(--label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 46%;
+}
 .card-top .type-name {
   color: var(--label-secondary);
 }
-
+
