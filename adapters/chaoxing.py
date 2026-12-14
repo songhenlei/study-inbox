@@ -16,10 +16,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
+
+# Playwright 默认在 %TEMP% 下建 artifacts 目录；某些受限进程里会 EPERM。
+# 统一放到仓库内的 .cache/（已 gitignore），保证从 API 进程里调用也能起来。
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = ROOT / ".cache"
+(CACHE / "tmp").mkdir(parents=True, exist_ok=True)
+tempfile.tempdir = str(CACHE / "tmp")
+os.environ.setdefault("TMP", str(CACHE / "tmp"))
+os.environ.setdefault("TEMP", str(CACHE / "tmp"))
 
 import requests
 from playwright.sync_api import sync_playwright
@@ -109,6 +120,7 @@ def list_works(page, course: dict) -> list[dict]:
                 "url": (row.get("url") or "").replace("&amp;", "&") or None,
                 "url_kind": "detail",
                 "source_state": "ok",
+                "last_synced_at": datetime.now().replace(second=0, microsecond=0).isoformat(),
             }
         )
     return items
@@ -129,7 +141,7 @@ def main() -> int:
     all_items: list[dict] = []
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
-            str(Path.home() / ".study-inbox" / "browser"),
+            str(CACHE / "browser-profile"),
             channel="msedge",
             headless=True,
             viewport={"width": 1440, "height": 900},

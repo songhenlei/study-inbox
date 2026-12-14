@@ -1,5 +1,8 @@
 import json
 import os
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, HTTPException
@@ -64,3 +67,30 @@ def patch(task_id: str, update: PatchInput):
 @app.post('/api/import/paste')
 def paste(body: PasteInput):
     return {'draft': parse(body.text)}
+
+@app.post('/api/sync/chaoxing')
+def sync_chaoxing():
+    """本地同步：调用 adapters/chaoxing.py，把作业写进库。"""
+    candidates = [
+        Path(os.environ.get('STUDY_INBOX_CX_COOKIES', '')),
+        ROOT / '.cache' / 'cx-cookies.json',
+        Path.home() / '.study-inbox' / 'cx-cookies.json',
+    ]
+    cookies = next((p for p in candidates if str(p) and p.is_file()), None)
+    if cookies is None:
+        raise HTTPException(400, '未登录学习通：缺少本地 cookie 文件')
+    out = Path(tempfile.gettempdir()) / 'study-inbox-chaoxing.json'
+    tmp = ROOT / '.cache' / 'tmp'
+    tmp.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env['TMP'] = env['TEMP'] = str(tmp)  # Playwright 的 node driver 只认 TMP/TEMP
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / 'adapters' / 'chaoxing.py'), '--cookies', str(cookies), '--out', str(out)],
+        capture_output=True, text=True, timeout=900, cwd=str(ROOT), env=env,
+    )
+    if proc.returncode != 0:
+        raise HTTPException(500, (proc.stderr or '')[-500:])
+    items = json.loads(out.read_text(encoding='utf-8'))
+    for item in items:
+        store.upsert(item)
+    return {'synced': len(items)}

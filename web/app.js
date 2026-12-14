@@ -8,14 +8,26 @@ const draftForm = document.querySelector("#draft-form");
 const pasteText = document.querySelector("#paste-text");
 const preview = document.querySelector("#draft-preview");
 const message = document.querySelector("#import-message");
+const filterBar = document.querySelector(".filter-bar");
+const toggleDone = document.querySelector("#toggle-done");
+const doneCountEl = document.querySelector("#done-count");
 const types = { homework: "作业", exam: "考试", course: "课程", notice: "通知" };
 const sources = { xuexitong: "学习通", chaoxing: "学习通", "学习通": "学习通", jw: "教务", jiaowu: "教务", jwxt: "教务", "教务": "教务", manual: "手动", "手动": "手动" };
 const actions = { detail: "打开详情", course: "打开课程", notice: "查看通知", none: "无入口" };
 const hour = 3_600_000;
 const day = 24 * hour;
+const FIRST_SCREEN_LIMIT = 10;
+const LATER_PREVIEW_MAX = 5;
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
+
+let allTasks = [];
+let currentFilter = "unsubmitted";
+let showDone = false;
+let unconfirmedExpanded = false;
+let laterExpanded = false;
 let draft = null;
 let busy = false;
+let importSession = 0;
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -26,6 +38,14 @@ function element(tag, content, className) {
 
 function timestamp(value) {
   return value ? new Date(value).getTime() : NaN;
+}
+
+function getBounds(now) {
+  const tomorrow = new Date(now);
+  tomorrow.setHours(24, 0, 0, 0);
+  const later = new Date(tomorrow);
+  later.setDate(later.getDate() + 7);
+  return { tomorrow: tomorrow.getTime(), later: later.getTime() };
 }
 
 function countdown(deadline, now) {
@@ -58,6 +78,8 @@ function makeCard(task, now, editing = false) {
   const card = element("article", "", "card");
   const type = Object.hasOwn(types, task.type) ? task.type : "notice";
   const body = element("div", "", "card-body");
+  const isDone = task.status === "done";
+  card.classList.toggle("done", isDone);
   card.append(element("span", types[type], "badge " + type), body);
 
   if (editing) {
@@ -75,24 +97,38 @@ function makeCard(task, now, editing = false) {
     date.value = localDateInput(task.due_at);
     body.append(titleLabel, title, dateLabel, date);
   } else {
-    body.append(element("h3", task.title || "未命名事务"));
+    const heading = element("h3", task.title || "未命名事务");
+    heading.title = heading.textContent;
+    body.append(heading);
   }
 
-  if (task.course) body.append(element("p", task.course));
   const meta = element("div", "", "card-meta");
   const deadline = timestamp(task.due_at);
-  if (!editing) meta.append(element("p", countdown(deadline, now), deadline < now ? "overdue" : ""));
+  if (task.course) {
+    const course = element("span", task.course, "course-name");
+    course.title = task.course;
+    meta.append(course);
+  }
+  if (!editing) {
+    if (isDone) {
+      meta.append(element("span", "已完成", "badge done-badge"));
+    }
+    if (Number.isFinite(deadline) || !isDone) {
+      meta.append(element("span", countdown(deadline, now), "countdown" + (deadline < now && !isDone ? " overdue" : "")));
+    }
+  }
   const source = Object.hasOwn(sources, task.source) ? sources[task.source] : task.source;
-  meta.append(element("span", source || "手动", "badge"));
+  meta.append(element("span", source || "手动", "badge source-badge"));
   body.append(meta);
 
   if (!editing) {
     const kind = Object.hasOwn(actions, task.url_kind) ? task.url_kind : "none";
     const url = httpUrl(task.url);
-    const button = element("button", actions[kind]);
+    const button = element("button", actions[kind], "card-action");
     button.type = "button";
     button.disabled = task.source_state === "needs_reauth" || kind === "none" || !url;
-    button.addEventListener("click", () => window.open(url, "_blank", "noopener,noreferrer"));
+    if (!button.disabled) button.dataset.openUrl = url;
+    if (task.source_state === "needs_reauth") button.title = "登录已失效，重新授权后可打开";
     card.append(button);
   }
 
@@ -104,44 +140,184 @@ function makeCard(task, now, editing = false) {
   return card;
 }
 
+function statePanel(title, detail, kind) {
+  const panel = element("div", "", "state-panel " + kind);
+  panel.setAttribute("role", "status");
+  panel.append(element("h2", title), element("p", detail));
+  return panel;
+}
+
+function filterTasks(tasks, now) {
+  const { later } = getBounds(now);
+  return tasks.filter((task) => {
+    const isDone = task.status === "done";
+    if (currentFilter === "unsubmitted") {
+      return !isDone;
+    }
+    if (!showDone && isDone) {
+      return false;
+    }
+    if (currentFilter === "week") {
+      const deadline = timestamp(task.due_at);
+      return Number.isFinite(deadline) && deadline < later;
+    }
+    if (currentFilter === "unconfirmed") {
+      return !Number.isFinite(timestamp(task.due_at));
+    }
+    return true;
+  });
+}
+
+function updateControls(tasks, now) {
+  const { later } = getBounds(now);
+  let doneTotal = 0;
+  let unsubmittedTotal = 0;
+  let weekTotal = 0;
+  let unconfirmedTotal = 0;
+
+  for (const task of tasks) {
+    const isDone = task.status === "done";
+    const deadline = timestamp(task.due_at);
+    if (isDone) doneTotal++;
+    else unsubmittedTotal++;
+
+    if (showDone || !isDone) {
+      if (!Number.isFinite(deadline)) unconfirmedTotal++;
+      else if (deadline < later) weekTotal++;
+    }
+  }
+
+  doneCountEl.textContent = String(doneTotal);
+  toggleDone.checked = showDone;
+
+  const counts = {
+    all: tasks.length,
+    unsubmitted: unsubmittedTotal,
+    week: weekTotal,
+    unconfirmed: unconfirmedTotal
+  };
+
+  for (const btn of filterBar.querySelectorAll("[data-filter]")) {
+    const key = btn.dataset.filter;
+    const active = key === currentFilter;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", String(active));
+    const badge = btn.querySelector("[data-count]");
+    if (badge) badge.textContent = String(counts[key] ?? 0);
+  }
+}
+
 function renderTasks(tasks) {
-  inbox.replaceChildren();
+  const now = Date.now();
+  updateControls(tasks, now);
+
   if (!tasks.length) {
-    const empty = element("div", "", "empty");
+    const empty = statePanel("收件箱为空", "可以手动导入第一条学习事务。", "empty");
     const button = element("button", "手动导入");
     button.type = "button";
     button.dataset.import = "";
-    empty.append(element("p", "今天没有待办"), button);
-    inbox.append(empty);
+    empty.append(button);
+    inbox.replaceChildren(empty);
     return;
   }
 
-  const now = Date.now();
-  const tomorrow = new Date(now);
-  tomorrow.setHours(24, 0, 0, 0);
-  const later = new Date(tomorrow);
-  later.setDate(later.getDate() + 7);
+  const filtered = filterTasks(tasks, now);
+  if (!filtered.length) {
+    const empty = statePanel("当前筛选下没有事务", "可以切换筛选条件或显示已完成事务。", "empty");
+    const button = element("button", "查看全部事务");
+    button.type = "button";
+    button.dataset.resetFilter = "";
+    empty.append(button);
+    inbox.replaceChildren(empty);
+    return;
+  }
+
+  const { tomorrow, later } = getBounds(now);
   const groups = [
-    { name: "今天", items: [] },
-    { name: "7 天内", items: [] },
-    { name: "更晚", items: [] },
-    { name: "待确认", items: [] }
+    { key: "today", name: "今天", items: [] },
+    { key: "week", name: "7 天内", items: [] },
+    { key: "later", name: "更晚", items: [] },
+    { key: "unconfirmed", name: "待确认", items: [] }
   ];
-  for (const task of tasks) {
+
+  for (const task of filtered) {
     const deadline = timestamp(task.due_at);
     if (!Number.isFinite(deadline)) groups[3].items.push(task);
     else if (deadline < tomorrow) groups[0].items.push(task);
     else if (deadline < later) groups[1].items.push(task);
     else groups[2].items.push(task);
   }
-  for (const { name, items } of groups) {
+
+  const fragment = document.createDocumentFragment();
+  let visibleCardsSoFar = 0;
+
+  for (const group of groups) {
+    const { key, name, items } = group;
     if (!items.length) continue;
     items.sort((a, b) => (timestamp(a.due_at) || 0) - (timestamp(b.due_at) || 0));
-    const section = element("section");
-    section.append(element("h2", name));
-    for (const task of items) section.append(makeCard(task, now));
-    inbox.append(section);
+
+    const section = element("section", "", "task-group group-" + key);
+
+    if (key === "unconfirmed" && currentFilter !== "unconfirmed") {
+      const heading = element("h2", "", "group-heading collapsible");
+      const toggle = element("button", "", "group-toggle");
+      toggle.type = "button";
+      toggle.dataset.toggleGroup = "unconfirmed";
+      toggle.setAttribute("aria-expanded", String(unconfirmedExpanded));
+      toggle.setAttribute("aria-controls", "group-unconfirmed-list");
+      toggle.append(
+        element("span", "▸", "chevron"),
+        element("span", `${name} · ${items.length} 条`, "group-title"),
+        element("span", unconfirmedExpanded ? "收起" : "点击展开", "toggle-hint")
+      );
+      heading.append(toggle);
+      section.append(heading);
+
+      const list = element("div", "", "card-list");
+      list.id = "group-unconfirmed-list";
+      list.hidden = !unconfirmedExpanded;
+      for (const task of items) list.append(makeCard(task, now));
+      section.append(list);
+    } else {
+      const titleText = key === "unconfirmed" ? `${name} · ${items.length} 条` : `${name} · ${items.length}`;
+      section.append(element("h2", titleText, "group-heading"));
+
+      const list = element("div", "", "card-list");
+      const priorVisible = visibleCardsSoFar;
+      const previewLimit = Math.min(LATER_PREVIEW_MAX, Math.max(0, FIRST_SCREEN_LIMIT - priorVisible));
+      const shouldCapLater = key === "later" && currentFilter === "unsubmitted" && !laterExpanded;
+      const cap = shouldCapLater ? previewLimit : items.length;
+      const hiddenCount = shouldCapLater && items.length > cap ? items.length - cap : 0;
+
+      for (let i = 0; i < items.length; i++) {
+        const card = makeCard(items[i], now);
+        if (hiddenCount > 0 && i >= cap) {
+          card.hidden = true;
+          card.dataset.laterOverflow = "true";
+        } else {
+          visibleCardsSoFar++;
+        }
+        list.append(card);
+      }
+      section.append(list);
+
+      if (hiddenCount > 0) {
+        const more = element("button", `展开其余 ${hiddenCount} 条`, "more-btn");
+        more.type = "button";
+        more.dataset.toggleLater = "expand";
+        section.append(more);
+      } else if (key === "later" && currentFilter === "unsubmitted" && laterExpanded && items.length > previewLimit) {
+        const less = element("button", "收起部分更晚事务", "more-btn");
+        less.type = "button";
+        less.dataset.toggleLater = "collapse";
+        section.append(less);
+      }
+    }
+
+    fragment.append(section);
   }
+
+  inbox.replaceChildren(fragment);
 }
 
 async function request(url, body) {
@@ -176,16 +352,34 @@ async function loadSamples() {
 }
 
 function showStatus(tasks, demo) {
-  const manual = tasks.length > 0 && tasks.every((task) => task.source_state === "manual" || task.source === "manual");
-  document.querySelector("#data-source").textContent = demo ? "样例数据" : manual ? "手动导入" : "实时同步";
+  const sourceEl = document.querySelector("#data-source");
+  const timeEl = document.querySelector("#sync-time");
   const synced = tasks.map((task) => timestamp(task.last_synced_at)).filter(Number.isFinite);
   const latest = synced.reduce((max, time) => Math.max(max, time), -Infinity);
-  document.querySelector("#sync-time").textContent = "最后同步 " + (Number.isFinite(latest) ? dateFormat.format(latest) : "暂无记录");
+
+  if (demo) {
+    sourceEl.textContent = "样例数据";
+    timeEl.textContent = Number.isFinite(latest) ? "最后同步 " + dateFormat.format(latest) : "";
+    timeEl.hidden = !timeEl.textContent;
+    return;
+  }
+
+  if (!Number.isFinite(latest)) {
+    sourceEl.textContent = "本地导入";
+    timeEl.textContent = tasks.length ? `共 ${tasks.length} 条事务` : "";
+    timeEl.hidden = !timeEl.textContent;
+    return;
+  }
+
+  const manual = tasks.length > 0 && tasks.every((task) => task.source_state === "manual" || task.source === "manual");
+  sourceEl.textContent = manual ? "手动导入" : "实时同步";
+  timeEl.textContent = "最后同步 " + dateFormat.format(latest);
+  timeEl.hidden = false;
 }
 
 async function loadTasks() {
   inbox.setAttribute("aria-busy", "true");
-  inbox.replaceChildren(element("p", "加载中…"));
+  inbox.replaceChildren(statePanel("正在读取事务", "正在整理收件箱…", "loading"));
   let tasks;
   let demo = false;
   try {
@@ -196,15 +390,77 @@ async function loadTasks() {
   } finally {
     inbox.setAttribute("aria-busy", "false");
   }
-  renderTasks(tasks);
-  showStatus(tasks, demo);
+  allTasks = tasks;
+  renderTasks(allTasks);
+  showStatus(allTasks, demo);
 }
 
 function showLoadFailure() {
-  inbox.replaceChildren(element("p", "暂时无法读取事务，请刷新页面重试。"));
+  const panel = statePanel("暂时无法读取事务", "服务和本地样例均读取失败。", "failure");
+  const retry = element("button", "重新读取");
+  retry.onclick = () => loadTasks().catch(showLoadFailure);
+  panel.append(retry);
+  inbox.replaceChildren(panel);
   document.querySelector("#data-source").textContent = "读取失败";
-  document.querySelector("#sync-time").textContent = "";
+  const timeEl = document.querySelector("#sync-time");
+  timeEl.textContent = "";
+  timeEl.hidden = true;
 }
+
+filterBar.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-filter]");
+  if (!button) return;
+  const next = button.dataset.filter;
+  if (next === currentFilter && !(next === "all" && !showDone)) return;
+  currentFilter = next;
+  if (next === "all") {
+    showDone = true;
+  } else if (next === "unsubmitted") {
+    showDone = false;
+  }
+  renderTasks(allTasks);
+});
+
+toggleDone.addEventListener("change", () => {
+  showDone = toggleDone.checked;
+  if (showDone && currentFilter === "unsubmitted") {
+    currentFilter = "all";
+  }
+  renderTasks(allTasks);
+});
+
+inbox.addEventListener("click", (event) => {
+  const openBtn = event.target.closest("[data-open-url]");
+  if (openBtn && !openBtn.disabled) {
+    window.open(openBtn.dataset.openUrl, "_blank", "noopener,noreferrer");
+    return;
+  }
+
+  const groupBtn = event.target.closest("[data-toggle-group='unconfirmed']");
+  if (groupBtn) {
+    unconfirmedExpanded = !unconfirmedExpanded;
+    groupBtn.setAttribute("aria-expanded", String(unconfirmedExpanded));
+    const list = document.querySelector("#group-unconfirmed-list");
+    if (list) list.hidden = !unconfirmedExpanded;
+    const hint = groupBtn.querySelector(".toggle-hint");
+    if (hint) hint.textContent = unconfirmedExpanded ? "收起" : "点击展开";
+    return;
+  }
+
+  const laterBtn = event.target.closest("[data-toggle-later]");
+  if (laterBtn) {
+    laterExpanded = laterBtn.dataset.toggleLater === "expand";
+    renderTasks(allTasks);
+    return;
+  }
+
+  const resetBtn = event.target.closest("[data-reset-filter]");
+  if (resetBtn) {
+    currentFilter = "all";
+    showDone = true;
+    renderTasks(allTasks);
+  }
+});
 
 const parseButton = parseForm.querySelector("button");
 const addButton = draftForm.querySelector("button");
@@ -228,6 +484,9 @@ function clearDraft() {
 
 document.addEventListener("click", (event) => {
   if (!event.target.closest("[data-import]") || dialog.open) return;
+  importSession++;
+  pasteText.readOnly = false;
+  setBusy(false);
   parseForm.reset();
   clearDraft();
   setMessage("");
@@ -235,11 +494,9 @@ document.addEventListener("click", (event) => {
   pasteText.focus();
 });
 document.querySelector("#close-import").addEventListener("click", () => {
-  if (!busy) dialog.close();
+  dialog.close();
 });
-dialog.addEventListener("cancel", (event) => {
-  if (busy) event.preventDefault();
-});
+
 pasteText.addEventListener("input", () => {
   clearDraft();
   setMessage("");
@@ -254,12 +511,14 @@ parseForm.addEventListener("submit", async (event) => {
     setMessage("请先粘贴要导入的事务内容。");
     return;
   }
+  const session = importSession;
   setBusy(true);
   pasteText.readOnly = true;
   setMessage("正在解析…");
   try {
     const response = await request(api + "/api/import/paste", { text });
     const result = await response.json();
+    if (session !== importSession || !dialog.open) return;
     if (!result?.draft || typeof result.draft !== "object" || Array.isArray(result.draft)) {
       throw new Error("Missing draft");
     }
@@ -268,11 +527,18 @@ parseForm.addEventListener("submit", async (event) => {
     draftForm.hidden = false;
     setMessage("");
     document.querySelector("#draft-title").focus();
-  } catch {
-    setMessage("没能解析这段内容。请确认服务已启动，再检查粘贴内容后重试。");
+  } catch (error) {
+    if (session !== importSession || !dialog.open) return;
+    let reason = "服务返回的草稿格式异常，请重新解析。";
+    if (error.name === "TimeoutError") reason = "解析超时，请稍后重试。";
+    else if (error instanceof TypeError) reason = "无法连接解析服务，请确认本机 8788 服务已启动。";
+    else if (error.message.startsWith("HTTP ")) reason = "解析服务返回 " + error.message + "，请检查内容后重试。";
+    setMessage(reason);
   } finally {
-    pasteText.readOnly = false;
-    setBusy(false);
+    if (session === importSession) {
+      pasteText.readOnly = false;
+      setBusy(false);
+    }
   }
 });
 
@@ -294,18 +560,21 @@ draftForm.addEventListener("submit", async (event) => {
   const due_at = date === localDateInput(draft.due_at) && date
     ? draft.due_at
     : Number.isFinite(due) ? new Date(due).toISOString() : null;
+  const session = importSession;
   setBusy(true);
   pasteText.readOnly = true;
   setMessage("正在添加…");
   try {
     await request(api + "/api/tasks", { ...draft, title, due_at });
-    dialog.close();
+    if (session === importSession) dialog.close();
     await loadTasks().catch(showLoadFailure);
   } catch {
-    setMessage("添加失败，请确认服务已启动后重试。");
+    if (session === importSession) setMessage("添加失败，请确认服务已启动后重试。");
   } finally {
-    pasteText.readOnly = false;
-    setBusy(false);
+    if (session === importSession) {
+      pasteText.readOnly = false;
+      setBusy(false);
+    }
   }
 });
 
