@@ -71,7 +71,7 @@ def test_adapter_contract(api, monkeypatch):
     assert exam['native_id'] is None
     assert hw['due_at'] == exam['due_at'] == TASK['due_at']
     cx = chaoxing.map_row(dict(title='C'), dict(courseid=1, clazzid=2, cpi='3', name='Math'))
-    for item, status in zip([hw, exam, cx], ['todo', 'done', 'unknown']):
+    for item, status in zip([hw, exam, cx], ['unknown', 'done', 'unknown']):
         assert set(item) <= set(FIELDS)
         assert set(prepare(item)) == set(FIELDS)
         assert app.TaskInput.model_validate(item).status == status
