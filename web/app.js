@@ -341,7 +341,10 @@ function makeCard(task, now, editing = false, hideCourse = false) {
     const button = element("button", url ? navLabel : actions.none, "card-action");
     button.type = "button";
     button.disabled = task.source_state === "needs_reauth" || kind === "none" || !url;
-    if (!button.disabled) button.dataset.openUrl = url;
+    if (!button.disabled) {
+      button.dataset.openUrl = url;
+      button.dataset.openPlatform = task.source;
+    }
     if (task.source_state === "needs_reauth") button.title = "登录已失效，重新授权后可打开";
     const controls = element("div", "", "card-actions");
     const toggle = element("button", isDone ? "撤销" : "完成", "card-action");
@@ -1163,10 +1166,20 @@ toggleDone.addEventListener("change", () => {
   renderTasks(allTasks);
 });
 
-inbox.addEventListener("click", (event) => {
+inbox.addEventListener("click", async (event) => {
   const openBtn = event.target.closest("[data-open-url]");
   if (openBtn && !openBtn.disabled) {
-    window.open(openBtn.dataset.openUrl, "_blank", "noopener,noreferrer");
+    // 优先用带登录态的独立窗口打开；失败再回落到系统浏览器
+    try {
+      const res = await fetch(api + "/api/open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ platform: openBtn.dataset.openPlatform, url: openBtn.dataset.openUrl }),
+      });
+      if (!res.ok) throw new Error("open failed");
+    } catch {
+      window.open(openBtn.dataset.openUrl, "_blank", "noopener,noreferrer");
+    }
     return;
   }
 
