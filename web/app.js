@@ -375,7 +375,24 @@ function makeCard(task, now, editing = false, hideCourse = false) {
         renderTasks(allTasks);
       }
     };
-    controls.append(button, toggle);
+    const ignore = element("button", "忽略", "card-action card-ignore");
+    ignore.type = "button";
+    ignore.title = "忽略后不再出现（可在「已忽略」里恢复）";
+    ignore.onclick = async () => {
+      ignore.disabled = true;
+      try {
+        await request(api + "/api/ignore", { task_id: task.id });
+        await animateCardCollapse(card);
+        allTasks = await taskList(await request(api + "/api/tasks"));
+        saveCachedTasks(allTasks);
+        renderTasks(allTasks);
+        showToast("已忽略", { type: "success", duration: 2000 });
+      } catch {
+        ignore.disabled = false;
+        showToast("忽略失败，请重试", { type: "error", duration: 2500 });
+      }
+    };
+    controls.append(button, toggle, ignore);
     content.append(controls);
   }
 
@@ -683,7 +700,28 @@ function renderCourseView(all, filtered, now) {
 
     const section = element("section", "", "task-group course-group" + (course.unsubmittedCount === 0 ? " course-all-done" : ""));
     section.dataset.course = course.name;
-    section.append(element("h2", `${course.name} · 未交 ${course.unsubmittedCount} / 共 ${course.totalCount}`, "group-heading"));
+    const heading = element("h2", `${course.name} · 未交 ${course.unsubmittedCount} / 共 ${course.totalCount}`, "group-heading heading-row");
+    const firstTask = course.active[0] || course.done[0];
+    if (firstTask) {
+      const ign = element("button", "忽略此课程", "course-ignore");
+      ign.type = "button";
+      ign.title = "整门课的作业都不再出现（可在「已忽略」里恢复）";
+      ign.onclick = async () => {
+        ign.disabled = true;
+        try {
+          await request(api + "/api/ignore", { course: firstTask.course, source: firstTask.source });
+          allTasks = await taskList(await request(api + "/api/tasks"));
+          saveCachedTasks(allTasks);
+          renderTasks(allTasks);
+          showToast("已忽略 " + course.name, { type: "success", duration: 2200 });
+        } catch {
+          ign.disabled = false;
+          showToast("忽略失败，请重试", { type: "error", duration: 2500 });
+        }
+      };
+      heading.append(ign);
+    }
+    section.append(heading);
 
     if (course.active.length) {
       const activeList = element("div", "", "card-list");
@@ -985,6 +1023,37 @@ function enqueueSync(items) {
 }
 syncButton.onclick = () => enqueueSync(connected());
 
+const restoreIgnoredBtn = document.querySelector("#restore-ignored");
+async function refreshIgnoredButton() {
+  try {
+    const res = await request(api + "/api/ignore");
+    const data = await res.json();
+    const n = (data.items || []).length;
+    restoreIgnoredBtn.hidden = n === 0;
+    restoreIgnoredBtn.textContent = `恢复忽略 (${n})`;
+  } catch {
+    restoreIgnoredBtn.hidden = true;
+  }
+}
+restoreIgnoredBtn.onclick = async () => {
+  const res = await request(api + "/api/ignore");
+  const items = (await res.json()).items || [];
+  if (!items.length) return;
+  if (!window.confirm(`恢复 ${items.length} 条被忽略的课程/作业？`)) return;
+  await Promise.all(items.map((it) => {
+    const params = new URLSearchParams();
+    if (it.kind === "task") {
+      params.set("task_id", it.ref);
+    } else {
+      const [source, ...rest] = it.ref.split("|");
+      params.set("source", source);
+      params.set("course", rest.join("|"));
+    }
+    return fetch(api + "/api/ignore?" + params.toString(), { method: "DELETE" });
+  }));
+  await loadTasks();
+};
+
 // 后台静默同步：每 5 分钟一次，不碰按钮、不弹 toast；数据没变时 renderTasks 会跳过重绘
 async function silentSync() {
   const items = connected();
@@ -1072,6 +1141,7 @@ async function syncTasks(items) {
 
 async function loadTasks() {
   inbox.setAttribute("aria-busy", "true");
+  refreshIgnoredButton();
   if (!hasLoadedOnce) {
     inbox.replaceChildren(makeSkeleton());
   }

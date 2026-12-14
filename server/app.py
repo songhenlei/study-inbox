@@ -132,6 +132,39 @@ def export_ics():
 def adapters_list():
     return describe_adapters()
 
+class IgnoreInput(BaseModel):
+    task_id: str | None = None
+    course: str | None = None
+    source: str | None = None
+
+
+@app.get('/api/ignore')
+def list_ignored():
+    return {'items': store.ignored_list()}
+
+
+@app.post('/api/ignore')
+def add_ignored(body: IgnoreInput):
+    if body.task_id:
+        store.ignore('task', body.task_id)
+    elif body.course and body.source:
+        store.ignore('course', f'{body.source}|{body.course}')
+    else:
+        raise HTTPException(400, '需要 task_id，或 course 与 source')
+    return {'ignored': len(store.ignored_list())}
+
+
+@app.delete('/api/ignore')
+def drop_ignored(task_id: str | None = None, course: str | None = None, source: str | None = None):
+    if task_id:
+        removed = store.unignore('task', task_id)
+    elif course and source:
+        removed = store.unignore('course', f'{source}|{course}')
+    else:
+        raise HTTPException(400, '需要 task_id，或 course 与 source')
+    return {'removed': removed}
+
+
 class OpenInput(BaseModel):
     platform: str
     url: str
