@@ -1,5 +1,69 @@
 "use strict";
 
+const UNNAMED_COURSE = "未分类课程";
+// Dark enough for small text on white and on the matching 11% tint.
+const COURSE_COLORS = [
+  "#0661cb", "#5145c2", "#b61c67", "#006e90", "#846100", "#bc2833",
+  "#875035", "#00716b", "#11733e", "#8434bf", "#575c6b", "#aa4600"
+];
+
+function normalizeCourse(value) {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return trimmed || UNNAMED_COURSE;
+}
+
+function courseKey(name) {
+  return normalizeCourse(name).normalize("NFKC").replace(/\s+/g, " ");
+}
+
+function courseMonogram(name) {
+  const core = name.replace(/^(?:大学生?|公共|普通)(?=\p{Script=Han}{2})/u, "");
+  if (/^\p{Script=Latin}/u.test(core)) {
+    const [first, next] = core.match(/\p{Script=Latin}+/gu);
+    const letters = next ? first[0] + next[0] : first;
+    return Array.from(letters.toUpperCase()).slice(0, 2).join("");
+  }
+  const compact = core.replace(/[^\p{L}\p{N}]/gu, "");
+  const [first, second, third] = Array.from(compact || core);
+  if (second === "语") return first;
+  if (third && (second === "性" || second === "等")) return first + third;
+  return first + (second || "");
+}
+
+function courseIdentity(name) {
+  const key = courseKey(name);
+  // FNV-1a over code points. Fold the high bits in before indexing the palette.
+  let hash = 0x811c9dc5;
+  for (const char of key) {
+    hash = Math.imul(hash ^ char.codePointAt(0), 0x01000193);
+  }
+  const index = ((hash ^ (hash >>> 16)) >>> 0) % COURSE_COLORS.length;
+  const color = COURSE_COLORS[index];
+  return { color, tint: color + "1c", mono: courseMonogram(key) };
+}
+
+const SUBJECT_GLYPHS = [
+  [/线性?代|linear algebra/i, "matrix"],
+  [/概率|统计|probability|statistics/i, "dice"],
+  [/数学|高数|微积分|离散|calculus|\bmath|discrete/i, "math"],
+  [/英语|英文|english/i, "english"],
+  [/程序|代码|编程|计算机语言|c语言|programming|coding|\b(python|java|c\+\+)/i, "code"],
+  [/物理|physics/i, "physics"],
+  [/化学|chemistry/i, "chemistry"],
+  [/体育|运动|篮球|足球|physical education|sports/i, "sport"],
+  [/思政|思想道德|思修|马原|马克思|形势|毛概|法治/, "flag"],
+  [/心理|psychology/i, "mind"],
+  [/国家安全|国安|national security/i, "shield"],
+  [/军事|军训|国防|military/i, "medal"],
+  [/计算机|computer science|computing/i, "computer"],
+  [/写作|论文|writing|thesis/i, "pen"]
+];
+
+function subjectGlyph(name) {
+  const key = courseKey(name);
+  return SUBJECT_GLYPHS.find(([pattern]) => pattern.test(key))?.[1];
+}
+
 const api = "http://127.0.0.1:8788";
 const inbox = document.querySelector("#inbox");
 const dialog = document.querySelector("#import-dialog");
@@ -19,7 +83,6 @@ const hour = 3_600_000;
 const day = 24 * hour;
 const FIRST_SCREEN_LIMIT = 10;
 const LATER_PREVIEW_MAX = 5;
-const UNNAMED_COURSE = "未分类课程";
 let statusTimer;
 
 function readViewFromHash() {
@@ -216,6 +279,43 @@ function element(tag, content, className) {
   return node;
 }
 
+function symbolIcon(id) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", "#" + id);
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(use);
+  return svg;
+}
+
+function applyCourseColors(node, identity) {
+  node.style.setProperty("--course-color", identity.color);
+  node.style.setProperty("--course-tint", identity.tint);
+}
+
+function addCourseTile(card, name) {
+  const identity = courseIdentity(name);
+  applyCourseColors(card, identity);
+  const tile = element("span", "", "course-tile");
+  tile.setAttribute("aria-hidden", "true");
+  const glyph = subjectGlyph(name);
+  tile.append(glyph ? symbolIcon("subject-" + glyph) : identity.mono);
+  card.append(tile);
+}
+
+function typeMarker(type) {
+  const marker = element("span", types[type], "type-name " + type);
+  marker.prepend(symbolIcon(type === "course" ? "icon-calendar" : "icon-" + type));
+  return marker;
+}
+
+function courseChip(name) {
+  const chip = element("span", name, "course-top");
+  chip.title = name;
+  return chip;
+}
+
 function timestamp(value) {
   return value ? new Date(value).getTime() : NaN;
 }
@@ -260,11 +360,6 @@ function localDateInput(value) {
   return new Date(time - new Date(time).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-function normalizeCourse(value) {
-  const trimmed = typeof value === "string" ? value.trim() : "";
-  return trimmed || UNNAMED_COURSE;
-}
-
 function compareByDueAsc(a, b) {
   const ta = timestamp(a.due_at);
   const tb = timestamp(b.due_at);
@@ -284,10 +379,16 @@ function makeCard(task, now, editing = false, hideCourse = false) {
   const isDone = task.status === "done";
   card.classList.toggle("done", isDone);
   const source = Object.hasOwn(sources, task.source) ? sources[task.source] : task.source;
-  const courseName = typeof task.course === "string" ? task.course.trim() : "";
+  const courseName = normalizeCourse(task.course);
   const content = element("div", "", "card-content");
   content.append(body);
-  card.append(element("span", types[type], "badge " + type), content);
+  addCourseTile(card, courseName);
+  card.append(content);
+
+  const top = element("div", "", "card-top");
+  if (!hideCourse) top.append(courseChip(courseName));
+  top.append(typeMarker(type), element("span", source || "手动", "source-name"));
+  body.append(top);
 
   if (editing) {
     const titleLabel = element("label", "标题");
@@ -304,17 +405,9 @@ function makeCard(task, now, editing = false, hideCourse = false) {
     date.value = localDateInput(task.due_at);
     body.append(titleLabel, title, dateLabel, date);
   } else {
-    const top = element("div", "", "card-top");
-    top.append(element("span", source || "手动", "source-name"));
-    if (courseName && !hideCourse) {
-      const c = element("span", courseName, "course-top");
-      c.title = courseName;
-      top.append(c);
-    }
-    top.append(element("span", types[type], "type-name"));
     const heading = element("h3", task.title || "未命名事务");
     heading.title = heading.textContent;
-    body.append(top, heading);
+    body.append(heading);
   }
 
   const meta = element("div", "", "card-meta");
@@ -383,6 +476,7 @@ function makeCard(task, now, editing = false, hideCourse = false) {
       ignore.disabled = true;
       try {
         await request(api + "/api/ignore", { task_id: task.id });
+        refreshIgnoredButton();
         await animateCardCollapse(card);
         allTasks = await taskList(await request(api + "/api/tasks"));
         saveCachedTasks(allTasks);
@@ -648,7 +742,7 @@ function renderCourseOverview(all, now) {
     const name = (task.course || "未分课程").trim();
     let group = map.get(name);
     if (!group) {
-      group = { name, source: task.source, total: 0, done: 0, exams: 0, nearest: Infinity };
+      group = { name, displayName: normalizeCourse(task.course), source: task.source, total: 0, done: 0, exams: 0, nearest: Infinity };
       map.set(name, group);
     }
     group.total++;
@@ -661,19 +755,21 @@ function renderCourseOverview(all, now) {
   const courses = Array.from(map.values()).sort((a, b) => a.nearest - b.nearest);
   for (const course of courses) {
     const card = element("section", "", "course-card");
+    addCourseTile(card, course.displayName);
     const head = element("div", "", "course-card-head");
     head.append(
-      element("span", sources[course.source] || course.source, "source-name"),
-      element("h3", course.name)
+      element("h3", course.displayName),
+      typeMarker("course"),
+      element("span", sources[course.source] || course.source, "source-name")
     );
     const meta = element("div", "", "course-card-meta");
     meta.append(
-      element("span", `作业/考试 ${course.total} 条`),
+      element("span", `共 ${course.total} 条`),
       element("span", `已完成 ${course.done}`),
       element("span", course.exams ? `考试 ${course.exams}` : "无考试")
     );
     if (Number.isFinite(course.nearest)) {
-      meta.append(element("span", "最近 " + countdown(course.nearest, now)));
+      meta.append(element("span", "最近 " + countdown(course.nearest, now), "course-nearest"));
     }
     const bar = element("div", "", "course-progress");
     const fill = element("span", "", "course-progress-fill");
@@ -685,10 +781,11 @@ function renderCourseOverview(all, now) {
       ign.disabled = true;
       try {
         await request(api + "/api/ignore", { course: course.name, source: course.source });
+        refreshIgnoredButton();
         allTasks = await taskList(await request(api + "/api/tasks"));
         saveCachedTasks(allTasks);
         renderTasks(allTasks);
-        showToast("已忽略 " + course.name, { type: "success", duration: 2200 });
+        showToast("已忽略 " + course.displayName, { type: "success", duration: 2200 });
       } catch {
         ign.disabled = false;
       }
@@ -760,7 +857,9 @@ function renderCourseView(all, filtered, now) {
 
     const section = element("section", "", "task-group course-group" + (course.unsubmittedCount === 0 ? " course-all-done" : ""));
     section.dataset.course = course.name;
-    const heading = element("h2", `${course.name} · 未交 ${course.unsubmittedCount} / 共 ${course.totalCount}`, "group-heading heading-row");
+    const heading = element("h2", "", "group-heading heading-row");
+    applyCourseColors(heading, courseIdentity(course.name));
+    heading.append(courseChip(course.name), element("span", `未交 ${course.unsubmittedCount} / 共 ${course.totalCount}`));
     const firstTask = course.active[0] || course.done[0];
     if (firstTask) {
       const ign = element("button", "忽略此课程", "course-ignore");
@@ -770,6 +869,7 @@ function renderCourseView(all, filtered, now) {
         ign.disabled = true;
         try {
           await request(api + "/api/ignore", { course: firstTask.course, source: firstTask.source });
+          refreshIgnoredButton();
           allTasks = await taskList(await request(api + "/api/tasks"));
           saveCachedTasks(allTasks);
           renderTasks(allTasks);
@@ -840,8 +940,9 @@ function renderIgnoredPanel() {
   for (const item of ignoredItems) {
     const row = element("article", "", "card");
     const body = element("div", "", "card-body");
-    const label = item.kind === "course" ? item.ref.split("|")[1] : "单条作业";
-    body.append(element("h3", label), element("div", "已忽略", "card-meta"));
+    const label = item.kind === "course" ? item.ref.split("|").slice(1).join("|") : "单条作业";
+    if (item.kind === "course") addCourseTile(row, label);
+    body.append(element("h3", label, item.kind === "course" ? "course-title" : ""), element("div", "已忽略", "card-meta"));
     const restore = element("button", "恢复", "card-action");
     restore.type = "button";
     restore.onclick = async () => {
@@ -900,7 +1001,7 @@ function renderTasks(allIn) {
     currentFilter,
     currentView,
     showDone,
-    tasks.map((task) => [task.id, task.status, task.due_at, task.title]),
+    tasks.map((task) => [task.id, task.status, task.due_at, task.title, task.course, task.type]),
   ]);
   if (!fromSkeleton && renderKey === lastRenderKey && inbox.childElementCount) {
     updateControls(tasks, now);
@@ -960,7 +1061,10 @@ function renderTasks(allIn) {
   } else {
     renderTimeView(filtered, now);
   }
-  inbox.append(element("p", `已经到底了 · ${filtered.length} 条`, "list-end"));
+  const endText = currentTab === "course"
+    ? `共 ${inbox.querySelectorAll(".course-card").length} 门课`
+    : `已经到底了 · ${filtered.length} 条`;
+  inbox.append(element("p", endText, "list-end"));
   if (fromSkeleton) triggerInboxFadeIn();
   restoreScroll(scrollY);
 }
@@ -1162,6 +1266,7 @@ async function refreshIgnoredButton() {
     restoreIgnoredBtn.hidden = n === 0;
     restoreIgnoredBtn.textContent = `恢复忽略 (${n})`;
     setTabCount("ignored", n);
+    if (currentTab === "ignored") renderIgnoredPanel();
   } catch {
     restoreIgnoredBtn.hidden = true;
   }
