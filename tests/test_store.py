@@ -58,3 +58,5 @@ def test_http(tmp_path, monkeypatch):
         assert client.get('/api/tasks').json()[0]['status'] == 'todo'
         assert client.get('/api/adapters').json()[0]['platform'] == 'chaoxing'
         assert client.post('/api/sync/nope').status_code == 404
+        ics = client.get('/api/export/ics')
+        assert ics.status_code == 200 and 'BEGIN:VCALENDAR' in ics.text
