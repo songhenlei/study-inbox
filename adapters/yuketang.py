@@ -49,7 +49,8 @@ def _iso(value) -> str | None:
 
 
 def courses(jar: dict) -> list[dict]:
-    data = _get(jar, "/v2/api/web/courses/list?identity=1") or {}
+    # identity=1 是「我教的课」，学生的课在 identity=2
+    data = _get(jar, "/v2/api/web/courses/list?identity=2") or {}
     return ((data.get("data") or {}).get("list")) or []
 
 
@@ -63,6 +64,30 @@ def sync(cookies: list[dict]) -> list[dict]:
     now = datetime.now().replace(second=0, microsecond=0).isoformat(timespec="minutes")
     items: list[dict] = []
 
+    # 1) 我听的课（identity=2）。课程本身作为 type=course 落库，
+    #    这样「课程」页能看到雨课堂的课；有活动时再补 homework/exam。
+    for course in courses(jar):
+        cid = course.get("classroom_id")
+        name = course.get("name") or ""
+        if not cid or not name:
+            continue
+        items.append(
+            {
+                "source": "yuketang",
+                "native_id": f"course:{cid}",
+                "type": "course",
+                "title": name,
+                "course": name,
+                "due_at": None,
+                "status": "unknown",
+                "url": f"{BASE}/v2/web/studentLog/{cid}?university_id=2962&platform_id=3",
+                "url_kind": "course",
+                "source_state": "ok",
+                "last_synced_at": now,
+            }
+        )
+
+    # 2) 待考考试
     for exam in upcoming_exams(jar):
         title = exam.get("title") or exam.get("name") or exam.get("exam_name")
         if not title:

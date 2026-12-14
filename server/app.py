@@ -24,7 +24,7 @@ Due = Annotated[str | None, AfterValidator(normalize_due)]
 
 class TaskInput(BaseModel):
     id: str | None = None
-    source: Literal['chaoxing', 'yiban', 'jw', 'manual']
+    source: Literal['chaoxing', 'yiban', 'yuketang', 'jw', 'manual']
     native_id: str | None = None
     type: Literal['homework', 'exam', 'course', 'notice']
     title: str

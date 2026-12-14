@@ -28,11 +28,13 @@ COOKIES = {
     "chaoxing": CACHE / "chaoxing-cookies.json",
     "yiban": CACHE / "yiban-cookies.json",
     "mooc": CACHE / "mooc-cookies.json",
+    "yuketang": CACHE / "yuketang-cookies.json",
 }
 ALLOWED_HOSTS = {
     "chaoxing": (".chaoxing.com", "chaoxing.com"),
     "yiban": (".yooc.me", "yooc.me", ".yiban.cn", "yiban.cn"),
     "mooc": (".icourse163.org", "icourse163.org"),
+    "yuketang": (".yuketang.cn", "yuketang.cn"),
 }
 
 
