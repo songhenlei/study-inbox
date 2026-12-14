@@ -328,7 +328,9 @@ function makeCard(task, now, editing = false, hideCourse = false) {
   if (!editing) {
     const kind = Object.hasOwn(actions, task.url_kind) ? task.url_kind : "none";
     const url = httpUrl(task.url);
-    const button = element("button", url ? actions[kind] : actions.none, "card-action");
+    // 按钮直接写出跳去哪：打开学习通 / 去易班 / 学习通通知
+    const navLabel = kind === "notice" ? `${source}通知` : kind === "course" ? `去${source}` : `打开${source}`;
+    const button = element("button", url ? navLabel : actions.none, "card-action");
     button.type = "button";
     button.disabled = task.source_state === "needs_reauth" || kind === "none" || !url;
     if (!button.disabled) button.dataset.openUrl = url;
@@ -459,7 +461,7 @@ function filterTasks(tasks, now) {
   return tasks.filter((task) => {
     const isDone = task.status === "done";
     if (currentFilter === "unsubmitted") {
-      return !isDone;
+      return task.status === "todo";
     }
     if (!showDone && isDone) {
       return false;
@@ -469,7 +471,7 @@ function filterTasks(tasks, now) {
       return Number.isFinite(deadline) && deadline < later;
     }
     if (currentFilter === "unconfirmed") {
-      return !Number.isFinite(timestamp(task.due_at));
+      return task.status === "unknown" || !Number.isFinite(timestamp(task.due_at));
     }
     return true;
   });
@@ -486,10 +488,10 @@ function updateControls(tasks, now) {
     const isDone = task.status === "done";
     const deadline = timestamp(task.due_at);
     if (isDone) doneTotal++;
-    else unsubmittedTotal++;
+    else if (task.status === "todo") unsubmittedTotal++;
 
     if (showDone || !isDone) {
-      if (!Number.isFinite(deadline)) unconfirmedTotal++;
+      if (task.status === "unknown" || !Number.isFinite(deadline)) unconfirmedTotal++;
       else if (deadline < later) weekTotal++;
     }
   }
@@ -621,7 +623,7 @@ function renderCourseView(all, filtered, now) {
       fullTotals.set(name, stat);
     }
     stat.total++;
-    if (task.status !== "done") stat.unsubmitted++;
+    if (task.status === "todo") stat.unsubmitted++;
   }
 
   const courseMap = new Map();

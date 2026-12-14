@@ -129,7 +129,9 @@ def sync(cookies: list[dict]) -> list[dict]:
                     "title": row["title"].strip(),
                     "course": gname,
                     "due_at": _iso(f"{m.group(1)}.{m.group(2)}.{m.group(3)} {m.group(4)}:{m.group(5)}") if m else None,
-                    "status": STATUS.get(_clean_status(row.get("status")), "unknown"),
+                    # 列表页的【进行中】是“作业活动还开着”，不是“你没交”；
+                    # 易班网页不返回个人提交状态，所以这里不猜，标 unknown 让用户自己确认。
+                    "status": "unknown",
                     "url": detail or f"{BASE}/group/{gid}/homeworks",
                     "url_kind": "detail" if detail else "course",
                     "source_state": "ok",
