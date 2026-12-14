@@ -6,6 +6,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Request
@@ -45,6 +46,8 @@ async def require_local_browser_origin(request: Request, call_next):
 
 Due = Annotated[str | None, AfterValidator(normalize_due)]
 DueDateHint = Annotated[str | None, AfterValidator(normalize_date_hint)]
+sync_lock = Lock()
+sync_state: dict[str, dict] = {}
 
 class TaskInput(BaseModel):
     id: str | None = None
@@ -174,7 +177,13 @@ def export_ics():
 
 @app.get('/api/adapters')
 def adapters_list():
-    return [] if DEMO_MODE else describe_adapters()
+    if DEMO_MODE:
+        return []
+    with sync_lock:
+        return [
+            dict(item, sync=sync_state.get(item['platform'], {'state': 'idle'}))
+            for item in describe_adapters()
+        ]
 
 class IgnoreInput(BaseModel):
     task_id: str | None = None
@@ -260,6 +269,37 @@ def sync_platform(platform: str):
     cfg = ADAPTERS.get(platform)
     if cfg is None:
         raise HTTPException(404, f'unknown platform: {platform}')
+    with sync_lock:
+        previous = sync_state.get(platform, {})
+        if previous.get('state') == 'running':
+            raise HTTPException(409, f'{cfg["label"]} 已在同步，请稍等')
+        state = {
+            'state': 'running',
+            'last_attempt_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            'last_success_at': previous.get('last_success_at'),
+        }
+        sync_state[platform] = state
+    try:
+        result = _sync_platform_data(platform, cfg)
+    except HTTPException as exc:
+        with sync_lock:
+            sync_state[platform] = dict(
+                state, state='needs_reauth' if exc.status_code in (400, 401) else 'error'
+            )
+        raise
+    except Exception:
+        with sync_lock:
+            sync_state[platform] = dict(state, state='error')
+        raise
+    with sync_lock:
+        sync_state[platform] = dict(
+            state, state='ok', last_success_at=datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            count=result['synced'],
+        )
+    return result
+
+
+def _sync_platform_data(platform, cfg):
     candidates = [
         Path(os.environ.get('STUDY_INBOX_COOKIES', '')),
         ROOT / cfg['cookies'],

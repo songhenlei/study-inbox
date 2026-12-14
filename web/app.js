@@ -980,7 +980,7 @@ function renderSettingsPanel() {
   for (const item of connected()) {
     const row = element("article", "", "card");
     const body = element("div", "", "card-body");
-    body.append(element("h3", item.label || item.platform), element("div", "登录态已保存", "card-meta"));
+    body.append(element("h3", item.label || item.platform), element("div", platformStatus(item), "card-meta"));
     const content = element("div", "", "card-content");
     content.append(body);
     row.append(content);
@@ -1156,6 +1156,18 @@ async function readAdapters() {
   return adapters;
 }
 
+function platformStatus(item) {
+  const state = item.sync;
+  if (state?.state === "running") return "正在同步";
+  if (state?.state === "needs_reauth") return "需要重新登录 · 旧记录保留";
+  if (state?.state === "error") {
+    const last = state.last_success_at ? " · 上次成功 " + relativeTime(timestamp(state.last_success_at)) : "";
+    return "同步失败 · 旧记录保留" + last;
+  }
+  if (state?.state === "ok") return "同步成功 · 本次读到 " + state.count + " 条";
+  return item.logged_in ? "登录态已保存 · 暂未验证" : "未登录";
+}
+
 function renderConnections() {
   const active = connected();
   setTabCount("settings", active.length);
@@ -1168,19 +1180,22 @@ function renderConnections() {
   let container = loginBanner;
   if (active.length === adapters.length && !pending.size && !loginErrors.size) {
     container = element("details");
-    container.append(element("summary", "已连接：" + active.map(item => item.label).join("、")));
+    const needsAttention = active.some(item => ["needs_reauth", "error"].includes(item.sync?.state));
+    container.append(element("summary", needsAttention
+      ? "有平台同步失败 · 展开查看"
+      : "已连接：" + active.map(item => item.label).join("、")));
     loginBanner.append(container);
   }
   for (const item of adapters) {
     const { platform, label, logged_in } = item;
     const state = pending.get(platform);
     const row = element("div", "", "platform-row");
-    const status = loginErrors.get(platform) || (logged_in ? "已连接" : "未登录");
+    const status = loginErrors.get(platform) || platformStatus(item);
     const button = element("button", state ? "等待扫码…" : logged_in ? "重新登录" : "登录",
       logged_in ? "text-button" : "primary");
     button.disabled = !!state;
     button.onclick = () => login(item);
-    row.append(element("strong", label), element("span", status, logged_in ? "connected" : ""), button);
+    row.append(element("strong", label), element("span", status, item.sync?.state === "ok" ? "connected" : ""), button);
     if (state?.confirm && state.started) {
       const done = element("button", "已完成登录", "primary");
       done.onclick = () => { state.confirm = false; };
@@ -1194,6 +1209,7 @@ async function checkConnection(silent = false) {
   try {
     adapters = await readAdapters();
     renderConnections();
+    if (currentTab === "settings") renderSettingsPanel();
   } catch {
     loginBanner.hidden = true;
     if (!silent) {
@@ -1260,10 +1276,16 @@ async function login({ platform, logged_in }) {
   }
 }
 
-// Serialize automatic login syncs with manual batches.
+// Keep background, login-triggered and manual syncs in the same queue.
 let syncQueue = Promise.resolve();
-function enqueueSync(items) {
-  syncQueue = syncQueue.then(() => syncTasks(items));
+let queuedSyncs = 0;
+function enqueueSync(items, silent = false) {
+  if (!items.length || serverDemo || (silent && queuedSyncs)) return;
+  queuedSyncs++;
+  syncQueue = syncQueue
+    .then(() => silent ? silentSync(items) : syncTasks(items))
+    .catch(() => {})
+    .finally(() => { queuedSyncs--; });
 }
 syncButton.onclick = () => enqueueSync(connected());
 
@@ -1302,21 +1324,18 @@ restoreIgnoredBtn.onclick = async () => {
 };
 
 // 后台静默同步：每 5 分钟一次，不碰按钮、不弹 toast；数据没变时 renderTasks 会跳过重绘
-async function silentSync() {
-  const items = connected();
-  if (!items.length || demoMode) return;
-  await Promise.allSettled(
-    items.map((item) =>
-      fetch(api + "/api/sync/" + encodeURIComponent(item.platform), {
-        method: "POST",
-        signal: AbortSignal.timeout(240000),
-      })
-    )
-  );
-  await loadTasks();
+async function silentSync(items) {
+  try {
+    const results = await Promise.allSettled(items.map(item => syncPlatform(item.platform)));
+    if (results.some(result => result.status === "fulfilled")) await loadTasks();
+  } finally {
+    await checkConnection(true);
+  }
 }
 setInterval(() => {
-  if (document.visibilityState === "visible") silentSync().catch(() => {});
+  if (!demoMode && document.visibilityState === "visible") {
+    enqueueSync(connected().filter(item => item.sync?.state !== "needs_reauth"), true);
+  }
 }, 5 * 60 * 1000);
 
 async function syncPlatform(platform) {
@@ -1356,7 +1375,7 @@ async function syncTasks(items) {
       const name = Object.hasOwn(sources, item.platform) ? sources[item.platform] : item.label;
       try {
         const count = await syncPlatform(item.platform);
-        showToast(`${name} +${count}`, { type: "success", duration: 2500 });
+        showToast(name + "本次读到 " + count + " 条", { type: "success", duration: 2500 });
         return true;
       } catch (error) {
         const reason = error instanceof TypeError ? "无法连接本机服务" : error.name === "TimeoutError" ? "请求超时" : error.message;
@@ -1383,6 +1402,7 @@ async function syncTasks(items) {
     syncButton.disabled = false;
     syncButton.hidden = !connected().length;
     syncButton.textContent = "全部同步";
+    await checkConnection(true);
   }
 }
 
