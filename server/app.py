@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from core.paste import parse
 from core.store import Store
+from adapters.registry import ADAPTERS, describe as describe_adapters
 
 ROOT = Path(__file__).resolve().parent.parent
 store = Store(os.environ.get('STUDY_INBOX_DB', str(ROOT / 'server' / 'tasks.sqlite3')))
@@ -68,24 +69,30 @@ def patch(task_id: str, update: PatchInput):
 def paste(body: PasteInput):
     return {'draft': parse(body.text)}
 
-@app.post('/api/sync/chaoxing')
-def sync_chaoxing():
-    """本地同步：调用 adapters/chaoxing.py，把作业写进库。"""
+@app.get('/api/adapters')
+def adapters_list():
+    return describe_adapters()
+
+@app.post('/api/sync/{platform}')
+def sync_platform(platform: str):
+    """本地同步：调用 adapters/<platform>.py，把事务写进库。"""
+    cfg = ADAPTERS.get(platform)
+    if cfg is None:
+        raise HTTPException(404, f'unknown platform: {platform}')
     candidates = [
-        Path(os.environ.get('STUDY_INBOX_CX_COOKIES', '')),
-        ROOT / '.cache' / 'cx-cookies.json',
-        Path.home() / '.study-inbox' / 'cx-cookies.json',
+        Path(os.environ.get('STUDY_INBOX_COOKIES', '')),
+        ROOT / cfg['cookies'],
     ]
     cookies = next((p for p in candidates if str(p) and p.is_file()), None)
     if cookies is None:
-        raise HTTPException(400, '未登录学习通：缺少本地 cookie 文件')
-    out = Path(tempfile.gettempdir()) / 'study-inbox-chaoxing.json'
+        raise HTTPException(400, f'{cfg["label"]} 未登录：缺少本地 cookie 文件')
+    out = Path(tempfile.gettempdir()) / f'study-inbox-{platform}.json'
     tmp = ROOT / '.cache' / 'tmp'
     tmp.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env['TMP'] = env['TEMP'] = str(tmp)  # Playwright 的 node driver 只认 TMP/TEMP
     proc = subprocess.run(
-        [sys.executable, str(ROOT / 'adapters' / 'chaoxing.py'), '--cookies', str(cookies), '--out', str(out)],
+        [sys.executable, str(ROOT / cfg['script']), '--cookies', str(cookies), '--out', str(out)],
         capture_output=True, text=True, timeout=900, cwd=str(ROOT), env=env,
     )
     if proc.returncode != 0:
@@ -93,4 +100,4 @@ def sync_chaoxing():
     items = json.loads(out.read_text(encoding='utf-8'))
     for item in items:
         store.upsert(item)
-    return {'synced': len(items)}
+    return {'synced': len(items), 'platform': platform}
