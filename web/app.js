@@ -13,7 +13,7 @@ const viewSwitch = document.querySelector(".view-switch");
 const toggleDone = document.querySelector("#toggle-done");
 const doneCountEl = document.querySelector("#done-count");
 const types = { homework: "作业", exam: "考试", course: "课程", notice: "通知" };
-const sources = { xuexitong: "学习通", chaoxing: "学习通", yiban: "易班", mooc: "中国大学MOOC", jw: "教务", jiaowu: "教务", jwxt: "教务", manual: "手动" };
+const sources = { xuexitong: "学习通", chaoxing: "学习通", yiban: "易班", yuketang: "雨课堂", mooc: "中国大学MOOC", jw: "教务", jiaowu: "教务", jwxt: "教务", manual: "手动" };
 const actions = { detail: "打开详情", course: "打开课程", notice: "查看通知", none: "无入口" };
 const hour = 3_600_000;
 const day = 24 * hour;
@@ -889,7 +889,7 @@ function renderTasks(allIn) {
   if (currentTab === "ignored") { renderIgnoredPanel(); return; }
   if (currentTab === "settings") { renderSettingsPanel(); return; }
   const tasks = currentTab === "homework"
-    ? allIn.filter((t) => t.type !== "exam")
+    ? allIn.filter((t) => t.type === "homework" || t.type === "notice")
     : currentTab === "exam"
       ? allIn.filter((t) => t.type === "exam")
       : allIn;
@@ -1329,7 +1329,7 @@ function setTabCount(tab, count) {
 }
 
 function updateTabCounts(all) {
-  const homework = all.filter((t) => t.type !== "exam").length;
+  const homework = all.filter((t) => t.type === "homework" || t.type === "notice").length;
   const exam = all.filter((t) => t.type === "exam").length;
   const courses = new Set(all.map((t) => t.course).filter(Boolean)).size;
   setTabCount("homework", homework);
