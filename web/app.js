@@ -70,14 +70,20 @@ function getBounds(now) {
   return { tomorrow: tomorrow.getTime(), later: later.getTime() };
 }
 
+function shortDate(deadline) {
+  const date = new Date(deadline);
+  return String(date.getMonth() + 1).padStart(2, "0") + "." + String(date.getDate()).padStart(2, "0");
+}
+
 function countdown(deadline, now) {
   if (!Number.isFinite(deadline)) return "截止时间待确认";
+  const date = shortDate(deadline);
   const remaining = deadline - now;
   const days = Math.floor(Math.abs(remaining) / day);
   const hours = Math.floor(Math.abs(remaining) / hour) % 24;
-  if (remaining < 0) return "已过期 " + (days ? days + " 天" : hours ? hours + " 小时" : "不足 1 小时");
+  if (remaining < 0) return date + " · 已过期 " + (days ? days + " 天" : hours ? hours + " 小时" : "不足 1 小时");
   const time = [days && days + " 天", hours && hours + " 小时"].filter(Boolean).join(" ");
-  return time ? "还剩 " + time : "还剩不到 1 小时";
+  return date + " · " + (time ? "还剩 " + time : "还剩不到 1 小时");
 }
 
 function httpUrl(value) {

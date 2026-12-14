@@ -12,9 +12,13 @@ ADAPTERS: dict[str, dict[str, str]] = {
         "script": "adapters/chaoxing.py",
         "cookies": ".cache/chaoxing-cookies.json",
     },
+    "yiban": {
+        "label": "易班优课",
+        "script": "adapters/yiban.py",
+        "cookies": ".cache/yiban-cookies.json",
+    },
     # 占位：登录抓包完成后再打开
     # "mooc": {"label": "中国大学MOOC", "script": "adapters/mooc.py", "cookies": ".cache/mooc-cookies.json"},
-    # "yiban": {"label": "易班优课", "script": "adapters/yiban.py", "cookies": ".cache/yiban-cookies.json"},
 }
 
 
