@@ -95,6 +95,17 @@ def _clean_status(raw: str) -> str:
     return (raw or "").replace("【", "").replace("】", "").strip()
 
 
+def is_submitted(page, href: str) -> bool:
+    """进作业详情页，编辑框里有没有正文 —— 有就是已提交（易班网页只有这一处能看出来）。"""
+    if not href:
+        return False
+    page.goto(href, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(2500)
+    raw = page.eval_on_selector_all("textarea", "els => (els[0] && els[0].value) || ''")
+    text = re.sub(r"<[^>]+>", "", raw).replace("\xa0", " ")
+    return len(re.sub(r"\s+", "", text)) > 50
+
+
 def sync(cookies: list[dict]) -> list[dict]:
     now = datetime.now().replace(second=0, microsecond=0).isoformat()
     items: list[dict] = []
@@ -122,6 +133,7 @@ def sync(cookies: list[dict]) -> list[dict]:
                 m = DUE.search(row.get("flow") or "")
                 detail = (row.get("href") or "").strip()
                 wid = re.search(r"/homework/(\d+)", detail)
+                done = is_submitted(page, detail)
                 items.append({
                     "source": "yiban",
                     "native_id": f"hw:{gid}:{wid.group(1)}" if wid else None,
@@ -129,9 +141,8 @@ def sync(cookies: list[dict]) -> list[dict]:
                     "title": row["title"].strip(),
                     "course": gname,
                     "due_at": _iso(f"{m.group(1)}.{m.group(2)}.{m.group(3)} {m.group(4)}:{m.group(5)}") if m else None,
-                    # 列表页的【进行中】是“作业活动还开着”，不是“你没交”；
-                    # 易班网页不返回个人提交状态，所以这里不猜，标 unknown 让用户自己确认。
-                    "status": "unknown",
+                    # 列表页【进行中】只是活动状态；提交与否看详情页编辑框有没有正文
+                    "status": "done" if done else "todo",
                     "url": detail or f"{BASE}/group/{gid}/homeworks",
                     "url_kind": "detail" if detail else "course",
                     "source_state": "ok",

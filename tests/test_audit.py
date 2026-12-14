@@ -67,11 +67,12 @@ def test_adapter_contract(api, monkeypatch):
         dict(title='H', flow='截止时间：2026.12.18 23:59', status='【进行中】', href='/homework/3')])
     monkeypatch.setattr(yiban, 'parse_exams', lambda page: [
         dict(title='E', period='2026.12.17 12:00 - 2026.12.18 23:59', status='已完成', id='')])
+    monkeypatch.setattr(yiban, 'is_submitted', lambda page, href: True)
     hw, exam = yiban.sync([])
     assert exam['native_id'] is None
     assert hw['due_at'] == exam['due_at'] == TASK['due_at']
     cx = chaoxing.map_row(dict(title='C'), dict(courseid=1, clazzid=2, cpi='3', name='Math'))
-    for item, status in zip([hw, exam, cx], ['unknown', 'done', 'unknown']):
+    for item, status in zip([hw, exam, cx], ['done', 'done', 'unknown']):
         assert set(item) <= set(FIELDS)
         assert set(prepare(item)) == set(FIELDS)
         assert app.TaskInput.model_validate(item).status == status
