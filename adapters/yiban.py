@@ -140,7 +140,7 @@ def sync(cookies: list[dict]) -> list[dict]:
                 m = PERIOD.search(row.get("period") or "")
                 items.append({
                     "source": "yiban",
-                    "native_id": f"exam:{gid}:{row['id']}",
+                    "native_id": f"exam:{gid}:{row['id']}" if row.get("id") else None,
                     "type": "exam",
                     "title": row["title"],
                     "course": gname,

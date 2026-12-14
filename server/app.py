@@ -1,16 +1,17 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel
 from core.paste import parse
-from core.store import Store
+from core.store import FIELDS, Store, normalize_due
 from adapters.registry import ADAPTERS, describe as describe_adapters
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -18,15 +19,17 @@ store = Store(os.environ.get('STUDY_INBOX_DB', str(ROOT / 'server' / 'tasks.sqli
 app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], allow_headers=['*'])
 
+Due = Annotated[str | None, AfterValidator(normalize_due)]
+
 class TaskInput(BaseModel):
     id: str | None = None
-    source: Literal['chaoxing', 'jw', 'manual']
+    source: Literal['chaoxing', 'yiban', 'jw', 'manual']
     native_id: str | None = None
     type: Literal['homework', 'exam', 'course', 'notice']
     title: str
     course: str | None = None
     start_at: str | None = None
-    due_at: str | None = None
+    due_at: Due = None
     status: Literal['todo', 'done', 'unknown']
     url: str | None = None
     url_kind: Literal['detail', 'course', 'notice', 'none']
@@ -38,7 +41,7 @@ class TaskInput(BaseModel):
 
 class PatchInput(BaseModel):
     status: Literal['todo', 'done', 'unknown'] | None = None
-    due_at: str | None = None
+    due_at: Due = None
     confirmed_at: str | None = None
 
 class PasteInput(BaseModel):
@@ -76,7 +79,7 @@ def export_ics():
     from fastapi import Response
 
     def esc(text: str | None) -> str:
-        return (text or '').replace('\\', '\\\\').replace(';', '\\;').replace(',', '\\,').replace('\n', '\\n')
+        return (text or '').replace('\r\n', '\n').replace('\r', '\n').replace('\\', '\\\\').replace(';', '\\;').replace(',', '\\,').replace('\n', '\\n')
 
     lines = [
         'BEGIN:VCALENDAR',
@@ -85,25 +88,28 @@ def export_ics():
         'CALSCALE:GREGORIAN',
         'X-WR-CALNAME:Study Inbox',
     ]
+    now_stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     for task in store.list():
-        due = task.get('due_at')
+        try:
+            due = normalize_due(task.get('due_at'))
+        except ValueError:
+            continue
         if not due or task.get('status') == 'done':
             continue
         stamp = due.replace('-', '').replace(':', '')
-        now_stamp = datetime.now().strftime('%Y%m%dT%H%M%SZ')
         summary = esc(task.get('title'))
         course = task.get('course')
         if course:
             summary = f'{summary}（{esc(course)}）'
         lines += [
             'BEGIN:VEVENT',
-            f"UID:{task['id']}@study-inbox.local",
+            f"UID:{esc(task['id'])}@study-inbox.local",
             f'DTSTAMP:{now_stamp}',
             f'DTSTART;TZID=Asia/Shanghai:{stamp}',
             f'SUMMARY:{summary}',
             f"DESCRIPTION:{esc(task.get('source'))} · {esc(task.get('url'))}",
         ]
-        if task.get('url'):
+        if task.get('url') and not any(c in task['url'] for c in '\r\n'):
             lines.append(f"URL:{task['url']}")
         lines += [
             'BEGIN:VALARM',
@@ -154,18 +160,33 @@ def sync_platform(platform: str):
     cookies = next((p for p in candidates if str(p) and p.is_file()), None)
     if cookies is None:
         raise HTTPException(400, f'{cfg["label"]} 未登录：缺少本地 cookie 文件')
-    out = Path(tempfile.gettempdir()) / f'study-inbox-{platform}.json'
     tmp = ROOT / '.cache' / 'tmp'
-    tmp.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
-    env['TMP'] = env['TEMP'] = str(tmp)  # Playwright 的 node driver 只认 TMP/TEMP
-    proc = subprocess.run(
-        [sys.executable, str(ROOT / cfg['script']), '--cookies', str(cookies), '--out', str(out)],
-        capture_output=True, text=True, timeout=900, cwd=str(ROOT), env=env,
-    )
-    if proc.returncode != 0:
-        raise HTTPException(500, (proc.stderr or '')[-500:])
-    items = json.loads(out.read_text(encoding='utf-8'))
-    for item in items:
-        store.upsert(item)
+    env['TMP'] = env['TEMP'] = str(tmp)
+    try:
+        tmp.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=tmp) as directory:
+            out = Path(directory) / 'tasks.json'
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / cfg['script']), '--cookies', str(cookies.resolve()), '--out', str(out)],
+                capture_output=True, timeout=900, cwd=str(ROOT), env=env,
+            )
+            if proc.returncode != 0:
+                raise HTTPException(502, '适配器执行失败，请检查登录状态后重试')
+            rows = json.loads(out.read_text(encoding='utf-8'))
+        if not isinstance(rows, list):
+            raise ValueError
+        items = []
+        for row in rows:
+            if not isinstance(row, dict) or row.get('source') != platform or not row.keys() <= set(FIELDS):
+                raise ValueError
+            items.append(TaskInput.model_validate(row).model_dump())
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, '同步超时（900 秒）') from None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise HTTPException(502, '适配器启动失败或输出无效') from None
+    try:
+        store.upsert_many(items)
+    except sqlite3.Error:
+        raise HTTPException(503, '同步写入失败，请稍后重试') from None
     return {'synced': len(items), 'platform': platform}

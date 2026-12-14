@@ -152,6 +152,7 @@ def main() -> int:
     courses = list_courses(jar)[: args.limit]
     print(f"courses={len(courses)}", file=sys.stderr)
 
+    failed = 0
     all_items: list[dict] = []
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
@@ -168,9 +169,12 @@ def main() -> int:
                 print(f"{course['name']}: {len(items)}", file=sys.stderr)
                 all_items.extend(items)
             except Exception as exc:  # noqa: BLE001
+                failed += 1
                 print(f"{course['name']}: ERROR {exc}", file=sys.stderr)
         ctx.close()
 
+    if courses and failed == len(courses):
+        return 1
     payload = json.dumps(all_items, ensure_ascii=False, indent=2)
     if args.out:
         Path(args.out).write_text(payload, encoding="utf-8")
