@@ -94,7 +94,7 @@ def list_works(page, course: dict) -> list[dict]:
         """els => els.map(e => ({
             title: (e.querySelector('.overHidden2') || {}).innerText || '',
             status: (e.querySelector('.status') || {}).innerText || '',
-            url: e.getAttribute('data') || '',
+            url: e.getAttribute('data') || (e.querySelector('a[href]') || {}).href || '',
             text: e.innerText || ''
         }))""",
     )
@@ -108,6 +108,15 @@ def list_works(page, course: dict) -> list[dict]:
         m = re.search(r"workId=(\d+)", row.get("url") or "")
         if m:
             work_id = m.group(1)
+        detail_url = (row.get("url") or "").replace("&amp;", "&")
+        if detail_url:
+            url, url_kind = detail_url, "detail"
+        else:
+            # 列表项没带深链时，退回课程页，按钮文案会显示“打开课程”
+            url = COURSE_URL.format(
+                cid=course["courseid"], clz=course["clazzid"], cpi=course["cpi"]
+            )
+            url_kind = "course"
         items.append(
             {
                 "source": "chaoxing",
@@ -117,8 +126,8 @@ def list_works(page, course: dict) -> list[dict]:
                 "course": course["name"],
                 "due_at": _due_from_text(row.get("text") or ""),
                 "status": STATUS_MAP.get(status_text, "unknown"),
-                "url": (row.get("url") or "").replace("&amp;", "&") or None,
-                "url_kind": "detail",
+                "url": url or None,
+                "url_kind": url_kind,
                 "source_state": "ok",
                 "last_synced_at": datetime.now().replace(second=0, microsecond=0).isoformat(),
             }

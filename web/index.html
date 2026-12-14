@@ -17,9 +17,11 @@
           <span id="data-source">加载中…</span>
           <span id="sync-time"></span>
         </div>
-        <button type="button" class="primary" data-import>手动导入</button>
+        <button type="button" class="primary" id="sync-button">同步</button>
+        <button type="button" data-import>手动导入</button>
       </div>
     </div>
+    <div class="shell" id="sync-banner" hidden><span role="status" id="sync-message"></span> <span id="elapsed"></span></div>
   </header>
 
   <div class="toolbar-wrap">

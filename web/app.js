@@ -18,7 +18,7 @@ const hour = 3_600_000;
 const day = 24 * hour;
 const FIRST_SCREEN_LIMIT = 10;
 const LATER_PREVIEW_MAX = 5;
-const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
+let statusTimer;
 
 let allTasks = [];
 let currentFilter = "unsubmitted";
@@ -124,7 +124,7 @@ function makeCard(task, now, editing = false) {
   if (!editing) {
     const kind = Object.hasOwn(actions, task.url_kind) ? task.url_kind : "none";
     const url = httpUrl(task.url);
-    const button = element("button", actions[kind], "card-action");
+    const button = element("button", url ? actions[kind] : actions.none, "card-action");
     button.type = "button";
     button.disabled = task.source_state === "needs_reauth" || kind === "none" || !url;
     if (!button.disabled) button.dataset.openUrl = url;
@@ -357,25 +357,66 @@ function showStatus(tasks, demo) {
   const synced = tasks.map((task) => timestamp(task.last_synced_at)).filter(Number.isFinite);
   const latest = synced.reduce((max, time) => Math.max(max, time), -Infinity);
 
-  if (demo) {
-    sourceEl.textContent = "样例数据";
-    timeEl.textContent = Number.isFinite(latest) ? "最后同步 " + dateFormat.format(latest) : "";
-    timeEl.hidden = !timeEl.textContent;
-    return;
-  }
-
-  if (!Number.isFinite(latest)) {
-    sourceEl.textContent = "本地导入";
-    timeEl.textContent = tasks.length ? `共 ${tasks.length} 条事务` : "";
-    timeEl.hidden = !timeEl.textContent;
-    return;
-  }
-
-  const manual = tasks.length > 0 && tasks.every((task) => task.source_state === "manual" || task.source === "manual");
-  sourceEl.textContent = manual ? "手动导入" : "实时同步";
-  timeEl.textContent = "最后同步 " + dateFormat.format(latest);
+  clearInterval(statusTimer);
+  const valid = Number.isFinite(latest);
+  sourceEl.textContent = demo ? "样例数据" : valid ? "实时同步" : "本地导入";
+  const update = () => { timeEl.textContent = valid ? "最后同步 " + relativeTime(latest) : "未同步"; };
+  update();
+  if (valid) statusTimer = setInterval(update, 60000);
   timeEl.hidden = false;
 }
+
+function relativeTime(time) {
+  const now = new Date();
+  const minutes = Math.max(0, Math.floor((now - time) / 60000));
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(time).setHours(0, 0, 0, 0)) / day);
+  if (days === 1) return "昨天";
+  if (days > 1) return days + " 天前";
+  if (!minutes) return "刚刚";
+  return minutes < 60 ? minutes + " 分钟前" : Math.floor(minutes / 60) + " 小时前";
+}
+
+const syncButton = document.querySelector("#sync-button");
+const banner = document.querySelector("#sync-banner");
+const syncMessage = document.querySelector("#sync-message");
+const elapsed = document.querySelector("#elapsed");
+syncButton.addEventListener("click", async () => {
+  if (syncButton.disabled) return;
+  syncButton.disabled = true;
+  syncButton.textContent = "同步中…";
+  banner.hidden = false;
+  banner.classList.remove("error");
+  syncMessage.textContent = "正在同步学习通，约 2 分钟";
+  const start = performance.now();
+  const tick = () => { elapsed.textContent = "已等待 " + Math.floor((performance.now() - start) / 1000) + "s"; };
+  tick();
+  const timer = setInterval(tick, 1000);
+  let synced;
+  try {
+    const response = await fetch(api + "/api/sync/chaoxing", { method: "POST", signal: AbortSignal.timeout(240000) });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      const detail = body?.detail;
+      throw new Error(detail ? Array.from(typeof detail === "string" ? detail : JSON.stringify(detail)).slice(0, 120).join("") : "HTTP " + response.status);
+    }
+    const result = await response.json();
+    if (!Number.isInteger(result?.synced) || result.synced < 0) throw new Error("服务返回的同步条数异常");
+    synced = result.synced;
+    syncMessage.textContent = "已同步 " + synced + " 条";
+    allTasks = await taskList(await request(api + "/api/tasks"));
+    renderTasks(allTasks);
+    showStatus(allTasks, false);
+  } catch (error) {
+    banner.classList.add("error");
+    const reason = error instanceof TypeError ? "无法连接本机服务" : error.name === "TimeoutError" ? "请求超时" : error.message;
+    syncMessage.textContent = (synced === undefined ? "同步失败" : "已同步 " + synced + " 条，列表刷新失败") + "：" + reason;
+  } finally {
+    clearInterval(timer);
+    elapsed.textContent = "";
+    syncButton.disabled = false;
+    syncButton.textContent = "同步";
+  }
+});
 
 async function loadTasks() {
   inbox.setAttribute("aria-busy", "true");
