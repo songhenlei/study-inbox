@@ -644,6 +644,7 @@ function renderTimeView(filtered, now) {
 function renderCourseOverview(all, now) {
   const map = new Map();
   for (const task of all) {
+    if (task.type !== "homework" && task.type !== "exam") continue;
     const name = (task.course || "未分课程").trim();
     let group = map.get(name);
     if (!group) {
@@ -1331,7 +1332,12 @@ function setTabCount(tab, count) {
 function updateTabCounts(all) {
   const homework = all.filter((t) => t.type === "homework" || t.type === "notice").length;
   const exam = all.filter((t) => t.type === "exam").length;
-  const courses = new Set(all.map((t) => t.course).filter(Boolean)).size;
+  const courses = new Set(
+    all
+      .filter((t) => t.type === "homework" || t.type === "exam")
+      .map((t) => t.course)
+      .filter(Boolean)
+  ).size;
   setTabCount("homework", homework);
   setTabCount("exam", exam);
   setTabCount("course", courses);
