@@ -125,6 +125,22 @@ def export_ics():
 def adapters_list():
     return describe_adapters()
 
+@app.post('/api/login/{platform}')
+def login_platform(platform: str):
+    """开一个可见浏览器让用户扫码/输密码；进程独立，接口立刻返回。"""
+    cfg = ADAPTERS.get(platform)
+    if cfg is None:
+        raise HTTPException(404, f'unknown platform: {platform}')
+    tmp = ROOT / '.cache' / 'tmp'
+    tmp.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env['TMP'] = env['TEMP'] = str(tmp)
+    subprocess.Popen(
+        [sys.executable, str(ROOT / 'adapters' / 'login.py'), '--platform', platform],
+        cwd=str(ROOT), env=env,
+    )
+    return {'started': True, 'platform': platform}
+
 @app.post('/api/sync/{platform}')
 def sync_platform(platform: str):
     """本地同步：调用 adapters/<platform>.py，把事务写进库。"""
