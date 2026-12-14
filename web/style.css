@@ -1095,3 +1095,20 @@ textarea { resize: vertical; }
   .toast-leave { animation: none; }
 }
 @keyframes pulse { to { opacity: 0.45; } }
+
+.card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: var(--f12);
+  line-height: 1.2;
+}
+.card-top .source-name {
+  color: var(--blue);
+  font-weight: 600;
+}
+.card-top .type-name {
+  color: var(--label-secondary);
+}
+

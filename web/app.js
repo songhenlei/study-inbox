@@ -282,6 +282,7 @@ function makeCard(task, now, editing = false, hideCourse = false) {
   const body = element("div", "", "card-body");
   const isDone = task.status === "done";
   card.classList.toggle("done", isDone);
+  const source = Object.hasOwn(sources, task.source) ? sources[task.source] : task.source;
   const content = element("div", "", "card-content");
   content.append(body);
   card.append(element("span", types[type], "badge " + type), content);
@@ -301,9 +302,14 @@ function makeCard(task, now, editing = false, hideCourse = false) {
     date.value = localDateInput(task.due_at);
     body.append(titleLabel, title, dateLabel, date);
   } else {
+    const top = element("div", "", "card-top");
+    top.append(
+      element("span", source || "手动", "source-name"),
+      element("span", types[type], "type-name")
+    );
     const heading = element("h3", task.title || "未命名事务");
     heading.title = heading.textContent;
-    body.append(heading);
+    body.append(top, heading);
   }
 
   const meta = element("div", "", "card-meta");
@@ -322,15 +328,16 @@ function makeCard(task, now, editing = false, hideCourse = false) {
       meta.append(element("span", countdown(deadline, now), "countdown" + (deadline < now && !isDone ? " overdue" : "")));
     }
   }
-  const source = Object.hasOwn(sources, task.source) ? sources[task.source] : task.source;
-  meta.append(element("span", source || "手动", "badge source-badge"));
   body.append(meta);
 
   if (!editing) {
     const kind = Object.hasOwn(actions, task.url_kind) ? task.url_kind : "none";
     const url = httpUrl(task.url);
-    // 按钮直接写出跳去哪：打开学习通 / 去易班 / 学习通通知
-    const navLabel = kind === "notice" ? `${source}通知` : kind === "course" ? `去${source}` : `打开${source}`;
+    // 已完成叫「修改」，未完成叫「打开作业」；考试与通知单独措辞
+    let navLabel;
+    if (kind === "notice") navLabel = `${source}通知`;
+    else if (task.type === "exam") navLabel = isDone ? "查看考试" : "打开考试";
+    else navLabel = isDone ? "修改" : "打开作业";
     const button = element("button", url ? navLabel : actions.none, "card-action");
     button.type = "button";
     button.disabled = task.source_state === "needs_reauth" || kind === "none" || !url;
