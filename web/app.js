@@ -100,6 +100,7 @@ function writeViewToHash(view) {
 let allTasks = [];
 let lastRenderKey = "";
 let demoMode = false;
+let serverDemo = false;
 const pendingTasks = new Set();
 const taskError = document.querySelector("#task-error");
 const networkError = document.querySelector("#network-error");
@@ -429,14 +430,15 @@ function makeCard(task, now, editing = false, hideCourse = false) {
   if (!editing) {
     const kind = Object.hasOwn(actions, task.url_kind) ? task.url_kind : "none";
     const url = httpUrl(task.url);
-    // 已完成叫「修改」，未完成叫「打开作业」；考试与通知单独措辞
-    let navLabel;
-    if (kind === "notice") navLabel = `${source}通知`;
-    else if (task.type === "exam") navLabel = isDone ? "查看考试" : "打开考试";
-    else navLabel = isDone ? "修改" : "打开作业";
-    const button = element("button", url ? navLabel : actions.none, "card-action");
+    // 入口级别应与真实落点一致；考试只允许通知或课程级入口。
+    const examDetail = type === "exam" && kind === "detail";
+    const navLabel = kind === "notice" && type === "exam" ? "查看考试通知"
+      : kind === "detail" && type === "homework" ? "打开作业"
+      : actions[kind];
+    const button = element("button", url && !examDetail ? navLabel : actions.none, "card-action");
     button.type = "button";
-    button.disabled = task.source_state === "needs_reauth" || kind === "none" || !url;
+    button.disabled = serverDemo || examDetail || task.source_state === "needs_reauth" || kind === "none" || !url;
+    if (examDetail) button.title = "只打开考试通知或课程页";
     if (!button.disabled) {
       button.dataset.openUrl = url;
       button.dataset.openPlatform = task.source;
@@ -1121,7 +1123,7 @@ function showStatus(tasks, demo) {
 
   clearInterval(statusTimer);
   const valid = Number.isFinite(latest);
-  sourceEl.textContent = demo ? "样例数据" : valid ? "实时同步" : "本地导入";
+  sourceEl.textContent = serverDemo ? "演示数据 · 不连接平台" : demo ? "样例数据" : valid ? "实时同步" : "本地导入";
   const update = () => { timeEl.textContent = valid ? "最后同步 " + relativeTime(latest) : "未同步"; };
   update();
   if (valid) statusTimer = setInterval(update, 60000);
@@ -1391,7 +1393,9 @@ async function loadTasks() {
     inbox.replaceChildren(makeSkeleton());
   }
   try {
-    const tasks = await taskList(await request(api + "/api/tasks"));
+    const response = await request(api + "/api/tasks");
+    serverDemo = response.headers.get("X-Study-Inbox-Demo") === "1";
+    const tasks = await taskList(response);
     allTasks = tasks;
     demoMode = false;
     hasLoadedOnce = true;

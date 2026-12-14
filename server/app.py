@@ -18,20 +18,30 @@ from core.store import FIELDS, ManualDeadlineConflict, Store, normalize_date_hin
 from adapters.registry import ADAPTERS, describe as describe_adapters
 
 ROOT = Path(__file__).resolve().parent.parent
-store = Store(os.environ.get('STUDY_INBOX_DB', str(ROOT / 'server' / 'tasks.sqlite3')))
+DEMO_MODE = os.environ.get('STUDY_INBOX_DEMO') == '1'
+db_path = os.environ.get('STUDY_INBOX_DB')
+if DEMO_MODE and not db_path:
+    raise RuntimeError('Use python -m server.demo to create an isolated demo database')
+store = Store(db_path or ROOT / 'server' / 'tasks.sqlite3')
 app = FastAPI()
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'], www_redirect=False)
 
 
 @app.middleware('http')
 async def require_local_browser_origin(request: Request, call_next):
-    if request.url.path.startswith('/api/') and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
+    path = request.url.path
+    if DEMO_MODE and (path == '/api/open' or path.startswith(('/api/login/', '/api/sync/'))):
+        return JSONResponse({'detail': '演示模式不访问学习平台'}, status_code=403)
+    if path.startswith('/api/') and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
         origin = request.headers.get('origin')
         expected = f'{request.url.scheme}://{request.url.netloc}'
         cross_site = request.headers.get('sec-fetch-site') not in {None, 'same-origin', 'none'}
         if (origin is not None and origin != expected) or cross_site:
             return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
-    return await call_next(request)
+    response = await call_next(request)
+    if DEMO_MODE and path.startswith('/api/'):
+        response.headers['X-Study-Inbox-Demo'] = '1'
+    return response
 
 Due = Annotated[str | None, AfterValidator(normalize_due)]
 DueDateHint = Annotated[str | None, AfterValidator(normalize_date_hint)]
@@ -164,7 +174,7 @@ def export_ics():
 
 @app.get('/api/adapters')
 def adapters_list():
-    return describe_adapters()
+    return [] if DEMO_MODE else describe_adapters()
 
 class IgnoreInput(BaseModel):
     task_id: str | None = None
