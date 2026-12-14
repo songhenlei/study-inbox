@@ -58,10 +58,16 @@ class Store:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             for task in tasks:
-                previous = db.execute('SELECT created_at FROM tasks WHERE id = ?', (task['id'],)).fetchone()
+                previous = db.execute(
+                    'SELECT created_at, status, confirmed_at FROM tasks WHERE id = ?', (task['id'],)
+                ).fetchone()
                 if previous:
                     task['created_at'] = previous['created_at']
                     task['updated_at'] = now()
+                    # 本地确认过的「已完成」优先于平台状态：用户勾了就不再被同步改回未交
+                    if previous['confirmed_at'] and previous['status'] == 'done' and task['status'] != 'done':
+                        task['status'] = 'done'
+                        task['confirmed_at'] = previous['confirmed_at']
                 db.execute('INSERT INTO tasks (' + ','.join(FIELDS) + ') VALUES (' + ','.join('?' for _ in FIELDS) + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in FIELDS if k not in ('id', 'created_at')), tuple(task[k] for k in FIELDS))
         return tasks
 
@@ -77,6 +83,10 @@ class Store:
             task = dict(row)
             task.update(updates)
             task['due_at'] = normalize_due(task['due_at'])
+            if task['status'] == 'done' and not task.get('confirmed_at'):
+                task['confirmed_at'] = now()
+            elif task['status'] == 'todo':
+                task['confirmed_at'] = None
             task['updated_at'] = now()
             db.execute('UPDATE tasks SET status=?, due_at=?, confirmed_at=?, updated_at=? WHERE id=?', (task['status'], task['due_at'], task['confirmed_at'], task['updated_at'], task_id))
             return task
