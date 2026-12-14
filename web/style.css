@@ -111,26 +111,24 @@ h3 { font-size: var(--f15); }
 }
 
 #login-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--s12);
-  padding: var(--s12) var(--s16);
-  margin-bottom: var(--s16);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius);
-  background: var(--surface);
-}
-#login-hint {
+  margin-bottom: var(--s12);
   color: var(--ink-muted);
   font-size: var(--f13);
+  overflow-wrap: anywhere;
 }
-#login-banner.connected {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
+#login-banner summary { cursor: pointer; }
+.platform-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s8);
+  padding: 8px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--rule);
 }
+.platform-row strong { margin-right: auto; color: var(--ink); }
+.platform-row .connected { color: var(--accent); }
+#sync-button { max-width: 100%; overflow-wrap: anywhere; }
 #sync-banner {
   padding-bottom: var(--s12);
   font-size: var(--f13);
@@ -797,7 +795,6 @@ textarea { resize: vertical; }
   }
   .card-content { flex-direction: column; align-items: stretch; gap: 10px; }
   .card-actions { flex-shrink: 1; }
-  #login-button { width: 100%; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

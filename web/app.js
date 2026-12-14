@@ -13,7 +13,7 @@ const viewSwitch = document.querySelector(".view-switch");
 const toggleDone = document.querySelector("#toggle-done");
 const doneCountEl = document.querySelector("#done-count");
 const types = { homework: "作业", exam: "考试", course: "课程", notice: "通知" };
-const sources = { xuexitong: "学习通", chaoxing: "学习通", "学习通": "学习通", jw: "教务", jiaowu: "教务", jwxt: "教务", "教务": "教务", manual: "手动", "手动": "手动" };
+const sources = { xuexitong: "学习通", chaoxing: "学习通", yiban: "易班", mooc: "中国大学MOOC", jw: "教务", jiaowu: "教务", jwxt: "教务", manual: "手动" };
 const actions = { detail: "打开详情", course: "打开课程", notice: "查看通知", none: "无入口" };
 const hour = 3_600_000;
 const day = 24 * hour;
@@ -576,8 +576,10 @@ const banner = document.querySelector("#sync-banner");
 const syncMessage = document.querySelector("#sync-message");
 const elapsed = document.querySelector("#elapsed");
 const loginBanner = document.querySelector("#login-banner");
-const loginButton = document.querySelector("#login-button");
-const loginHint = document.querySelector("#login-hint");
+let adapters = [];
+const pending = new Map();
+const loginErrors = new Map();
+const connected = () => adapters.filter(item => item.logged_in);
 
 async function readAdapters() {
   const adapters = await (await request(api + "/api/adapters")).json();
@@ -585,108 +587,160 @@ async function readAdapters() {
   return adapters;
 }
 
-async function checkConnection() {
-  try {
-    const adapters = await readAdapters();
-    loginBanner.hidden = adapters.some(item => item.logged_in === true);
-    syncButton.disabled = !loginBanner.hidden;
-  } catch {
-    // Keep manual sync and the existing offline sample fallback available.
-    syncButton.disabled = false;
+function renderConnections() {
+  const active = connected();
+  syncButton.hidden = !active.length && !syncButton.disabled;
+  loginBanner.hidden = !adapters.length;
+  loginBanner.replaceChildren();
+  let container = loginBanner;
+  if (active.length === adapters.length && !pending.size && !loginErrors.size) {
+    container = element("details");
+    container.append(element("summary", "已连接：" + active.map(item => item.label).join("、")));
+    loginBanner.append(container);
+  }
+  for (const item of adapters) {
+    const { platform, label, logged_in } = item;
+    const state = pending.get(platform);
+    const row = element("div", "", "platform-row");
+    const status = loginErrors.get(platform) || (logged_in ? "已连接" : "未登录");
+    const button = element("button", state ? "等待扫码…" : logged_in ? "重新登录" : "登录",
+      logged_in ? "text-button" : "primary");
+    button.disabled = !!state;
+    button.onclick = () => login(item);
+    row.append(element("strong", label), element("span", status, logged_in ? "connected" : ""), button);
+    if (state?.confirm && state.started) {
+      const done = element("button", "已完成登录", "primary");
+      done.onclick = () => { state.confirm = false; };
+      row.append(done);
+    }
+    container.append(row);
   }
 }
 
-loginButton.addEventListener("click", async () => {
-  if (loginButton.disabled) return;
-  loginButton.disabled = true;
-  loginButton.textContent = "等待扫码…";
-  loginHint.textContent = "请在打开的浏览器窗口中扫码登录";
-  function retry(message) {
-    loginHint.textContent = message;
-    loginButton.textContent = "登录学习通";
-    loginButton.disabled = false;
-  }
-
-  const deadline = Date.now() + 300000;
-  let checking = false;
-  let finished = false;
-  const timeout = setTimeout(() => {
-    finished = true;
-    clearInterval(poll);
-    retry("没检测到登录，可以再试一次");
-  }, 300000);
-  let poll;
+async function checkConnection() {
   try {
-    const response = await fetch(api + "/api/login/chaoxing", {
+    adapters = await readAdapters();
+    renderConnections();
+  } catch {
+    loginBanner.hidden = false;
+    const retry = element("button", "读取平台失败，点击重试", "text-button");
+    retry.onclick = checkConnection;
+    loginBanner.replaceChildren(retry);
+  }
+}
+
+async function login({ platform, logged_in }) {
+  const state = { confirm: logged_in, started: false };
+  pending.set(platform, state);
+  loginErrors.delete(platform);
+  renderConnections();
+  try {
+    const response = await fetch(api + "/api/login/" + encodeURIComponent(platform), {
       method: "POST", signal: AbortSignal.timeout(10000)
     });
     if (!response.ok || !(await response.json())?.started) throw new Error();
+    state.started = true;
+    renderConnections();
+    const deadline = Date.now() + 300000;
+    let checking = false;
+    const poll = setInterval(async () => {
+      if (checking) return;
+      if (Date.now() >= deadline) {
+        clearInterval(poll);
+        pending.delete(platform);
+        loginErrors.set(platform, "登录超时，请重试");
+        renderConnections();
+        return;
+      }
+      checking = true;
+      try {
+        const list = await readAdapters();
+        const item = list.find(entry => entry.platform === platform);
+        // An existing cookie can stay present throughout a re-login.
+        if (!item?.logged_in) {
+          state.confirm = false;
+          return;
+        }
+        if (state.confirm) return;
+        clearInterval(poll);
+        pending.delete(platform);
+        adapters = list;
+        renderConnections();
+        enqueueSync([item]);
+      } catch {
+        // Retry transient network errors until the login deadline.
+      } finally {
+        checking = false;
+      }
+    }, 3000);
   } catch {
-    clearTimeout(timeout);
-    if (!finished) retry("无法启动登录，请再试一次");
-    return;
+    pending.delete(platform);
+    loginErrors.set(platform, "无法启动登录，请重试");
+    renderConnections();
   }
-  if (finished) return;
-  poll = setInterval(async () => {
-    if (checking || Date.now() >= deadline) return;
-    checking = true;
-    try {
-      const adapters = await readAdapters();
-      if (finished || Date.now() >= deadline) return;
-      if (!adapters.some(item => item.platform === "chaoxing" && item.logged_in === true)) return;
-      clearInterval(poll);
-      clearTimeout(timeout);
-      loginBanner.classList.add("connected");
-      document.querySelector("#login-title").textContent = "已连接学习通";
-      loginHint.hidden = loginButton.hidden = true;
-      setTimeout(() => {
-        syncButton.disabled = false;
-        syncTasks();
-      }, 1000);
-    } catch {
-      // A transient read failure can recover on the next poll.
-    } finally {
-      checking = false;
-    }
-  }, 3000);
-});
+}
 
-syncButton.addEventListener("click", syncTasks);
-async function syncTasks() {
-  if (syncButton.disabled) return;
+// Serialize automatic login syncs with manual batches.
+let syncQueue = Promise.resolve();
+function enqueueSync(items) {
+  syncQueue = syncQueue.then(() => syncTasks(items));
+}
+syncButton.onclick = () => enqueueSync(connected());
+
+async function syncPlatform(platform) {
+  const response = await fetch(api + "/api/sync/" + encodeURIComponent(platform), { method: "POST", signal: AbortSignal.timeout(240000) });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail = body?.detail;
+    throw new Error(detail ? Array.from(typeof detail === "string" ? detail : JSON.stringify(detail)).slice(0, 120).join("") : "HTTP " + response.status);
+  }
+  const result = await response.json();
+  if (!Number.isInteger(result?.synced) || result.synced < 0) throw new Error("服务返回的同步条数异常");
+  return result.synced;
+}
+
+async function syncTasks(items) {
+  if (!items.length) return;
   syncButton.disabled = true;
-  syncButton.textContent = "同步中…";
+  syncButton.hidden = false;
   banner.hidden = false;
   banner.classList.remove("error");
-  syncMessage.textContent = "正在同步学习通，约 2 分钟";
+  const results = [];
+  let succeeded = false;
   const start = performance.now();
   const tick = () => { elapsed.textContent = "已等待 " + Math.floor((performance.now() - start) / 1000) + "s"; };
   tick();
   const timer = setInterval(tick, 1000);
-  let synced;
   try {
-    const response = await fetch(api + "/api/sync/chaoxing", { method: "POST", signal: AbortSignal.timeout(240000) });
-    if (!response.ok) {
-      const body = await response.json().catch(() => null);
-      const detail = body?.detail;
-      throw new Error(detail ? Array.from(typeof detail === "string" ? detail : JSON.stringify(detail)).slice(0, 120).join("") : "HTTP " + response.status);
+    for (const [index, item] of items.entries()) {
+      syncButton.textContent = `同步中 ${index + 1}/${items.length} · ${item.label}`;
+      syncMessage.textContent = results.length ? results.join(" · ") : "正在同步";
+      const name = Object.hasOwn(sources, item.platform) ? sources[item.platform] : item.label;
+      try {
+        const count = await syncPlatform(item.platform);
+        results.push(name + " +" + count);
+        succeeded = true;
+      } catch (error) {
+        banner.classList.add("error");
+        const reason = error instanceof TypeError ? "无法连接本机服务" : error.name === "TimeoutError" ? "请求超时" : error.message;
+        results.push(name + " 同步失败：" + reason);
+      }
     }
-    const result = await response.json();
-    if (!Number.isInteger(result?.synced) || result.synced < 0) throw new Error("服务返回的同步条数异常");
-    synced = result.synced;
-    syncMessage.textContent = "已同步 " + synced + " 条";
-    allTasks = await taskList(await request(api + "/api/tasks"));
-    renderTasks(allTasks);
-    showStatus(allTasks, false);
-  } catch (error) {
+    if (succeeded) {
+      allTasks = await taskList(await request(api + "/api/tasks"));
+      renderTasks(allTasks);
+      showStatus(allTasks, false);
+    }
+  } catch {
     banner.classList.add("error");
-    const reason = error instanceof TypeError ? "无法连接本机服务" : error.name === "TimeoutError" ? "请求超时" : error.message;
-    syncMessage.textContent = (synced === undefined ? "同步失败" : "已同步 " + synced + " 条，列表刷新失败") + "：" + reason;
+    results.push("列表刷新失败");
   } finally {
     clearInterval(timer);
     elapsed.textContent = "";
+    syncMessage.textContent = results.join(" · ");
     syncButton.disabled = false;
-    syncButton.textContent = "同步";
+    syncButton.hidden = !connected().length;
+    syncButton.textContent = "全部同步";
   }
 }
 
