@@ -32,11 +32,17 @@
         <button type="button" class="filter-btn" role="radio" aria-checked="false" data-filter="week">7天内 <span class="tab-count" data-count="week">0</span></button>
         <button type="button" class="filter-btn" role="radio" aria-checked="false" data-filter="unconfirmed">待确认 <span class="tab-count" data-count="unconfirmed">0</span></button>
       </div>
-      <label class="done-toggle" for="toggle-done">
-        <input type="checkbox" id="toggle-done">
-        <span class="toggle-track" aria-hidden="true"></span>
-        <span class="toggle-label">显示已完成 (<span id="done-count">0</span>)</span>
-      </label>
+      <div class="toolbar-right">
+        <div class="view-switch" role="radiogroup" aria-label="视图切换">
+          <button type="button" class="view-btn is-active" role="radio" aria-checked="true" data-view="time">按时间</button>
+          <button type="button" class="view-btn" role="radio" aria-checked="false" data-view="course">按课程</button>
+        </div>
+        <label class="done-toggle" for="toggle-done">
+          <input type="checkbox" id="toggle-done">
+          <span class="toggle-track" aria-hidden="true"></span>
+          <span class="toggle-label">显示已完成 (<span id="done-count">0</span>)</span>
+        </label>
+      </div>
     </div>
   </div>
 
