@@ -46,6 +46,8 @@ def _iso(text: str) -> str | None:
 def list_groups(page) -> list[dict]:
     page.goto(f"{BASE}/dashboard/mygroup", wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(4000)
+    if "/login" in page.url:
+        raise RuntimeError("NEEDS_REAUTH")
     rows = page.eval_on_selector_all(
         "a[href*='/group/']",
         "els => els.map(e => [e.innerText.trim(), e.getAttribute('href')])",

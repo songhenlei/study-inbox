@@ -116,6 +116,8 @@ def list_works(page, course: dict) -> list[dict]:
     url = COURSE_URL.format(cid=course["courseid"], clz=course["clazzid"], cpi=course["cpi"])
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(5000)
+    if "passport2.chaoxing.com/login" in page.url:
+        raise RuntimeError("NEEDS_REAUTH")
     page.get_by_text("作业", exact=True).first.click(timeout=8000)
     page.wait_for_timeout(5000)
 
