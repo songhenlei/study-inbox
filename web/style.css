@@ -423,3 +423,6 @@ textarea { resize: vertical; }
   button { transition: background-color 0.15s, border-color 0.15s, color 0.15s; }
 }
 @keyframes pulse { to { opacity: 0.35; } }
+#sync-banner { padding-bottom: .75rem; overflow-wrap: anywhere; }
+#sync-banner.error { color: #a12525; }
+#elapsed { font-variant-numeric: tabular-nums; }
