@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, HTTPException
@@ -68,6 +69,57 @@ def patch(task_id: str, update: PatchInput):
 @app.post('/api/import/paste')
 def paste(body: PasteInput):
     return {'draft': parse(body.text)}
+
+@app.get('/api/export/ics')
+def export_ics():
+    """导出为 iCalendar，可直接导入手机日历/Outlook。只导出有截止时间的条目。"""
+    from fastapi import Response
+
+    def esc(text: str | None) -> str:
+        return (text or '').replace('\\', '\\\\').replace(';', '\\;').replace(',', '\\,').replace('\n', '\\n')
+
+    lines = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Study Inbox//CN',
+        'CALSCALE:GREGORIAN',
+        'X-WR-CALNAME:Study Inbox',
+    ]
+    for task in store.list():
+        due = task.get('due_at')
+        if not due or task.get('status') == 'done':
+            continue
+        stamp = due.replace('-', '').replace(':', '')
+        now_stamp = datetime.now().strftime('%Y%m%dT%H%M%SZ')
+        summary = esc(task.get('title'))
+        course = task.get('course')
+        if course:
+            summary = f'{summary}（{esc(course)}）'
+        lines += [
+            'BEGIN:VEVENT',
+            f"UID:{task['id']}@study-inbox.local",
+            f'DTSTAMP:{now_stamp}',
+            f'DTSTART;TZID=Asia/Shanghai:{stamp}',
+            f'SUMMARY:{summary}',
+            f"DESCRIPTION:{esc(task.get('source'))} · {esc(task.get('url'))}",
+        ]
+        if task.get('url'):
+            lines.append(f"URL:{task['url']}")
+        lines += [
+            'BEGIN:VALARM',
+            'TRIGGER:-PT24H',
+            'ACTION:DISPLAY',
+            f'DESCRIPTION:{summary}',
+            'END:VALARM',
+            'END:VEVENT',
+        ]
+    lines.append('END:VCALENDAR')
+    body = '\r\n'.join(lines) + '\r\n'
+    return Response(
+        content=body,
+        media_type='text/calendar; charset=utf-8',
+        headers={'Content-Disposition': 'attachment; filename="study-inbox.ics"'},
+    )
 
 @app.get('/api/adapters')
 def adapters_list():
