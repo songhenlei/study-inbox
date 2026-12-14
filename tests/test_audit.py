@@ -61,13 +61,13 @@ def test_adapter_contract(api, monkeypatch):
     from adapters import chaoxing, yiban
     from core.store import FIELDS, prepare
     _, app = api
-    monkeypatch.setattr(yiban, 'sync_playwright', MagicMock())
-    monkeypatch.setattr(yiban, 'list_groups', lambda page: [dict(id='1', name='Math')])
+    monkeypatch.setattr(yiban, 'list_groups', lambda cookies: [dict(id='1', name='Math')])
+    monkeypatch.setattr(yiban, '_get', lambda url, jar: '<html></html>')
     monkeypatch.setattr(yiban, 'parse_homeworks', lambda page: [
         dict(title='H', flow='截止时间：2026.12.18 23:59', status='【进行中】', href='/homework/3')])
     monkeypatch.setattr(yiban, 'parse_exams', lambda page: [
         dict(title='E', period='2026.12.17 12:00 - 2026.12.18 23:59', status='已完成', id='')])
-    monkeypatch.setattr(yiban, 'is_submitted', lambda page, href: True)
+    monkeypatch.setattr(yiban, 'is_submitted', lambda jar, href: True)
     hw, exam = yiban.sync([])
     assert exam['native_id'] is None
     assert hw['due_at'] == exam['due_at'] == TASK['due_at']
@@ -121,14 +121,16 @@ def test_sync(api, tmp_path, monkeypatch, case, code):
 
 
 def test_all_courses_failed(tmp_path, monkeypatch):
-    from unittest.mock import MagicMock
     from adapters import chaoxing
     cookie = tmp_path / 'cookies.json'
     cookie.write_text('[]')
     monkeypatch.setattr(chaoxing.sys, 'argv', ['adapter', '--cookies', str(cookie)])
-    monkeypatch.setattr(chaoxing, 'sync_playwright', MagicMock())
     monkeypatch.setattr(chaoxing, 'list_courses', lambda jar: [{'name': 'Math'}])
-    monkeypatch.setattr(chaoxing, 'list_works', MagicMock(side_effect=RuntimeError))
+
+    async def no_urls(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(chaoxing, '_collect_urls', no_urls)
     assert chaoxing.main() == 1
 
 

@@ -1,39 +1,35 @@
 """学习通（超星）只读适配器：课程 → 作业列表。
 
-依据 2026-12-14 实测抓包：
+2026-12-14 实测：
 - 课程列表：GET https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1
-- 课程页：  GET https://mooc1.chaoxing.com/mooc-ans/visit/stucoursemiddle?courseid=&clazzid=&vc=1&cpi=&ismooc2=1&v=2
-            会跳转到 mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?...&enc=...
-- 作业列表：点击课程页「作业」后，iframe 指向
-            https://mooc1.chaoxing.com/mooc2/work/list?courseId=&classId=&cpi=&ut=s&t=&stuenc=&enc=
-- 作业项：  <li data="<详情深链>" aria-label="标题 ; 状态">，内含 p.overHidden2（标题）、p.status（状态）
-- 详情深链：/mooc-ans/mooc2/work/task?...&workId=<id>&enc=<enc>  ← 可直接跳转
-
-用法（本地调试）：
-    python adapters/chaoxing.py --cookies D:\\harness\\.tmp\\cx-cookies.json --limit 3
+- 每门课的作业页需要一个会话级的 `enc`，**只能**从真实课程页拿（不能自己拼），
+  所以这里用 Playwright 并发打开 12 门课，只为拿到 work/list 的完整 URL；
+  HTML 再用 requests 并发抓取、解析。
+- 实测 12 门课并发约 6 秒拿到全部 URL，抓取解析约 1 秒。
 """
 from __future__ import annotations
 
 import argparse
+import asyncio
+import html as html_lib
 import json
 import os
 import re
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
-# Playwright 默认在 %TEMP% 下建 artifacts 目录；某些受限进程里会 EPERM。
-# 统一放到仓库内的 .cache/（已 gitignore），保证从 API 进程里调用也能起来。
+import requests
+from playwright.async_api import async_playwright
+
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".cache"
 (CACHE / "tmp").mkdir(parents=True, exist_ok=True)
 tempfile.tempdir = str(CACHE / "tmp")
 os.environ.setdefault("TMP", str(CACHE / "tmp"))
 os.environ.setdefault("TEMP", str(CACHE / "tmp"))
-
-import requests
-from playwright.sync_api import sync_playwright
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -47,6 +43,11 @@ COURSE_API = "https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rs
 
 REMAIN = re.compile(r"剩余\s*(\d+)\s*小时\s*(\d+)\s*分")
 STATUS_MAP = {"未交": "todo", "待批阅": "done", "已提交": "done", "已完成": "done"}
+
+LI = re.compile(r'<li\b[^>]*\bdata="([^"]+)"[^>]*>(.*?)</li>', re.S)
+TITLE = re.compile(r'<p class="overHidden2[^"]*"[^>]*>(.*?)</p>', re.S)
+STAT = re.compile(r'<p class="status[^"]*"[^>]*>(.*?)</p>', re.S)
+TAGS = re.compile(r"<[^>]+>")
 
 
 def list_courses(cookies: dict, cpi: str = "565065449") -> list[dict]:
@@ -79,20 +80,19 @@ def _due_from_text(text: str, now: datetime | None = None) -> str | None:
 
 
 def map_row(row: dict, course: dict, now: datetime | None = None) -> dict | None:
-    """把列表里的一条 <li> 映射成 Task；解析不出标题就返回 None。"""
-    title = (row.get("title") or "").strip()
+    """把一条列表项映射成 Task；解析不出标题就返回 None。"""
+    title = html_lib.unescape((row.get("title") or "").strip())
     if not title:
         return None
-    status_text = (row.get("status") or "").strip()
+    status_text = html_lib.unescape((row.get("status") or "").strip())
     work_id = ""
     m = re.search(r"workId=(\d+)", row.get("url") or "")
     if m:
         work_id = m.group(1)
-    detail_url = (row.get("url") or "").replace("&amp;", "&")
+    detail_url = html_lib.unescape(row.get("url") or "")
     if detail_url:
         url, url_kind = detail_url, "detail"
     else:
-        # 列表项没带深链时，退回课程页，按钮文案会显示“打开课程”
         url = COURSE_URL.format(
             cid=course["courseid"], clz=course["clazzid"], cpi=course["cpi"]
         )
@@ -112,75 +112,112 @@ def map_row(row: dict, course: dict, now: datetime | None = None) -> dict | None
     }
 
 
-def list_works(page, course: dict) -> list[dict]:
-    url = COURSE_URL.format(cid=course["courseid"], clz=course["clazzid"], cpi=course["cpi"])
-    page.goto(url, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(5000)
-    if "passport2.chaoxing.com/login" in page.url:
-        raise RuntimeError("NEEDS_REAUTH")
-    page.get_by_text("作业", exact=True).first.click(timeout=8000)
-    page.wait_for_timeout(5000)
+def parse_work_html(page_html: str) -> list[dict]:
+    rows = []
+    for url, block in LI.findall(page_html):
+        title = TITLE.search(block)
+        status = STAT.search(block)
+        text = TAGS.sub(" ", block)
+        rows.append(
+            {
+                "url": url,
+                "title": TAGS.sub("", title.group(1)) if title else "",
+                "status": TAGS.sub("", status.group(1)) if status else "",
+                "text": html_lib.unescape(text),
+            }
+        )
+    return rows
 
-    frames = [f for f in page.frames if "/work/list" in f.url]
-    if not frames:
-        return []
-    frame = frames[-1]
-    rows = frame.eval_on_selector_all(
-        "li[data]",
-        """els => els.map(e => ({
-            title: (e.querySelector('.overHidden2') || {}).innerText || '',
-            status: (e.querySelector('.status') || {}).innerText || '',
-            url: e.getAttribute('data') || (e.querySelector('a[href]') || {}).href || '',
-            text: e.innerText || ''
-        }))""",
-    )
-    items = []
-    for row in rows:
-        item = map_row(row, course)
-        if item:
-            items.append(item)
+
+async def _collect_urls(cookies: list[dict], courses: list[dict], concurrency: int = 12) -> dict:
+    """并发打开课程页、点「作业」，拿到带 enc 的 work/list URL。"""
+    result: dict[int, str] = {}
+    sem = asyncio.Semaphore(concurrency)
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(channel="msedge", headless=True)
+        ctx = await browser.new_context()
+        await ctx.add_cookies(cookies)
+
+        async def one(idx: int, course: dict) -> None:
+            async with sem:
+                page = await ctx.new_page()
+                try:
+                    await page.goto(
+                        COURSE_URL.format(
+                            cid=course["courseid"], clz=course["clazzid"], cpi=course["cpi"]
+                        ),
+                        wait_until="domcontentloaded",
+                        timeout=45000,
+                    )
+                    await page.get_by_text("作业", exact=True).first.click(timeout=8000)
+                    for _ in range(40):
+                        frames = [f for f in page.frames if "/work/list" in f.url]
+                        if frames:
+                            result[idx] = frames[-1].url
+                            return
+                        await asyncio.sleep(0.2)
+                except Exception:
+                    return
+                finally:
+                    await page.close()
+
+        await asyncio.gather(*(one(i, c) for i, c in enumerate(courses)))
+        await browser.close()
+    return result
+
+
+def sync(cookies: list[dict]) -> list[dict]:
+    jar = {c["name"]: c["value"] for c in cookies}
+    courses = list_courses(jar)
+    urls = asyncio.run(_collect_urls(cookies, courses))
+
+    def fetch(idx: int) -> str | None:
+        url = urls.get(idx)
+        if not url:
+            return None
+        try:
+            r = requests.get(
+                url, cookies=jar, headers={"User-Agent": UA, "Referer": "https://mooc2-ans.chaoxing.com/"},
+                timeout=25,
+            )
+            return r.text if r.status_code == 200 else None
+        except requests.RequestException:
+            return None
+
+    now = datetime.now()
+    items: list[dict] = []
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        pages = list(pool.map(fetch, range(len(courses))))
+    if courses and all(p is None for p in pages):
+        raise RuntimeError("ALL_COURSES_FAILED")
+    for course, page_html in zip(courses, pages):
+        if not page_html:
+            continue
+        for row in parse_work_html(page_html):
+            item = map_row(row, course, now=now)
+            if item:
+                items.append(item)
     return items
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cookies", required=True)
-    ap.add_argument("--limit", type=int, default=99)
     ap.add_argument("--out", default="")
     args = ap.parse_args()
-
     cookies = json.loads(Path(args.cookies).read_text(encoding="utf-8"))
-    jar = {c["name"]: c["value"] for c in cookies}
-    courses = list_courses(jar)[: args.limit]
-    print(f"courses={len(courses)}", file=sys.stderr)
-
-    failed = 0
-    all_items: list[dict] = []
-    with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(
-            str(CACHE / "browser-profile"),
-            channel="msedge",
-            headless=True,
-            viewport={"width": 1440, "height": 900},
-        )
-        ctx.add_cookies(cookies)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        for course in courses:
-            try:
-                items = list_works(page, course)
-                print(f"{course['name']}: {len(items)}", file=sys.stderr)
-                all_items.extend(items)
-            except Exception as exc:  # noqa: BLE001
-                failed += 1
-                print(f"{course['name']}: ERROR {exc}", file=sys.stderr)
-        ctx.close()
-
-    if courses and failed == len(courses):
-        return 1
-    payload = json.dumps(all_items, ensure_ascii=False, indent=2)
+    try:
+        items = sync(cookies)
+    except RuntimeError as exc:
+        if str(exc) == "ALL_COURSES_FAILED":
+            print("all courses failed", file=sys.stderr)
+            return 1
+        raise
+    payload = json.dumps(items, ensure_ascii=False, indent=2)
     if args.out:
         Path(args.out).write_text(payload, encoding="utf-8")
-        print(f"wrote {args.out} ({len(all_items)} items)", file=sys.stderr)
+        print(f"wrote {args.out} ({len(items)} items)", file=sys.stderr)
     else:
         print(payload)
     return 0

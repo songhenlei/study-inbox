@@ -988,19 +988,21 @@ async function syncTasks(items) {
   tick();
   const timer = setInterval(tick, 1000);
   try {
-    for (const [index, item] of items.entries()) {
+    // 两个平台并行同步：学习通约 8s、易班约 6s，合起来仍是个位数
+    syncButton.textContent = `同步中 · ${items.length} 个平台`;
+    const results = await Promise.all(items.map(async (item) => {
       const name = Object.hasOwn(sources, item.platform) ? sources[item.platform] : item.label;
-      syncButton.textContent = `同步中 ${index + 1}/${items.length} · ${name}`;
       try {
         const count = await syncPlatform(item.platform);
         showToast(`${name} +${count}`, { type: "success", duration: 2500 });
-        succeeded = true;
+        return true;
       } catch (error) {
         const reason = error instanceof TypeError ? "无法连接本机服务" : error.name === "TimeoutError" ? "请求超时" : error.message;
         showToast(`${name} 同步失败：${reason}`, { type: "error", duration: 3000 });
+        return false;
       }
-    }
-    if (succeeded) {
+    }));
+    if (results.some(Boolean)) {
       allTasks = await taskList(await request(api + "/api/tasks"));
       saveCachedTasks(allTasks);
       hideNetworkError();
