@@ -641,6 +641,63 @@ function renderTimeView(filtered, now) {
   inbox.replaceChildren(fragment);
 }
 
+function renderCourseOverview(all, now) {
+  const map = new Map();
+  for (const task of all) {
+    const name = (task.course || "未分课程").trim();
+    let group = map.get(name);
+    if (!group) {
+      group = { name, source: task.source, total: 0, done: 0, exams: 0, nearest: Infinity };
+      map.set(name, group);
+    }
+    group.total++;
+    if (task.status === "done") group.done++;
+    if (task.type === "exam") group.exams++;
+    const due = timestamp(task.due_at);
+    if (Number.isFinite(due) && due < group.nearest) group.nearest = due;
+  }
+  const fragment = document.createDocumentFragment();
+  const courses = Array.from(map.values()).sort((a, b) => a.nearest - b.nearest);
+  for (const course of courses) {
+    const card = element("section", "", "course-card");
+    const head = element("div", "", "course-card-head");
+    head.append(
+      element("span", sources[course.source] || course.source, "source-name"),
+      element("h3", course.name)
+    );
+    const meta = element("div", "", "course-card-meta");
+    meta.append(
+      element("span", `作业/考试 ${course.total} 条`),
+      element("span", `已完成 ${course.done}`),
+      element("span", course.exams ? `考试 ${course.exams}` : "无考试")
+    );
+    if (Number.isFinite(course.nearest)) {
+      meta.append(element("span", "最近 " + countdown(course.nearest, now)));
+    }
+    const bar = element("div", "", "course-progress");
+    const fill = element("span", "", "course-progress-fill");
+    fill.style.width = Math.round((course.done / Math.max(1, course.total)) * 100) + "%";
+    bar.append(fill);
+    const ign = element("button", "忽略此课程", "course-ignore");
+    ign.type = "button";
+    ign.onclick = async () => {
+      ign.disabled = true;
+      try {
+        await request(api + "/api/ignore", { course: course.name, source: course.source });
+        allTasks = await taskList(await request(api + "/api/tasks"));
+        saveCachedTasks(allTasks);
+        renderTasks(allTasks);
+        showToast("已忽略 " + course.name, { type: "success", duration: 2200 });
+      } catch {
+        ign.disabled = false;
+      }
+    };
+    card.append(head, meta, bar, ign);
+    fragment.append(card);
+  }
+  inbox.replaceChildren(fragment);
+}
+
 function renderCourseView(all, filtered, now) {
   const fullTotals = new Map();
   for (const task of all) {
@@ -840,7 +897,9 @@ function renderTasks(allIn) {
     return;
   }
 
-  if (currentView === "course") {
+  if (currentTab === "course") {
+    renderCourseOverview(tasks, now);
+  } else if (currentView === "course") {
     renderCourseView(tasks, filtered, now);
   } else {
     renderTimeView(filtered, now);

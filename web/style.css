@@ -1157,3 +1157,54 @@ body.tab-course .filter-bar,
 body.tab-course .view-switch {
   display: none;
 }
+
+.course-card {
+  display: grid;
+  gap: 8px;
+  padding: 16px 18px;
+  margin-bottom: 12px;
+  background: var(--surface);
+  border-radius: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+.course-card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.course-card-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.course-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--label-secondary);
+}
+.course-progress {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-2, #e9e9ee);
+  overflow: hidden;
+}
+.course-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--blue);
+}
+.course-card .course-ignore {
+  justify-self: start;
+  font-size: 12px;
+  color: var(--label-secondary);
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.course-card .course-ignore:hover {
+  color: var(--red);
+}
