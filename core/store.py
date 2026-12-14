@@ -44,6 +44,7 @@ class Store:
         self.path = str(path)
         with self.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS tasks (' + ', '.join(f'{k} TEXT' + (' PRIMARY KEY' if k == 'id' else '') for k in FIELDS) + ')')
+            db.execute('CREATE TABLE IF NOT EXISTS ignored (kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT, PRIMARY KEY (kind, ref))')
 
     def connect(self):
         db = sqlite3.connect(self.path)
@@ -81,9 +82,37 @@ class Store:
             )
             return cur.rowcount
 
-    def list(self):
+    def ignore(self, kind: str, ref: str) -> None:
         with self.connect() as db:
-            return [dict(row) for row in db.execute('SELECT * FROM tasks ORDER BY due_at IS NULL, due_at ASC, id ASC')]
+            db.execute(
+                'INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES (?, ?, ?)',
+                (kind, ref, now()),
+            )
+
+    def unignore(self, kind: str, ref: str) -> int:
+        with self.connect() as db:
+            cur = db.execute('DELETE FROM ignored WHERE kind = ? AND ref = ?', (kind, ref))
+            return cur.rowcount
+
+    def ignored(self) -> set[tuple[str, str]]:
+        with self.connect() as db:
+            return {(row['kind'], row['ref']) for row in db.execute('SELECT kind, ref FROM ignored')}
+
+    def ignored_list(self) -> list[dict]:
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('SELECT kind, ref, created_at FROM ignored ORDER BY created_at DESC')]
+
+    def list(self):
+        ignored = self.ignored()
+        with self.connect() as db:
+            rows = [dict(row) for row in db.execute('SELECT * FROM tasks ORDER BY due_at IS NULL, due_at ASC, id ASC')]
+        if not ignored:
+            return rows
+        return [
+            t for t in rows
+            if ('task', t['id']) not in ignored
+            and ('course', f"{t['source']}|{t['course']}") not in ignored
+        ]
 
     def patch(self, task_id, updates):
         with self.connect() as db:
