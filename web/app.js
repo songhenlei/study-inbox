@@ -283,6 +283,7 @@ function makeCard(task, now, editing = false, hideCourse = false) {
   const isDone = task.status === "done";
   card.classList.toggle("done", isDone);
   const source = Object.hasOwn(sources, task.source) ? sources[task.source] : task.source;
+  const courseName = typeof task.course === "string" ? task.course.trim() : "";
   const content = element("div", "", "card-content");
   content.append(body);
   card.append(element("span", types[type], "badge " + type), content);
@@ -303,10 +304,13 @@ function makeCard(task, now, editing = false, hideCourse = false) {
     body.append(titleLabel, title, dateLabel, date);
   } else {
     const top = element("div", "", "card-top");
-    top.append(
-      element("span", source || "手动", "source-name"),
-      element("span", types[type], "type-name")
-    );
+    top.append(element("span", source || "手动", "source-name"));
+    if (courseName && !hideCourse) {
+      const c = element("span", courseName, "course-top");
+      c.title = courseName;
+      top.append(c);
+    }
+    top.append(element("span", types[type], "type-name"));
     const heading = element("h3", task.title || "未命名事务");
     heading.title = heading.textContent;
     body.append(top, heading);
@@ -314,12 +318,6 @@ function makeCard(task, now, editing = false, hideCourse = false) {
 
   const meta = element("div", "", "card-meta");
   const deadline = timestamp(task.due_at);
-  const courseName = typeof task.course === "string" ? task.course.trim() : "";
-  if (courseName && !hideCourse) {
-    const course = element("span", courseName, "course-name");
-    course.title = courseName;
-    meta.append(course);
-  }
   if (!editing) {
     if (isDone) {
       meta.append(element("span", "已完成", "badge done-badge"));
