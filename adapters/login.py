@@ -36,8 +36,9 @@ PLATFORMS = {
     },
     "mooc": {
         "url": "https://www.icourse163.org/member/login.htm",
-        "cookies": ("NTESSTUDYSI", "STUDY_SESS"),
-        "home": "https://www.icourse163.org/mylearning/mycourse.htm",
+        # P_INFO 才是登录后才有的用户票据；NTESSTUDYSI 匿名会话也会发，不能当判据
+        "cookies": ("P_INFO",),
+        "home": "https://www.icourse163.org/",
     },
     "yiban": {
         "url": "https://www.yiban.cn/login",
