@@ -17,10 +17,17 @@
           <span id="data-source">加载中…</span>
           <span id="sync-time"></span>
         </div>
-        <button type="button" class="primary" id="sync-button">同步</button>
+        <button type="button" class="primary" id="sync-button" disabled>同步</button>
         <button type="button" data-import>手动导入</button>
         <button type="button" id="export-calendar">导出日历</button>
       </div>
+    </div>
+    <div class="shell" id="login-banner" hidden>
+      <div role="status">
+        <strong id="login-title">还没有连接学习平台</strong>
+        <p id="login-hint">登录一次，之后本地自动读取</p>
+      </div>
+      <button type="button" class="primary" id="login-button">登录学习通</button>
     </div>
     <div class="shell" id="sync-banner" hidden><span role="status" id="sync-message"></span> <span id="elapsed"></span></div>
   </header>
