@@ -566,7 +566,84 @@ const syncButton = document.querySelector("#sync-button");
 const banner = document.querySelector("#sync-banner");
 const syncMessage = document.querySelector("#sync-message");
 const elapsed = document.querySelector("#elapsed");
-syncButton.addEventListener("click", async () => {
+const loginBanner = document.querySelector("#login-banner");
+const loginButton = document.querySelector("#login-button");
+const loginHint = document.querySelector("#login-hint");
+
+async function readAdapters() {
+  const adapters = await (await request(api + "/api/adapters")).json();
+  if (!Array.isArray(adapters)) throw new Error("平台列表异常");
+  return adapters;
+}
+
+async function checkConnection() {
+  try {
+    const adapters = await readAdapters();
+    loginBanner.hidden = adapters.some(item => item.logged_in === true);
+    syncButton.disabled = !loginBanner.hidden;
+  } catch {
+    // Keep manual sync and the existing offline sample fallback available.
+    syncButton.disabled = false;
+  }
+}
+
+loginButton.addEventListener("click", async () => {
+  if (loginButton.disabled) return;
+  loginButton.disabled = true;
+  loginButton.textContent = "等待扫码…";
+  loginHint.textContent = "请在打开的浏览器窗口中扫码登录";
+  function retry(message) {
+    loginHint.textContent = message;
+    loginButton.textContent = "登录学习通";
+    loginButton.disabled = false;
+  }
+
+  const deadline = Date.now() + 300000;
+  let checking = false;
+  let finished = false;
+  const timeout = setTimeout(() => {
+    finished = true;
+    clearInterval(poll);
+    retry("没检测到登录，可以再试一次");
+  }, 300000);
+  let poll;
+  try {
+    const response = await fetch(api + "/api/login/chaoxing", {
+      method: "POST", signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok || !(await response.json())?.started) throw new Error();
+  } catch {
+    clearTimeout(timeout);
+    if (!finished) retry("无法启动登录，请再试一次");
+    return;
+  }
+  if (finished) return;
+  poll = setInterval(async () => {
+    if (checking || Date.now() >= deadline) return;
+    checking = true;
+    try {
+      const adapters = await readAdapters();
+      if (finished || Date.now() >= deadline) return;
+      if (!adapters.some(item => item.platform === "chaoxing" && item.logged_in === true)) return;
+      clearInterval(poll);
+      clearTimeout(timeout);
+      loginBanner.classList.add("connected");
+      document.querySelector("#login-title").textContent = "已连接学习通";
+      loginHint.hidden = loginButton.hidden = true;
+      setTimeout(() => {
+        syncButton.disabled = false;
+        syncTasks();
+      }, 1000);
+    } catch {
+      // A transient read failure can recover on the next poll.
+    } finally {
+      checking = false;
+    }
+  }, 3000);
+});
+
+syncButton.addEventListener("click", syncTasks);
+async function syncTasks() {
   if (syncButton.disabled) return;
   syncButton.disabled = true;
   syncButton.textContent = "同步中…";
@@ -602,7 +679,7 @@ syncButton.addEventListener("click", async () => {
     syncButton.disabled = false;
     syncButton.textContent = "同步";
   }
-});
+}
 
 async function loadTasks() {
   inbox.setAttribute("aria-busy", "true");
@@ -840,4 +917,4 @@ draftForm.addEventListener("submit", async (event) => {
   }
 });
 
-loadTasks().catch(showLoadFailure);
+checkConnection().then(loadTasks).catch(showLoadFailure);
