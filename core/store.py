@@ -1,22 +1,39 @@
 import hashlib
 import json
 import sqlite3
-from datetime import datetime
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
+import re
 
 FIELDS = ('id', 'source', 'native_id', 'type', 'title', 'course', 'start_at', 'due_at', 'status', 'url', 'url_kind', 'source_state', 'last_synced_at', 'confirmed_at', 'created_at', 'updated_at')
+
+def normalize_due(value):
+    if value is None or value == '':
+        return None
+    if not isinstance(value, str) or not re.fullmatch(
+        r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?', value
+    ):
+        raise ValueError('Expected ISO date and time')
+    dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if dt.tzinfo:
+        try:
+            dt = dt.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
+        except OverflowError as exc:
+            raise ValueError('Date out of range') from exc
+    return dt.isoformat(timespec='seconds')
+
 
 def now():
     return datetime.now().isoformat(timespec='seconds')
 
 def make_id(task):
-    if task.get('native_id') is not None:
+    if task.get('native_id') is not None and str(task['native_id']).strip():
         return f"{task['source']}:{task['native_id']}"
-    value = '|'.join(str(task.get(k) or '') for k in ('source', 'title', 'course', 'due_at'))
+    value = json.dumps([task.get(k) or '' for k in ('source', 'title', 'course', 'type')])
     return hashlib.sha1(value.encode('utf-8')).hexdigest()[:12]
 
 def prepare(data):
     task = {k: data.get(k) for k in FIELDS}
+    task['due_at'] = normalize_due(task['due_at'])
     task['id'] = data.get('id') or make_id(task)
     task['created_at'] = data.get('created_at') or now()
     task['updated_at'] = data.get('updated_at') or now()
@@ -34,14 +51,19 @@ class Store:
         return db
 
     def upsert(self, data):
-        task = prepare(data)
+        return self.upsert_many([data])[0]
+
+    def upsert_many(self, items):
+        tasks = [prepare(item) for item in items]
         with self.connect() as db:
-            previous = db.execute('SELECT created_at FROM tasks WHERE id = ?', (task['id'],)).fetchone()
-            if previous:
-                task['created_at'] = previous['created_at']
-                task['updated_at'] = now()
-            db.execute('INSERT INTO tasks (' + ','.join(FIELDS) + ') VALUES (' + ','.join('?' for _ in FIELDS) + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in FIELDS if k != 'id'), tuple(task[k] for k in FIELDS))
-        return task
+            db.execute('BEGIN IMMEDIATE')
+            for task in tasks:
+                previous = db.execute('SELECT created_at FROM tasks WHERE id = ?', (task['id'],)).fetchone()
+                if previous:
+                    task['created_at'] = previous['created_at']
+                    task['updated_at'] = now()
+                db.execute('INSERT INTO tasks (' + ','.join(FIELDS) + ') VALUES (' + ','.join('?' for _ in FIELDS) + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in FIELDS if k not in ('id', 'created_at')), tuple(task[k] for k in FIELDS))
+        return tasks
 
     def list(self):
         with self.connect() as db:
@@ -54,6 +76,7 @@ class Store:
                 return None
             task = dict(row)
             task.update(updates)
+            task['due_at'] = normalize_due(task['due_at'])
             task['updated_at'] = now()
             db.execute('UPDATE tasks SET status=?, due_at=?, confirmed_at=?, updated_at=? WHERE id=?', (task['status'], task['due_at'], task['confirmed_at'], task['updated_at'], task_id))
             return task

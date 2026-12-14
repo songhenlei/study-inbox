@@ -1,8 +1,9 @@
 import re
 from datetime import date, datetime, timedelta
-from core.store import prepare
+from core.store import normalize_due, prepare
 
 DATE = re.compile(r'\d{4}-\d{1,2}-\d{1,2}|\d{1,2}月\d{1,2}日|今天|明天|后天|(?:下)?周[一二三四五六日天]')
+ISO_TIME = re.compile(r'[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?')
 TIME = re.compile(r'\s*(\d{1,2}):(\d{2})(?::(\d{2}))?')
 
 def parse(text, today=None):
@@ -24,12 +25,20 @@ def parse(text, today=None):
                 day = today - timedelta(days=today.weekday()) + timedelta(days=weekday + (7 if word.startswith('下') else 0))
             time_match = TIME.match(text, match.end())
             hour, minute, second = (map(int, (time_match.group(1), time_match.group(2), time_match.group(3) or '0')) if time_match else (0, 0, 0))
-            due = datetime(day.year, day.month, day.day, hour, minute, second).isoformat(timespec='seconds')
+            iso_time = ISO_TIME.match(text, match.end()) if '-' in word else None
+            if iso_time:
+                due = normalize_due(day.isoformat() + iso_time.group())
+            else:
+                due = datetime(day.year, day.month, day.day, hour, minute, second).isoformat(timespec='seconds')
         except ValueError:
             pass
     kind = 'exam' if '考试' in text else 'homework' if '作业' in text else 'notice'
     course = re.search(r'《([^》]+)》', text) or re.search(r'课程[：:]\s*([^\n，,；;]+)', text)
     first = text.splitlines()[0] if text.splitlines() else ''
+    if match and match.end() <= len(first) and '-' in match.group():
+        clock = ISO_TIME.match(first, match.end())
+        if clock:
+            first = first[:match.end()] + first[clock.end():]
     title = DATE.sub('', first, count=1)
     title = re.sub(r'\b\d{1,2}:\d{2}(?::\d{2})?\b', '', title)
     title = re.sub(r'考试|作业|通知', '', title).strip(' ：:，,；;\t') or '未命名事项'
