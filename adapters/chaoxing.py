@@ -70,12 +70,46 @@ def list_courses(cookies: dict, cpi: str = "565065449") -> list[dict]:
     return out
 
 
-def _due_from_text(text: str) -> str | None:
+def _due_from_text(text: str, now: datetime | None = None) -> str | None:
     m = REMAIN.search(text)
     if not m:
         return None
     delta = timedelta(hours=int(m.group(1)), minutes=int(m.group(2)))
-    return (datetime.now() + delta).replace(second=0, microsecond=0).isoformat()
+    return ((now or datetime.now()) + delta).replace(second=0, microsecond=0).isoformat()
+
+
+def map_row(row: dict, course: dict, now: datetime | None = None) -> dict | None:
+    """把列表里的一条 <li> 映射成 Task；解析不出标题就返回 None。"""
+    title = (row.get("title") or "").strip()
+    if not title:
+        return None
+    status_text = (row.get("status") or "").strip()
+    work_id = ""
+    m = re.search(r"workId=(\d+)", row.get("url") or "")
+    if m:
+        work_id = m.group(1)
+    detail_url = (row.get("url") or "").replace("&amp;", "&")
+    if detail_url:
+        url, url_kind = detail_url, "detail"
+    else:
+        # 列表项没带深链时，退回课程页，按钮文案会显示“打开课程”
+        url = COURSE_URL.format(
+            cid=course["courseid"], clz=course["clazzid"], cpi=course["cpi"]
+        )
+        url_kind = "course"
+    return {
+        "source": "chaoxing",
+        "native_id": f"{course['courseid']}:{work_id}" if work_id else None,
+        "type": "homework",
+        "title": title,
+        "course": course["name"],
+        "due_at": _due_from_text(row.get("text") or "", now=now),
+        "status": STATUS_MAP.get(status_text, "unknown"),
+        "url": url or None,
+        "url_kind": url_kind,
+        "source_state": "ok",
+        "last_synced_at": (now or datetime.now()).replace(second=0, microsecond=0).isoformat(),
+    }
 
 
 def list_works(page, course: dict) -> list[dict]:
@@ -100,38 +134,9 @@ def list_works(page, course: dict) -> list[dict]:
     )
     items = []
     for row in rows:
-        title = (row.get("title") or "").strip()
-        if not title:
-            continue
-        status_text = (row.get("status") or "").strip()
-        work_id = ""
-        m = re.search(r"workId=(\d+)", row.get("url") or "")
-        if m:
-            work_id = m.group(1)
-        detail_url = (row.get("url") or "").replace("&amp;", "&")
-        if detail_url:
-            url, url_kind = detail_url, "detail"
-        else:
-            # 列表项没带深链时，退回课程页，按钮文案会显示“打开课程”
-            url = COURSE_URL.format(
-                cid=course["courseid"], clz=course["clazzid"], cpi=course["cpi"]
-            )
-            url_kind = "course"
-        items.append(
-            {
-                "source": "chaoxing",
-                "native_id": f"{course['courseid']}:{work_id}" if work_id else None,
-                "type": "homework",
-                "title": title,
-                "course": course["name"],
-                "due_at": _due_from_text(row.get("text") or ""),
-                "status": STATUS_MAP.get(status_text, "unknown"),
-                "url": url or None,
-                "url_kind": url_kind,
-                "source_state": "ok",
-                "last_synced_at": datetime.now().replace(second=0, microsecond=0).isoformat(),
-            }
-        )
+        item = map_row(row, course)
+        if item:
+            items.append(item)
     return items
 
 
