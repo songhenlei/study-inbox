@@ -10,6 +10,7 @@ def parse(text, today=None):
     today = today or date.today()
     match = DATE.search(text)
     due = None
+    date_hint = None
     if match:
         word = match.group()
         try:
@@ -24,11 +25,12 @@ def parse(text, today=None):
                 weekday = '一二三四五六日'.index('日' if word[-1] == '天' else word[-1])
                 day = today - timedelta(days=today.weekday()) + timedelta(days=weekday + (7 if word.startswith('下') else 0))
             time_match = TIME.match(text, match.end())
-            hour, minute, second = (map(int, (time_match.group(1), time_match.group(2), time_match.group(3) or '0')) if time_match else (0, 0, 0))
+            date_hint = day.isoformat()
             iso_time = ISO_TIME.match(text, match.end()) if '-' in word else None
             if iso_time:
                 due = normalize_due(day.isoformat() + iso_time.group())
-            else:
+            elif time_match:
+                hour, minute, second = map(int, (time_match.group(1), time_match.group(2), time_match.group(3) or '0'))
                 due = datetime(day.year, day.month, day.day, hour, minute, second).isoformat(timespec='seconds')
         except ValueError:
             pass
@@ -46,4 +48,4 @@ def parse(text, today=None):
     title = re.sub(r'[\s：:，,；;]*[（(]?前?(提交|完成|截止)[)）]?.*$', '', title)
     title = re.sub(r'\s{2,}', ' ', title).strip(' ：:，,；;\t-—')
     title = title or '未命名事项'
-    return prepare({'source': 'manual', 'type': kind, 'title': title, 'course': course.group(1).strip() if course else None, 'due_at': due, 'status': 'unknown', 'url_kind': 'none', 'source_state': 'manual'})
+    return prepare({'source': 'manual', 'type': kind, 'title': title, 'course': course.group(1).strip() if course else None, 'due_at': due, 'due_date_hint': date_hint, 'status': 'unknown', 'url_kind': 'none', 'source_state': 'manual'})

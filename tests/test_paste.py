@@ -26,7 +26,8 @@ def test_course_in_book_marks():
 
 def test_unknown_free_text():
     draft = parse("明天交材料", TODAY)
-    assert draft["due_at"] is not None
+    assert draft["due_at"] is None
+    assert draft["due_date_hint"] == "2026-12-15"
     assert draft["title"]
 
 

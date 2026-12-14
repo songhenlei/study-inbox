@@ -64,7 +64,7 @@ function subjectGlyph(name) {
   return SUBJECT_GLYPHS.find(([pattern]) => pattern.test(key))?.[1];
 }
 
-const api = "http://127.0.0.1:8788";
+const api = ""; // UI and API are served from the same local origin.
 const inbox = document.querySelector("#inbox");
 const dialog = document.querySelector("#import-dialog");
 const parseForm = document.querySelector("#parse-form");
@@ -404,6 +404,7 @@ function makeCard(task, now, editing = false, hideCourse = false) {
     date.type = "datetime-local";
     date.value = localDateInput(task.due_at);
     body.append(titleLabel, title, dateLabel, date);
+    if (task.due_date_hint) body.append(element("p", "原文日期 " + task.due_date_hint + "，具体时间待确认。"));
   } else {
     const heading = element("h3", task.title || "未命名事务");
     heading.title = heading.textContent;
@@ -417,7 +418,10 @@ function makeCard(task, now, editing = false, hideCourse = false) {
       meta.append(element("span", "已完成", "badge done-badge"));
     }
     if (Number.isFinite(deadline) || !isDone) {
-      meta.append(element("span", countdown(deadline, now), "countdown" + (deadline < now && !isDone ? " overdue" : "")));
+      const dateLabel = !Number.isFinite(deadline) && task.due_date_hint
+        ? task.due_date_hint + " · 时间待确认"
+        : countdown(deadline, now);
+      meta.append(element("span", dateLabel, "countdown" + (deadline < now && !isDone ? " overdue" : "")));
     }
   }
   body.append(meta);
@@ -1081,7 +1085,12 @@ async function request(url, body, method = "POST") {
     options.body = JSON.stringify(body);
   }
   const response = await fetch(url, options);
-  if (!response.ok) throw new Error("HTTP " + response.status);
+  if (!response.ok) {
+    const error = new Error("HTTP " + response.status);
+    error.status = response.status;
+    if (response.status === 409) error.detail = (await response.json().catch(() => null))?.detail;
+    throw error;
+  }
   return response;
 }
 
@@ -1693,15 +1702,32 @@ draftForm.addEventListener("submit", async (event) => {
   pasteText.readOnly = true;
   setMessage("");
   try {
-    await request(api + "/api/tasks", { ...draft, title, due_at });
+    const { id: _draftId, ...fields } = draft;
+    const payload = { ...fields, title, due_at };
+    try {
+      await request(api + "/api/tasks", payload);
+    } catch (error) {
+      if (error.status !== 409 || error.detail?.code !== "manual_deadline_conflict") throw error;
+      if (session !== importSession || !dialog.open) return;
+      const { due_at: originalTime, due_date_hint: originalDate } = error.detail;
+      const previous = originalTime?.replace("T", " ") ?? originalDate ?? "时间待确认";
+      const next = date?.replace("T", " ") || fields.due_date_hint || "时间待确认";
+      if (!window.confirm("已有一条同名事项。把截止时间从「" + previous + "」改为「" + next + "」？")) {
+        setMessage("未覆盖原来的截止时间。");
+        return;
+      }
+      await request(api + "/api/tasks", {
+        ...payload, replace_manual_deadline: { due_at: originalTime, due_date_hint: originalDate }
+      });
+    }
     if (session === importSession) {
       dialog.close();
       showToast(`已添加「${title}」`, { type: "success", duration: 2500 });
     }
     await loadTasks().catch(showLoadFailure);
-  } catch {
+  } catch (error) {
     if (session === importSession) {
-      const reason = "添加失败，请确认服务已启动后重试。";
+      const reason = error.status === 409 ? "已有事项刚刚更新；未覆盖，请重新确认。" : "添加失败，请确认服务已启动后重试。";
       setMessage(reason);
       showToast(reason, { type: "error", duration: 3000 });
     }
