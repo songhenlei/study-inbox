@@ -7,6 +7,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import AfterValidator, BaseModel
@@ -130,6 +131,35 @@ def export_ics():
 @app.get('/api/adapters')
 def adapters_list():
     return describe_adapters()
+
+class OpenInput(BaseModel):
+    platform: str
+    url: str
+
+
+@app.post('/api/open')
+def open_in_app_browser(body: OpenInput):
+    """用带登录态的独立浏览器打开链接，避免每次都重新扫码。"""
+    if body.platform not in ADAPTERS:
+        raise HTTPException(404, f'unknown platform: {body.platform}')
+    host = (urlparse(body.url).hostname or '').lower()
+    allowed = {
+        'chaoxing': ('chaoxing.com',),
+        'yiban': ('yooc.me', 'yiban.cn'),
+        'mooc': ('icourse163.org',),
+    }.get(body.platform, ())
+    if not any(host == h or host.endswith('.' + h) for h in allowed):
+        raise HTTPException(400, '链接与平台不匹配')
+    tmp = ROOT / '.cache' / 'tmp'
+    tmp.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env['TMP'] = env['TEMP'] = str(tmp)
+    subprocess.Popen(
+        [sys.executable, str(ROOT / 'adapters' / 'open.py'), '--platform', body.platform, '--url', body.url],
+        cwd=str(ROOT), env=env,
+    )
+    return {'started': True}
+
 
 @app.post('/api/login/{platform}')
 def login_platform(platform: str):
