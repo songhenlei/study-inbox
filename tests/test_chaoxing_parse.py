@@ -2,11 +2,11 @@ from datetime import datetime
 
 from adapters.chaoxing import map_row
 
-COURSE = {"name": "C程序设计", "courseid": 267671339, "clazzid": 156175353, "cpi": "565065449"}
+COURSE = {"name": "C程序设计", "courseid": 123456789, "clazzid": 987654321, "cpi": "565065449"}
 NOW = datetime(2026, 12, 14, 10, 0, 0)
 URL = (
     "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task"
-    "?courseId=267671339&classId=156175353&workId=59349527&enc=abc"
+    "?courseId=123456789&classId=987654321&workId=111222333&enc=abc"
 )
 
 
@@ -19,7 +19,7 @@ def test_normal_homework():
     assert item["status"] == "todo"
     assert item["due_at"] == "2026-12-17T09:11:00"
     assert item["url_kind"] == "detail"
-    assert item["native_id"] == "267671339:59349527"
+    assert item["native_id"] == "123456789:111222333"
     assert item["course"] == "C程序设计"
     assert item["last_synced_at"] == "2026-12-14T10:00:00"
 
