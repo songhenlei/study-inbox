@@ -32,6 +32,13 @@ def test_paste():
     assert draft['due_at'] == '2026-12-18T23:59:00'
     assert draft['type'] == 'homework'
 
+def test_adapters_registry():
+    from adapters.registry import ADAPTERS, describe
+    assert 'chaoxing' in ADAPTERS
+    items = describe()
+    assert items and items[0]['platform'] == 'chaoxing'
+    assert items[0]['logged_in'] in (True, False)
+
 def test_http(tmp_path, monkeypatch):
     import importlib
     monkeypatch.setenv('STUDY_INBOX_DB', str(tmp_path / 'api.db'))
@@ -49,3 +56,5 @@ def test_http(tmp_path, monkeypatch):
         updated = client.patch('/api/tasks/' + task_id, json={'due_at': None, 'status': 'todo'})
         assert updated.status_code == 200 and updated.json()['due_at'] is None
         assert client.get('/api/tasks').json()[0]['status'] == 'todo'
+        assert client.get('/api/adapters').json()[0]['platform'] == 'chaoxing'
+        assert client.post('/api/sync/nope').status_code == 404

@@ -9,6 +9,7 @@ const pasteText = document.querySelector("#paste-text");
 const preview = document.querySelector("#draft-preview");
 const message = document.querySelector("#import-message");
 const filterBar = document.querySelector(".filter-bar");
+const viewSwitch = document.querySelector(".view-switch");
 const toggleDone = document.querySelector("#toggle-done");
 const doneCountEl = document.querySelector("#done-count");
 const types = { homework: "作业", exam: "考试", course: "课程", notice: "通知" };
@@ -18,13 +19,28 @@ const hour = 3_600_000;
 const day = 24 * hour;
 const FIRST_SCREEN_LIMIT = 10;
 const LATER_PREVIEW_MAX = 5;
+const UNNAMED_COURSE = "未分类课程";
 let statusTimer;
 
+function readViewFromHash() {
+  const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+  return params.get("view") === "course" ? "course" : "time";
+}
+
+function writeViewToHash(view) {
+  const nextHash = view === "course" ? "#view=course" : "#view=time";
+  if (location.hash !== nextHash) {
+    history.replaceState(null, "", nextHash);
+  }
+}
+
 let allTasks = [];
+let currentView = readViewFromHash();
 let currentFilter = "unsubmitted";
 let showDone = false;
 let unconfirmedExpanded = false;
 let laterExpanded = false;
+const expandedCourseDone = new Set();
 let draft = null;
 let busy = false;
 let importSession = 0;
@@ -74,7 +90,23 @@ function localDateInput(value) {
   return new Date(time - new Date(time).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-function makeCard(task, now, editing = false) {
+function normalizeCourse(value) {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return trimmed || UNNAMED_COURSE;
+}
+
+function compareByDueAsc(a, b) {
+  const ta = timestamp(a.due_at);
+  const tb = timestamp(b.due_at);
+  const fa = Number.isFinite(ta);
+  const fb = Number.isFinite(tb);
+  if (fa && fb) return ta - tb;
+  if (fa) return -1;
+  if (fb) return 1;
+  return (a.title || "").localeCompare(b.title || "", "zh-CN");
+}
+
+function makeCard(task, now, editing = false, hideCourse = false) {
   const card = element("article", "", "card");
   const type = Object.hasOwn(types, task.type) ? task.type : "notice";
   const body = element("div", "", "card-body");
@@ -104,9 +136,10 @@ function makeCard(task, now, editing = false) {
 
   const meta = element("div", "", "card-meta");
   const deadline = timestamp(task.due_at);
-  if (task.course) {
-    const course = element("span", task.course, "course-name");
-    course.title = task.course;
+  const courseName = typeof task.course === "string" ? task.course.trim() : "";
+  if (courseName && !hideCourse) {
+    const course = element("span", courseName, "course-name");
+    course.title = courseName;
     meta.append(course);
   }
   if (!editing) {
@@ -205,33 +238,17 @@ function updateControls(tasks, now) {
     const badge = btn.querySelector("[data-count]");
     if (badge) badge.textContent = String(counts[key] ?? 0);
   }
+
+  if (viewSwitch) {
+    for (const btn of viewSwitch.querySelectorAll("[data-view]")) {
+      const active = btn.dataset.view === currentView;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    }
+  }
 }
 
-function renderTasks(tasks) {
-  const now = Date.now();
-  updateControls(tasks, now);
-
-  if (!tasks.length) {
-    const empty = statePanel("收件箱为空", "可以手动导入第一条学习事务。", "empty");
-    const button = element("button", "手动导入");
-    button.type = "button";
-    button.dataset.import = "";
-    empty.append(button);
-    inbox.replaceChildren(empty);
-    return;
-  }
-
-  const filtered = filterTasks(tasks, now);
-  if (!filtered.length) {
-    const empty = statePanel("当前筛选下没有事务", "可以切换筛选条件或显示已完成事务。", "empty");
-    const button = element("button", "查看全部事务");
-    button.type = "button";
-    button.dataset.resetFilter = "";
-    empty.append(button);
-    inbox.replaceChildren(empty);
-    return;
-  }
-
+function renderTimeView(filtered, now) {
   const { tomorrow, later } = getBounds(now);
   const groups = [
     { key: "today", name: "今天", items: [] },
@@ -254,7 +271,7 @@ function renderTasks(tasks) {
   for (const group of groups) {
     const { key, name, items } = group;
     if (!items.length) continue;
-    items.sort((a, b) => (timestamp(a.due_at) || 0) - (timestamp(b.due_at) || 0));
+    items.sort(compareByDueAsc);
 
     const section = element("section", "", "task-group group-" + key);
 
@@ -318,6 +335,143 @@ function renderTasks(tasks) {
   }
 
   inbox.replaceChildren(fragment);
+}
+
+function renderCourseView(all, filtered, now) {
+  const fullTotals = new Map();
+  for (const task of all) {
+    const name = normalizeCourse(task.course);
+    let stat = fullTotals.get(name);
+    if (!stat) {
+      stat = { total: 0, unsubmitted: 0 };
+      fullTotals.set(name, stat);
+    }
+    stat.total++;
+    if (task.status !== "done") stat.unsubmitted++;
+  }
+
+  const courseMap = new Map();
+  for (const task of filtered) {
+    const name = normalizeCourse(task.course);
+    let group = courseMap.get(name);
+    if (!group) {
+      group = { name, active: [], done: [], nearestActiveDue: Infinity, nearestAnyDue: Infinity };
+      courseMap.set(name, group);
+    }
+    const deadline = timestamp(task.due_at);
+    if (Number.isFinite(deadline) && deadline < group.nearestAnyDue) {
+      group.nearestAnyDue = deadline;
+    }
+    if (task.status === "done") {
+      group.done.push(task);
+    } else {
+      group.active.push(task);
+      if (Number.isFinite(deadline) && deadline < group.nearestActiveDue) {
+        group.nearestActiveDue = deadline;
+      }
+    }
+  }
+
+  const useFullTotals = currentFilter === "all" || currentFilter === "unsubmitted";
+  const courses = Array.from(courseMap.values()).map((group) => {
+    const full = fullTotals.get(group.name) || { total: 0, unsubmitted: 0 };
+    const unsubmittedCount = useFullTotals ? full.unsubmitted : group.active.length;
+    const totalCount = useFullTotals ? full.total : (group.active.length + group.done.length);
+    const nearestDue = Number.isFinite(group.nearestActiveDue) ? group.nearestActiveDue : group.nearestAnyDue;
+    return { ...group, unsubmittedCount, totalCount, nearestDue };
+  });
+
+  courses.sort((a, b) => {
+    if (b.unsubmittedCount !== a.unsubmittedCount) return b.unsubmittedCount - a.unsubmittedCount;
+    if (a.nearestDue !== b.nearestDue) return a.nearestDue - b.nearestDue;
+    const aUnnamed = a.name === UNNAMED_COURSE ? 1 : 0;
+    const bUnnamed = b.name === UNNAMED_COURSE ? 1 : 0;
+    if (aUnnamed !== bUnnamed) return aUnnamed - bUnnamed;
+    if (b.totalCount !== a.totalCount) return b.totalCount - a.totalCount;
+    return a.name.localeCompare(b.name, "zh-CN");
+  });
+
+  const fragment = document.createDocumentFragment();
+  courses.forEach((course, index) => {
+    course.active.sort(compareByDueAsc);
+    course.done.sort(compareByDueAsc);
+
+    const section = element("section", "", "task-group course-group" + (course.unsubmittedCount === 0 ? " course-all-done" : ""));
+    section.dataset.course = course.name;
+    section.append(element("h2", `${course.name} · 未交 ${course.unsubmittedCount} / 共 ${course.totalCount}`, "group-heading"));
+
+    if (course.active.length) {
+      const activeList = element("div", "", "card-list");
+      for (const task of course.active) activeList.append(makeCard(task, now, false, true));
+      section.append(activeList);
+    }
+
+    if (course.done.length) {
+      const doneWrap = element("div", "", "course-done-wrap");
+      const expanded = expandedCourseDone.has(course.name);
+      const listId = `course-done-list-${index}`;
+
+      const toggle = element("button", "", "group-toggle course-done-toggle");
+      toggle.type = "button";
+      toggle.dataset.toggleCourseDone = course.name;
+      toggle.setAttribute("aria-expanded", String(expanded));
+      toggle.setAttribute("aria-controls", listId);
+      toggle.append(
+        element("span", "▸", "chevron"),
+        element("span", `已完成 · ${course.done.length} 条`, "group-title"),
+        element("span", expanded ? "收起" : "点击展开", "toggle-hint")
+      );
+      doneWrap.append(toggle);
+
+      const doneList = element("div", "", "card-list course-done-list");
+      doneList.id = listId;
+      doneList.hidden = !expanded;
+      for (const task of course.done) doneList.append(makeCard(task, now, false, true));
+      doneWrap.append(doneList);
+
+      section.append(doneWrap);
+    }
+
+    fragment.append(section);
+  });
+
+  inbox.replaceChildren(fragment);
+}
+
+function renderTasks(tasks) {
+  const now = Date.now();
+  updateControls(tasks, now);
+
+  if (!tasks.length) {
+    const empty = currentView === "course"
+      ? statePanel("暂无课程事务", "收件箱里还没有任何课程任务，可以同步或手动导入。", "empty")
+      : statePanel("收件箱为空", "可以手动导入第一条学习事务。", "empty");
+    const button = element("button", "手动导入");
+    button.type = "button";
+    button.dataset.import = "";
+    empty.append(button);
+    inbox.replaceChildren(empty);
+    return;
+  }
+
+  const filtered = filterTasks(tasks, now);
+  if (!filtered.length) {
+    const empty = currentView === "course"
+      ? statePanel("当前筛选下没有课程事务", "可以切换筛选条件或显示已完成事务。", "empty")
+      : statePanel("当前筛选下没有事务", "可以切换筛选条件或显示已完成事务。", "empty");
+    const button = element("button", "查看全部事务");
+    button.type = "button";
+    button.dataset.resetFilter = "";
+    empty.append(button);
+    inbox.replaceChildren(empty);
+    return;
+  }
+
+  if (currentView === "course") {
+    renderCourseView(tasks, filtered, now);
+  } else {
+    renderTimeView(filtered, now);
+  }
 }
 
 async function request(url, body) {
@@ -462,6 +616,25 @@ filterBar.addEventListener("click", (event) => {
   renderTasks(allTasks);
 });
 
+if (viewSwitch) {
+  viewSwitch.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-view]");
+    if (!button) return;
+    const next = button.dataset.view === "course" ? "course" : "time";
+    if (next === currentView) return;
+    currentView = next;
+    writeViewToHash(currentView);
+    renderTasks(allTasks);
+  });
+}
+
+window.addEventListener("hashchange", () => {
+  const next = readViewFromHash();
+  if (next === currentView) return;
+  currentView = next;
+  renderTasks(allTasks);
+});
+
 toggleDone.addEventListener("change", () => {
   showDone = toggleDone.checked;
   if (showDone && currentFilter === "unsubmitted") {
@@ -485,6 +658,21 @@ inbox.addEventListener("click", (event) => {
     if (list) list.hidden = !unconfirmedExpanded;
     const hint = groupBtn.querySelector(".toggle-hint");
     if (hint) hint.textContent = unconfirmedExpanded ? "收起" : "点击展开";
+    return;
+  }
+
+  const courseDoneBtn = event.target.closest("[data-toggle-course-done]");
+  if (courseDoneBtn) {
+    const courseName = courseDoneBtn.dataset.toggleCourseDone;
+    const nextExpanded = !expandedCourseDone.has(courseName);
+    if (nextExpanded) expandedCourseDone.add(courseName);
+    else expandedCourseDone.delete(courseName);
+    courseDoneBtn.setAttribute("aria-expanded", String(nextExpanded));
+    const listId = courseDoneBtn.getAttribute("aria-controls");
+    const list = listId ? document.getElementById(listId) : null;
+    if (list) list.hidden = !nextExpanded;
+    const hint = courseDoneBtn.querySelector(".toggle-hint");
+    if (hint) hint.textContent = nextExpanded ? "收起" : "点击展开";
     return;
   }
 
