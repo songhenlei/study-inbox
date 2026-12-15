@@ -64,9 +64,14 @@ function subjectGlyph(name) {
   return SUBJECT_GLYPHS.find(([pattern]) => pattern.test(key))?.[1];
 }
 
-// 独立副本可用 /web/?apiPort=8796 指定本机服务，默认仍使用启动脚本的端口。
-const apiPort = Number(new URLSearchParams(location.search).get("apiPort"));
-const api = "http://127.0.0.1:" + (Number.isInteger(apiPort) && apiPort > 0 && apiPort <= 65535 ? apiPort : 8788);
+// 同源（8788 / 8790 托管页面）时用相对路径；独立静态服务（8789 / file）或显式 apiPort 时指向本机 API。
+const apiPortParam = new URLSearchParams(location.search).get("apiPort");
+const apiPort = Number(apiPortParam);
+const apiPortResolved = Number.isInteger(apiPort) && apiPort > 0 && apiPort <= 65535 ? apiPort : 8788;
+const isStandaloneStatic = location.protocol === "file:" || location.port === "8789";
+const api = apiPortParam
+  ? (location.port === String(apiPortResolved) ? "" : "http://127.0.0.1:" + apiPortResolved)
+  : (isStandaloneStatic ? "http://127.0.0.1:" + apiPortResolved : "");
 const inbox = document.querySelector("#inbox");
 const dialog = document.querySelector("#import-dialog");
 const parseForm = document.querySelector("#parse-form");
@@ -105,6 +110,7 @@ function writeViewToHash(view) {
 let allTasks = [];
 let lastRenderKey = "";
 let demoMode = false;
+let serverDemo = false;
 const pendingTasks = new Set();
 const taskError = document.querySelector("#task-error");
 const networkError = document.querySelector("#network-error");
@@ -409,7 +415,10 @@ function makeCard(task, now, hideCourse = false) {
     meta.append(element("span", "已完成", "badge done-badge"));
   }
   if (Number.isFinite(deadline) || !isDone) {
-    meta.append(element("span", countdown(deadline, now), "countdown" + (deadline < now && !isDone ? " overdue" : "")));
+    const dateLabel = !Number.isFinite(deadline) && task.due_date_hint
+      ? task.due_date_hint + " · 时间待确认"
+      : countdown(deadline, now);
+    meta.append(element("span", dateLabel, "countdown" + (deadline < now && !isDone ? " overdue" : "")));
   }
   body.append(meta);
 
@@ -417,14 +426,15 @@ function makeCard(task, now, hideCourse = false) {
   if (task.source !== "manual" || task.url) {
     const kind = Object.hasOwn(actions, task.url_kind) ? task.url_kind : "none";
     const url = httpUrl(task.url);
-    // 已完成叫「修改」，未完成叫「打开作业」；考试与通知单独措辞
-    let navLabel;
-    if (kind === "notice") navLabel = `${source}通知`;
-    else if (task.type === "exam") navLabel = isDone ? "查看考试" : "打开考试";
-    else navLabel = isDone ? "修改" : "打开作业";
-    const button = element("button", url ? navLabel : actions.none, "card-action");
+    // 入口级别应与真实落点一致；考试只允许通知或课程级入口。
+    const examDetail = type === "exam" && kind === "detail";
+    const navLabel = kind === "notice" && type === "exam" ? "查看考试通知"
+      : kind === "detail" && type === "homework" ? "打开作业"
+      : actions[kind];
+    const button = element("button", url && !examDetail ? navLabel : actions.none, "card-action");
     button.type = "button";
-    button.disabled = task.source_state === "needs_reauth" || kind === "none" || !url;
+    button.disabled = serverDemo || examDetail || task.source_state === "needs_reauth" || kind === "none" || !url;
+    if (examDetail) button.title = "只打开考试通知或课程页";
     if (!button.disabled) {
       button.dataset.openUrl = url;
       button.dataset.openPlatform = task.source;
@@ -1010,7 +1020,7 @@ function renderSettingsPanel() {
   for (const item of connected()) {
     const row = element("article", "", "card");
     const body = element("div", "", "card-body");
-    body.append(element("h3", item.label || item.platform), element("div", "登录态已保存", "card-meta"));
+    body.append(element("h3", item.label || item.platform), element("div", platformStatus(item), "card-meta"));
     const content = element("div", "", "card-content");
     content.append(body);
     row.append(content);
@@ -1086,7 +1096,12 @@ async function request(url, body, method = "POST") {
     options.body = JSON.stringify(body);
   }
   const response = await fetch(url, options);
-  if (!response.ok) throw new Error("HTTP " + response.status);
+  if (!response.ok) {
+    const error = new Error("HTTP " + response.status);
+    error.status = response.status;
+    if (response.status === 409) error.detail = (await response.json().catch(() => null))?.detail;
+    throw error;
+  }
   return response;
 }
 
@@ -1117,7 +1132,7 @@ function showStatus(tasks, demo) {
 
   clearInterval(statusTimer);
   const valid = Number.isFinite(latest);
-  sourceEl.textContent = demo ? "样例数据" : valid ? "实时同步" : tasks.length ? "本地导入" : "暂无任务";
+  sourceEl.textContent = serverDemo ? "演示数据 · 不连接平台" : demo ? "样例数据" : valid ? "实时同步" : tasks.length ? "本地导入" : "暂无任务";
   const update = () => { timeEl.textContent = valid ? "最后同步 " + relativeTime(latest) : "未同步"; };
   update();
   if (valid) statusTimer = setInterval(update, 60000);
@@ -1150,6 +1165,18 @@ async function readAdapters() {
   return adapters;
 }
 
+function platformStatus(item) {
+  const state = item.sync;
+  if (state?.state === "running") return "正在同步";
+  if (state?.state === "needs_reauth") return "需要重新登录 · 旧记录保留";
+  if (state?.state === "error") {
+    const last = state.last_success_at ? " · 上次成功 " + relativeTime(timestamp(state.last_success_at)) : "";
+    return "同步失败 · 旧记录保留" + last;
+  }
+  if (state?.state === "ok") return "同步成功 · 本次读到 " + state.count + " 条";
+  return item.logged_in ? "登录态已保存 · 暂未验证" : "未登录";
+}
+
 function renderConnections() {
   const active = connected();
   setTabCount("settings", active.length);
@@ -1164,19 +1191,22 @@ function renderConnections() {
     loginBanner.append(element("p", "选择一个平台，点「登录」，在弹出的 Edge 窗口扫码或输入账号密码。登录成功后会自动同步。"));
   } else if (active.length === adapters.length && !pending.size && !loginErrors.size) {
     container = element("details");
-    container.append(element("summary", "已连接：" + active.map(item => item.label).join("、")));
+    const needsAttention = active.some(item => ["needs_reauth", "error"].includes(item.sync?.state));
+    container.append(element("summary", needsAttention
+      ? "有平台同步失败 · 展开查看"
+      : "已连接：" + active.map(item => item.label).join("、")));
     loginBanner.append(container);
   }
   for (const item of adapters) {
     const { platform, label, logged_in } = item;
     const state = pending.get(platform);
     const row = element("div", "", "platform-row");
-    const status = loginErrors.get(platform) || (logged_in ? "已连接" : "未登录");
-    const button = element("button", state ? "等待登录…" : logged_in ? "重新登录" : "登录",
+    const status = loginErrors.get(platform) || platformStatus(item);
+    const button = element("button", state ? "等待扫码…" : logged_in ? "重新登录" : "登录",
       logged_in ? "text-button" : "primary");
     button.disabled = !!state;
     button.onclick = () => login(item);
-    row.append(element("strong", label), element("span", status, logged_in ? "connected" : ""), button);
+    row.append(element("strong", label), element("span", status, item.sync?.state === "ok" ? "connected" : ""), button);
     if (state?.confirm && state.started) {
       const done = element("button", "已完成登录", "primary");
       done.onclick = () => { state.confirm = false; };
@@ -1198,6 +1228,7 @@ async function checkConnection(silent = false) {
   try {
     adapters = await readAdapters();
     renderConnections();
+    if (currentTab === "settings") renderSettingsPanel();
   } catch {
     loginBanner.hidden = true;
     if (!silent) {
@@ -1264,10 +1295,16 @@ async function login({ platform, logged_in }) {
   }
 }
 
-// Serialize automatic login syncs with manual batches.
+// Keep background, login-triggered and manual syncs in the same queue.
 let syncQueue = Promise.resolve();
-function enqueueSync(items) {
-  syncQueue = syncQueue.then(() => syncTasks(items));
+let queuedSyncs = 0;
+function enqueueSync(items, silent = false) {
+  if (!items.length || serverDemo || (silent && queuedSyncs)) return;
+  queuedSyncs++;
+  syncQueue = syncQueue
+    .then(() => silent ? silentSync(items) : syncTasks(items))
+    .catch(() => {})
+    .finally(() => { queuedSyncs--; });
 }
 syncButton.onclick = () => enqueueSync(connected());
 
@@ -1306,21 +1343,18 @@ restoreIgnoredBtn.onclick = async () => {
 };
 
 // 后台静默同步：每 5 分钟一次，不碰按钮、不弹 toast；数据没变时 renderTasks 会跳过重绘
-async function silentSync() {
-  const items = connected();
-  if (!items.length || demoMode) return;
-  await Promise.allSettled(
-    items.map((item) =>
-      fetch(api + "/api/sync/" + encodeURIComponent(item.platform), {
-        method: "POST",
-        signal: AbortSignal.timeout(240000),
-      })
-    )
-  );
-  await loadTasks();
+async function silentSync(items) {
+  try {
+    const results = await Promise.allSettled(items.map(item => syncPlatform(item.platform)));
+    if (results.some(result => result.status === "fulfilled")) await loadTasks();
+  } finally {
+    await checkConnection(true);
+  }
 }
 setInterval(() => {
-  if (document.visibilityState === "visible") silentSync().catch(() => {});
+  if (!demoMode && document.visibilityState === "visible") {
+    enqueueSync(connected().filter(item => item.sync?.state !== "needs_reauth"), true);
+  }
 }, 5 * 60 * 1000);
 
 async function syncPlatform(platform) {
@@ -1364,7 +1398,7 @@ async function syncTasks(items) {
       const name = Object.hasOwn(sources, item.platform) ? sources[item.platform] : item.label;
       try {
         const count = await syncPlatform(item.platform);
-        showToast(`${name} +${count}`, { type: "success", duration: 2500 });
+        showToast(name + "本次读到 " + count + " 条", { type: "success", duration: 2500 });
         return true;
       } catch (error) {
         const reason = error instanceof TypeError ? "无法连接本机服务" : error.name === "TimeoutError" ? "请求超时" : error.message;
@@ -1392,6 +1426,7 @@ async function syncTasks(items) {
     syncButton.disabled = false;
     syncButton.hidden = !adapters.length;
     syncButton.textContent = "全部同步";
+    await checkConnection(true);
   }
 }
 
@@ -1403,7 +1438,9 @@ async function loadTasks() {
     inbox.replaceChildren(makeSkeleton());
   }
   try {
-    const tasks = await taskList(await request(api + "/api/tasks"));
+    const response = await request(api + "/api/tasks");
+    serverDemo = response.headers.get("X-Study-Inbox-Demo") === "1";
+    const tasks = await taskList(response);
     allTasks = tasks;
     demoMode = false;
     hasLoadedOnce = true;
@@ -1726,12 +1763,34 @@ draftForm.addEventListener("submit", async (event) => {
   pasteText.readOnly = true;
   setMessage("");
   try {
-    // 草稿 ID 依赖解析时的字段，确认时由服务端按最终标题、类型和课程重新计算。
-    const task = {
-      ...draft, id: null, title, type: draftType.value, course: draftCourse.value.trim() || null,
-      due_at, status: due_at ? "todo" : "unknown"
+    // 草稿 ID 由服务端按最终标题/类型/课程重新计算；同时保留手动改期的冲突确认。
+    const { id: _draftId, ...fields } = draft;
+    const payload = {
+      ...fields,
+      title,
+      type: draftType.value,
+      course: draftCourse.value.trim() || null,
+      due_at,
+      status: due_at ? "todo" : "unknown",
     };
-    await request(api + "/api/tasks", task);
+    let response;
+    try {
+      response = await request(api + "/api/tasks", payload);
+    } catch (error) {
+      if (error.status !== 409 || error.detail?.code !== "manual_deadline_conflict") throw error;
+      if (session !== importSession || !dialog.open) return;
+      const { due_at: originalTime, due_date_hint: originalDate } = error.detail;
+      const previous = originalTime?.replace("T", " ") ?? originalDate ?? "时间待确认";
+      const next = date?.replace("T", " ") || fields.due_date_hint || "时间待确认";
+      if (!window.confirm("已有一条同名事项。把截止时间从「" + previous + "」改为「" + next + "」？")) {
+        setMessage("未覆盖原来的截止时间。");
+        return;
+      }
+      response = await request(api + "/api/tasks", {
+        ...payload, replace_manual_deadline: { due_at: originalTime, due_date_hint: originalDate }
+      });
+    }
+    const task = await response.json();
     if (session === importSession) {
       dialog.close();
       setTab(task.type === "exam" ? "exam" : "homework");
@@ -1740,9 +1799,9 @@ draftForm.addEventListener("submit", async (event) => {
       showToast(`已添加「${title}」`, { type: "success", duration: 2500 });
     }
     await loadTasks().catch(showLoadFailure);
-  } catch {
+  } catch (error) {
     if (session === importSession) {
-      const reason = "添加失败，请确认服务已启动后重试。";
+      const reason = error.status === 409 ? "已有事项刚刚更新；未覆盖，请重新确认。" : "添加失败，请确认服务已启动后重试。";
       setMessage(reason);
       showToast(reason, { type: "error", duration: 3000 });
     }

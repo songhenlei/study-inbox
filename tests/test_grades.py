@@ -54,6 +54,7 @@ def api(tmp_path, db, monkeypatch):
 
     monkeypatch.setattr(app, 'store', db)
     monkeypatch.setattr(app, 'ROOT', tmp_path)
+    monkeypatch.setattr(app, 'sync_state', {})
     cookie = tmp_path / 'fake-cookie.json'
     cookie.write_text('[]')
     monkeypatch.setenv('STUDY_INBOX_COOKIES', str(cookie))
@@ -65,7 +66,7 @@ def api(tmp_path, db, monkeypatch):
         monkeypatch.setattr(app.subprocess, 'run', run)
         return client.post('/api/sync/yuketang')
 
-    with TestClient(app.app) as client:
+    with TestClient(app.app, base_url='http://127.0.0.1:8788') as client:
         yield client, sync
 
 

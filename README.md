@@ -1,7 +1,7 @@
 # study-inbox · 学习事务收件箱
 
 把散落在学习通、易班优课、中国大学 MOOC、教务系统里的**作业、考试、通知**，
-收进一个列表：按紧急度排、点一下直达提交页、到期前提醒。
+收进一个列表：按截止时间整理，打开官方作业入口；不支持直达时回课程页，考试只到通知或课程页。
 
 ## 定位
 
@@ -24,31 +24,30 @@
 
 ## 怎么跑（本机）
 
+Windows 双击 `start.cmd`。默认只在本机 127.0.0.1:8788 提供界面和 API；网页只加载 web 目录。若旧版还在运行，请先关掉旧的 8789 静态服务和旧后端，再启动新版。
+
 ```powershell
-cd D:\harness\study-inbox
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r server\requirements.txt
-
-# 1) 起后端（8788）
-.\.venv\Scripts\python -m uvicorn server.app:app --port 8788
-
-# 2) 另开一个窗口起静态页（8789）
-.\.venv\Scripts\python -m http.server 8789
-
-# 3) 浏览器打开
-#    http://127.0.0.1:8789/web/
+.\.venv\Scripts\python -m uvicorn server.app:app --host 127.0.0.1 --port 8788 --no-proxy-headers
+# 浏览器打开 http://127.0.0.1:8788/web/
 ```
 
-- 没有后端时，页面自动降级读 `web/mock.json`（6 条合成样例）
+- 没有后端时，页面自动降级读 `web/mock.json`（合成演示数据）
 - 顶部「同步」= 跑学习通适配器；第一次需要先有本地登录态 `\.cache\cx-cookies.json`
 - 「手动导入」= 粘贴一条通知，本地规则解析，不联网
 
-## 已打通的接口
+## 无真实账号的演示
+
+Windows 运行 `.\start.cmd demo`，或安装依赖后运行 `python -m server.demo`，打开 [本机 8790](http://127.0.0.1:8790/web/)。这是独立端口、临时数据库与按当天生成的合成事项。可以演示导入、确认改期和日历导出，不读取课程账号，不连接平台；正常关闭后丢弃演示数据。
+
+## 平台状态（条数随账号和时间变化）
 
 | 平台 | 状态 | 文档 |
 |---|---|---|
 | 学习通（超星） | ✅ 只读：12 门课 / 36 条作业，深链直达 | `docs/interfaces/chaoxing.md` |
-| 易班 / 优课 | ✅ 只读：课群 / 2 条作业 + 20 场考试 | `docs/interfaces/yiban.md` |
+| 易班 / 优课 | 作业与考试列表；无法核实个人是否提交时显示待确认 | `docs/interfaces/yiban.md` |
+| 雨课堂 | 已验证课程目录；尚未验证有活动的课堂 | `docs/interfaces/yuketang.md` |
 | 中国大学 MOOC | 🟡 网页已登录，但「我的学习」入口返回无权访问；账号仅 2 门已结束课程，暂缓 | — |
 | 闪动校园 | ⛔ 无网页端，只做手动卡片 | — |
 
@@ -79,6 +78,4 @@ samples/     合成样例（不含真实数据）
 
 ## 状态
 
-D2 完成：学习通适配器 + 一键同步 + 前端多轮打磨。
-D3 完成：易班优课适配器（作业 + 考试），总计 58 条真实事务。
-D4 进行中：中国大学 MOOC 抓包；答辩材料整理。
+原型已支持本地导入、课程视图、只读聚合与日历导出。发布前检查启动隔离、日期冲突和纯演示数据；平台实测数据以当次日志为准。

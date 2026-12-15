@@ -26,7 +26,7 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(app, 'store', Store(tmp_path / 'api.db'))
     monkeypatch.setattr(app, 'ROOT', tmp_path)
     monkeypatch.delenv('STUDY_INBOX_COOKIES', raising=False)
-    with TestClient(app.app) as client:
+    with TestClient(app.app, base_url="http://127.0.0.1:8788") as client:
         yield client, app
 
 
@@ -67,12 +67,11 @@ def test_adapter_contract(api, monkeypatch):
         dict(title='H', flow='截止时间：2026.12.18 23:59', status='【进行中】', href='/homework/3')])
     monkeypatch.setattr(yiban, 'parse_exams', lambda page: [
         dict(title='E', period='2026.12.17 12:00 - 2026.12.18 23:59', status='已完成', id='')])
-    monkeypatch.setattr(yiban, 'is_submitted', lambda jar, href: True)
     hw, exam = yiban.sync([])
     assert exam['native_id'] is None
     assert hw['due_at'] == exam['due_at'] == TASK['due_at']
     cx = chaoxing.map_row(dict(title='C'), dict(courseid=1, clazzid=2, cpi='3', name='Math'))
-    for item, status in zip([hw, exam, cx], ['done', 'done', 'unknown']):
+    for item, status in zip([hw, exam, cx], ['unknown', 'done', 'unknown']):
         assert set(item) <= set(FIELDS)
         assert set(prepare(item)) == set(FIELDS)
         assert app.TaskInput.model_validate(item).status == status
@@ -155,13 +154,17 @@ def test_paste_to_calendar_without_platforms(api):
             draft['status'] = 'todo'
         assert client.post('/api/tasks', json=draft).status_code == 201
     saved = client.get('/api/tasks').json()
-    assert [(row['type'], row['status']) for row in saved] == [
-        ('homework', 'todo'), ('exam', 'todo'), ('notice', 'unknown')]
+    assert saved[0]['type'] == 'exam' and saved[0]['status'] == 'todo'
+    assert {(row['title'], row['type'], row['status'], row['due_at'], row['due_date_hint']) for row in saved} == {
+        ('期末考试', 'exam', 'todo', '2026-12-22T09:00:00', None),
+        ('第二章练习', 'homework', 'unknown', None, '2026-12-18'),
+        ('乱写一行', 'notice', 'unknown', None, None),
+    }
     response = client.get('/api/export/ics')
     assert response.headers['content-type'].startswith('text/calendar')
-    assert response.text.count('BEGIN:VEVENT') == 2
-    assert 'DTSTART;TZID=Asia/Shanghai:20261218T000000\r\nSUMMARY:第二章练习\r\n' in response.text
+    assert response.text.count('BEGIN:VEVENT') == 1
     assert 'DTSTART;TZID=Asia/Shanghai:20261222T090000\r\nSUMMARY:期末考试（大学物理）\r\n' in response.text
+    assert '第二章练习' not in response.text
     assert '乱写一行' not in response.text
 
 

@@ -3,9 +3,9 @@ import json
 import math
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
-FIELDS = ('id', 'source', 'native_id', 'type', 'title', 'course', 'start_at', 'due_at', 'status', 'url', 'url_kind', 'source_state', 'last_synced_at', 'confirmed_at', 'created_at', 'updated_at')
+FIELDS = ('id', 'source', 'native_id', 'type', 'title', 'course', 'start_at', 'due_at', 'due_date_hint', 'status', 'url', 'url_kind', 'source_state', 'last_synced_at', 'confirmed_at', 'created_at', 'updated_at')
 
 def normalize_due(value):
     if value is None or value == '':
@@ -23,6 +23,19 @@ def normalize_due(value):
     return dt.isoformat(timespec='seconds')
 
 
+def normalize_date_hint(value):
+    if value is None or value == '':
+        return None
+    return date.fromisoformat(value).isoformat()
+
+
+class ManualDeadlineConflict(Exception):
+    def __init__(self, due_at, due_date_hint):
+        super().__init__('The saved manual deadline differs')
+        self.due_at = due_at
+        self.due_date_hint = due_date_hint
+
+
 def now():
     return datetime.now().isoformat(timespec='seconds')
 
@@ -35,6 +48,7 @@ def make_id(task):
 def prepare(data):
     task = {k: data.get(k) for k in FIELDS}
     task['due_at'] = normalize_due(task['due_at'])
+    task['due_date_hint'] = None if task['due_at'] else normalize_date_hint(task['due_date_hint'])
     task['id'] = data.get('id') or make_id(task)
     task['created_at'] = data.get('created_at') or now()
     task['updated_at'] = data.get('updated_at') or now()
@@ -77,7 +91,10 @@ class Store:
     def __init__(self, path):
         self.path = str(path)
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
             db.execute('CREATE TABLE IF NOT EXISTS tasks (' + ', '.join(f'{k} TEXT' + (' PRIMARY KEY' if k == 'id' else '') for k in FIELDS) + ')')
+            if 'due_date_hint' not in {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}:
+                db.execute('ALTER TABLE tasks ADD COLUMN due_date_hint TEXT')
             db.execute('CREATE TABLE IF NOT EXISTS ignored (kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT, PRIMARY KEY (kind, ref))')
             db.execute('CREATE TABLE IF NOT EXISTS course_scores (source TEXT NOT NULL, course TEXT NOT NULL, score TEXT, max_score TEXT, class_avg TEXT, attendance TEXT, updated_at TEXT, PRIMARY KEY (source, course))')
             db.execute('''CREATE TABLE IF NOT EXISTS timetable (
@@ -110,18 +127,27 @@ class Store:
                 (dict(row, updated_at=stamp) for row in rows),
             )
 
-    def upsert(self, data):
-        return self.upsert_many([data])[0]
+    def upsert(self, data, *, protect_manual_deadline=False, expected_deadline=None):
+        return self.upsert_many(
+            [data], protect_manual_deadline=protect_manual_deadline, expected_deadline=expected_deadline
+        )[0]
 
-    def upsert_many(self, items):
+    def upsert_many(self, items, *, protect_manual_deadline=False, expected_deadline=None):
         tasks = [prepare(item) for item in items]
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            for task in tasks:
-                previous = db.execute(
-                    'SELECT created_at, status, confirmed_at FROM tasks WHERE id = ?', (task['id'],)
-                ).fetchone()
+            for index, task in enumerate(tasks):
+                previous = db.execute('SELECT * FROM tasks WHERE id = ?', (task['id'],)).fetchone()
                 if previous:
+                    if protect_manual_deadline and task['source'] == previous['source'] == 'manual':
+                        saved = previous['due_at'], previous['due_date_hint']
+                        incoming = task['due_at'], task['due_date_hint']
+                        if saved == incoming:
+                            tasks[index] = dict(previous)
+                            continue
+                        if saved != expected_deadline:
+                            raise ManualDeadlineConflict(*saved)
+                        task['status'], task['confirmed_at'] = previous['status'], previous['confirmed_at']
                     task['created_at'] = previous['created_at']
                     task['updated_at'] = now()
                     # 本地确认过的「已完成」优先于平台状态：用户勾了就不再被同步改回未交
@@ -215,10 +241,15 @@ class Store:
             task = dict(row)
             task.update(updates)
             task['due_at'] = normalize_due(task['due_at'])
+            if task['due_at']:
+                task['due_date_hint'] = None
             if task['status'] == 'done' and not task.get('confirmed_at'):
                 task['confirmed_at'] = now()
             elif task['status'] == 'todo':
                 task['confirmed_at'] = None
             task['updated_at'] = now()
-            db.execute('UPDATE tasks SET status=?, due_at=?, confirmed_at=?, updated_at=? WHERE id=?', (task['status'], task['due_at'], task['confirmed_at'], task['updated_at'], task_id))
+            db.execute(
+                'UPDATE tasks SET status=?, due_at=?, due_date_hint=?, confirmed_at=?, updated_at=? WHERE id=?',
+                (task['status'], task['due_at'], task['due_date_hint'], task['confirmed_at'], task['updated_at'], task_id),
+            )
             return task

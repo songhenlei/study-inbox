@@ -8,23 +8,68 @@ from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel
 from core.paste import parse
-from core.store import FIELDS, Store, normalize_due
+from core.store import FIELDS, ManualDeadlineConflict, Store, normalize_date_hint, normalize_due
 from core.timetable import parse_json, parse_pdf, timetable_entries
 from adapters.registry import ADAPTERS, describe as describe_adapters
 
 ROOT = Path(__file__).resolve().parent.parent
-store = Store(os.environ.get('STUDY_INBOX_DB', str(ROOT / 'server' / 'tasks.sqlite3')))
+DEMO_MODE = os.environ.get('STUDY_INBOX_DEMO') == '1'
+db_path = os.environ.get('STUDY_INBOX_DB')
+if DEMO_MODE and not db_path:
+    raise RuntimeError('Use python -m server.demo to create an isolated demo database')
+store = Store(db_path or ROOT / 'server' / 'tasks.sqlite3')
+LOCAL_BROWSER_ORIGINS = (
+    'http://127.0.0.1:8788',
+    'http://localhost:8788',
+    'http://127.0.0.1:8789',
+    'http://localhost:8789',
+)
 app = FastAPI()
-app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], allow_headers=['*'])
+
+
+@app.middleware('http')
+async def require_local_browser_origin(request: Request, call_next):
+    path = request.url.path
+    if DEMO_MODE and (path == '/api/open' or path.startswith(('/api/login/', '/api/sync/'))):
+        return JSONResponse({'detail': '演示模式不访问学习平台'}, status_code=403)
+    if path.startswith('/api/') and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
+        origin = request.headers.get('origin')
+        expected = f'{request.url.scheme}://{request.url.netloc}'
+        allowed_origins = {expected, *LOCAL_BROWSER_ORIGINS}
+        if origin is not None:
+            if origin not in allowed_origins:
+                return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
+        elif request.headers.get('sec-fetch-site') not in {None, 'same-origin', 'none'}:
+            return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
+    response = await call_next(request)
+    if DEMO_MODE and path.startswith('/api/'):
+        response.headers['X-Study-Inbox-Demo'] = '1'
+    return response
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(LOCAL_BROWSER_ORIGINS),
+    allow_methods=['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allow_headers=['Content-Type'],
+)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'], www_redirect=False)
 
 Due = Annotated[str | None, AfterValidator(normalize_due)]
+DueDateHint = Annotated[str | None, AfterValidator(normalize_date_hint)]
+sync_lock = Lock()
+sync_state: dict[str, dict] = {}
 
 class TaskInput(BaseModel):
     id: str | None = None
@@ -35,6 +80,7 @@ class TaskInput(BaseModel):
     course: str | None = None
     start_at: str | None = None
     due_at: Due = None
+    due_date_hint: DueDateHint = None
     status: Literal['todo', 'done', 'unknown']
     url: str | None = None
     url_kind: Literal['detail', 'course', 'notice', 'none']
@@ -43,6 +89,15 @@ class TaskInput(BaseModel):
     confirmed_at: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
+
+class PreviousDeadline(BaseModel):
+    due_at: Due
+    due_date_hint: DueDateHint
+
+
+class TaskCreateInput(TaskInput):
+    replace_manual_deadline: PreviousDeadline | None = None
+
 
 class PatchInput(BaseModel):
     status: Literal['todo', 'done', 'unknown'] | None = None
@@ -120,8 +175,18 @@ async def import_timetable(request: Request):
 
 
 @app.post('/api/tasks', status_code=201)
-def create(task: TaskInput):
-    return store.upsert(task.model_dump())
+def create(task: TaskCreateInput):
+    approval = task.replace_manual_deadline
+    try:
+        return store.upsert(
+            task.model_dump(exclude={'replace_manual_deadline'}),
+            protect_manual_deadline=True,
+            expected_deadline=(approval.due_at, approval.due_date_hint) if approval else None,
+        )
+    except ManualDeadlineConflict as exc:
+        raise HTTPException(409, detail={
+            'code': 'manual_deadline_conflict', 'due_at': exc.due_at, 'due_date_hint': exc.due_date_hint,
+        }) from None
 
 @app.patch('/api/tasks/{task_id}')
 def patch(task_id: str, update: PatchInput):
@@ -191,7 +256,13 @@ def export_ics():
 
 @app.get('/api/adapters')
 def adapters_list():
-    return describe_adapters()
+    if DEMO_MODE:
+        return []
+    with sync_lock:
+        return [
+            dict(item, sync=sync_state.get(item['platform'], {'state': 'idle'}))
+            for item in describe_adapters()
+        ]
 
 class IgnoreInput(BaseModel):
     task_id: str | None = None
@@ -277,6 +348,37 @@ def sync_platform(platform: str):
     cfg = ADAPTERS.get(platform)
     if cfg is None:
         raise HTTPException(404, f'unknown platform: {platform}')
+    with sync_lock:
+        previous = sync_state.get(platform, {})
+        if previous.get('state') == 'running':
+            raise HTTPException(409, f'{cfg["label"]} 已在同步，请稍等')
+        state = {
+            'state': 'running',
+            'last_attempt_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            'last_success_at': previous.get('last_success_at'),
+        }
+        sync_state[platform] = state
+    try:
+        result = _sync_platform_data(platform, cfg)
+    except HTTPException as exc:
+        with sync_lock:
+            sync_state[platform] = dict(
+                state, state='needs_reauth' if exc.status_code in (400, 401) else 'error'
+            )
+        raise
+    except Exception:
+        with sync_lock:
+            sync_state[platform] = dict(state, state='error')
+        raise
+    with sync_lock:
+        sync_state[platform] = dict(
+            state, state='ok', last_success_at=datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            count=result['synced'],
+        )
+    return result
+
+
+def _sync_platform_data(platform, cfg):
     candidates = [
         Path(os.environ.get('STUDY_INBOX_COOKIES', '')),
         ROOT / cfg['cookies'],
@@ -329,3 +431,12 @@ def sync_platform(platform: str):
     except sqlite3.Error:
         raise HTTPException(503, '同步写入失败，请稍后重试') from None
     return {'synced': len(items), 'platform': platform}
+
+
+
+@app.get('/', include_in_schema=False)
+def home():
+    return RedirectResponse('/web/')
+
+
+app.mount('/web', StaticFiles(directory=ROOT / 'web', html=True), name='web')
