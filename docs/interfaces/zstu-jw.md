@@ -309,3 +309,28 @@ python adapters/jw.py --cookies .cache/jw-cookies.json --out <repo-external-tmp>
   - `calendar` → `store.set_calendar(...)` 写入 `meta` 表（`calendar_start`/`calendar_end`/`calendar_weeks`），课表页打开时自动读取 `/api/calendar` 定位当前周（支持「学期设置」手动覆盖与「用校历」一键恢复，超范围显示「未开学」/「学期已结束」）。
 - `GET /api/calendar`：返回 `{"start": "2026-09-14", "end": "2027-01-22", "weeks": 19, "current_week": 14}`（`current_week` 以开学周的周一为第 1 周首日按当天计算；未同步时各字段返回 `null`）。
 - 登录失效或遇验证码时，适配器向 `stderr` 输出 `NEEDS_REAUTH` 并以退出码 `2` 结束，服务端统一映射为 HTTP `401`。
+
+
+---
+
+## 补充记录（2026-12-15 晚）：内网 483 自动回退与「已考完」考试判定
+
+### 1. 公网 HTTP 483 与 aTrust 零信任自动切换
+
+- 2026-12-15 下午实测发现：`jwglxt.zstu.edu.cn` 公网入口 `115.236.14.218` 在校外/非校园出口时会返回 **HTTP 483「本资源仅限内网访问，请您使用校园网或登录零信任（https://lxr.zstu.edu.cn）访问」**（而 `sso.zstu.edu.cn` 仍 200）。
+- `adapters/jw.py` 现已支持自动通道选择：
+  - 若系统 DNS 已由 aTrust 零信任解析为校内私有 IP（如 `10.11.247.52`），优先走系统 DNS 直通内网（`trust_env=False`，不走本地代理；Playwright `--login` 同步写入内网 IP 的 `--host-resolver-rules` + `--no-proxy-server`，避免 Edge 内置 DoH 绕回公网 483）；
+  - 否则优先走 `zstu_net` 公网直连，遇 483 再回退系统 DNS；两条通道均返回 483 时明确报错 `NEEDS_VPN`。
+
+### 2. 「未放开不可查」考试的「已考完」判定依据（只读，不猜测）
+
+当 `kscx_cxXsksxxIndex.html` 返回的 `kssj` 为 `"未放开不可查"` 时，`adapters/jw.py` 依次核对两条官方只读证据（均不触碰未来未放开考场）：
+
+1. **已出正式成绩（`POST /jwglxt/cjcx/cjcx_cxXsgrcj.html?doType=query&gnmkdm=N305005`）**：
+   - 同 `(xnm, xqm)` 且 `jxbmc` / `kch` / `kcmc` 匹配、未作废（`cjsfzf != "是"`）且存在有效分数时，判定该课程考试已完成（`status = "done"`）。
+   - 实测：`计算机类学科导论`（`kch=62725`，`jxbmc=(2026-2027-1)-62725-03`）已公布总评 `70`（`tjsj=2026-12-08 12:06:48`）→ `2026-2027学年第一学期期末考试 · 计算机类学科导论` 标为 `done`。
+2. **所属考试批次全部场次已结束（`POST /jwglxt/ksglcommon/common_cxKsmcByXnxq.html` + `POST /jwglxt/kwgl/kscx_cxKssjByKsmc.html`）**：
+   - 仅查询该批次在考试下拉菜单中的官方场次时间列表；若该批次的**全部**场次结束时间均早于当前时间，判定该批次考试已完成（`status = "done"`）；若该批次仅 1 场，同时回填精确 `start_at`/`due_at`。
+   - 实测：`2026-2027学年第一学期期中考试` 批次共 1 场 `2026-11-25 第1场(14:00-16:00)`（已结束）→ `2026-2027学年第一学期期中考试 · 高等数学A1` 标为 `done`，`due_at = 2026-11-25T14:00:00`。
+   - 备注：对尚含未来场次的批次（如 `期末考试` 场次延至 `2027-01-22`），本规则不提前标记未出成绩的未来期末考。
+3. **跨平台核查结论**：同步核查学习通（`高等数学` 考试页仅有 1.1–1.7 章节小测，`计算机类学科导论` 暂无考试）与雨课堂（两门课均无活动），均不含教务期中/期末考试记录。

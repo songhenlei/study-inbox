@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import socket
 import sys
 import tempfile
 from datetime import datetime
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
+import urllib3
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -43,6 +45,8 @@ KB_INDEX_URL = f"{JW_BASE}/jwglxt/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151&la
 KB_API_URL = f"{JW_BASE}/jwglxt/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N2151"
 EXAM_API_URL = f"{JW_BASE}/jwglxt/kwgl/kscx_cxXsksxxIndex.html?doType=query&gnmkdm=N358105"
 EXAM_NOTICE_URL = f"{JW_BASE}/jwglxt/kwgl/kscx_cxXsksxxIndex.html?gnmkdm=N358105&layout=default"
+EXAM_BATCH_API_URL = f"{JW_BASE}/jwglxt/ksglcommon/common_cxKsmcByXnxq.html?gnmkdm=N358105"
+EXAM_SESSIONS_API_URL = f"{JW_BASE}/jwglxt/kwgl/kscx_cxKssjByKsmc.html?gnmkdm=N358105"
 SCORE_API_URL = f"{JW_BASE}/jwglxt/cjcx/cjcx_cxXsgrcj.html?doType=query&gnmkdm=N305005"
 CALENDAR_API_URL = "https://s.zstu.edu.cn/portal-api/homepage/schoolCalendar/get"
 
@@ -138,9 +142,9 @@ def parse_exam_time(kssj: str | None) -> tuple[str | None, str | None]:
     if not text or any(hint in text for hint in UNRELEASED_HINTS):
         return None, None
 
-    # YYYY-MM-DD(HH:MM-HH:MM) or YYYY-MM-DD HH:MM-HH:MM (also handles Chinese parens / slashes)
+    # 支持 YYYY-MM-DD(HH:MM-HH:MM)、YYYY-MM-DD 第1场(HH:MM-HH:MM)、YYYY-MM-DD HH:MM-HH:MM
     m = re.search(
-        r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s*[（(\s]?\s*(\d{1,2}):(\d{2})(?:\s*[-~至]\s*(\d{1,2}):(\d{2}))?",
+        r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\s*第\d+场)?\s*[（(\s]?\s*(\d{1,2}):(\d{2})(?:\s*[-~至]\s*(\d{1,2}):(\d{2}))?",
         text,
     )
     if not m:
@@ -160,12 +164,60 @@ def parse_exam_time(kssj: str | None) -> tuple[str | None, str | None]:
     return start_iso, end_iso
 
 
-def parse_exams(items: list[dict[str, Any]] | None, *, synced_at: str | None = None) -> list[dict[str, Any]]:
-    """把正方考试查询 `items[]` 转成 Study Inbox 标准任务列表。"""
+def _graded_course_keys(score_items: list[dict[str, Any]] | None) -> set[tuple[str, str, str]]:
+    """提取已公布正式成绩（未作废、有效分数）的课程键集合，用于判定同课程考试已完成。"""
+    keys: set[tuple[str, str, str]] = set()
+    for row in score_items or []:
+        if not isinstance(row, dict):
+            continue
+        if _clean(row.get("cjsfzf")) == "是":
+            continue
+        raw_cj = _clean(row.get("cj"))
+        if _is_numeric_score(raw_cj) is None and _is_numeric_score(row.get("bfzcj")) is None:
+            continue
+        xnm = _clean(row.get("xnm"))
+        xqm = _clean(row.get("xqm"))
+        for field in ("jxbmc", "kch", "kcmc"):
+            val = _clean(row.get(field))
+            if val:
+                keys.add((xnm, xqm, f"{field}:{val}"))
+                if not xnm and not xqm:
+                    keys.add(("", "", f"{field}:{val}"))
+    return keys
+
+
+def _match_batch_sessions(ksmc: str, batch_sessions: dict[str, list[str]] | None) -> list[str]:
+    if not ksmc or not isinstance(batch_sessions, dict):
+        return []
+    if ksmc in batch_sessions:
+        return batch_sessions[ksmc]
+    # 批次名称常带校区后缀，例如 "2026-2027学年第一学期期中考试(临平校区,下沙校区)"
+    for name, sess_list in batch_sessions.items():
+        if name.startswith(ksmc) or ksmc.startswith(name):
+            return sess_list
+    return []
+
+
+def parse_exams(
+    items: list[dict[str, Any]] | None,
+    *,
+    synced_at: str | None = None,
+    score_items: list[dict[str, Any]] | None = None,
+    batch_sessions: dict[str, list[str]] | None = None,
+) -> list[dict[str, Any]]:
+    """把正方考试查询 `items[]` 转成 Study Inbox 标准任务列表。
+
+    已完成（`status='done'`）判定依据（满足其一即可）：
+    1. 考试时间 `kssj` 可解析且结束/开始时间早于当前时刻；
+    2. 同课程同学期在成绩接口（`cjcx_cxXsgrcj.html`）已有未作废的正式成绩（`jxbmc`/`kch`/`kcmc` 匹配）；
+    3. 当 `kssj` 为「未放开不可查」时，若该考试所属批次（`kscx_cxKssjByKsmc.html`）的**全部**场次均已结束
+       （如全校期中考试仅 1 场且已过），则判定该批次考试已完成（单场次时同时回填精确开始时间）。
+    """
     if not isinstance(items, list):
         return []
     stamp = synced_at or _now_iso()
     now_dt = datetime.fromisoformat(stamp)
+    graded_keys = _graded_course_keys(score_items)
     tasks: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
@@ -181,7 +233,7 @@ def parse_exams(items: list[dict[str, Any]] | None, *, synced_at: str | None = N
         start_iso, end_iso = parse_exam_time(item.get("kssj"))
         due_at = start_iso
 
-        # 已过考试结束（或开始）时间标为 done，由 store.prune_completed 保留考试历史
+        # 依据 1：kssj 明确时间已过
         ref_iso = end_iso or start_iso
         status = "todo"
         if ref_iso:
@@ -190,6 +242,37 @@ def parse_exams(items: list[dict[str, Any]] | None, *, synced_at: str | None = N
                     status = "done"
             except ValueError:
                 pass
+
+        # 依据 2：同课程同学期已出正式成绩（未作废）
+        if status != "done" and graded_keys:
+            xnm = _clean(item.get("xnm"))
+            xqm = _clean(item.get("xqm"))
+            for field in ("jxbmc", "kch", "kcmc"):
+                val = _clean(item.get(field))
+                if val and (
+                    (xnm, xqm, f"{field}:{val}") in graded_keys
+                    or ("", "", f"{field}:{val}") in graded_keys
+                ):
+                    status = "done"
+                    break
+
+        # 依据 3：kssj 未放开，但所属考试批次（ksmc）全部场次均已结束
+        if status != "done" and not ref_iso and batch_sessions:
+            sessions = _match_batch_sessions(ksmc, batch_sessions)
+            parsed_sessions = [parse_exam_time(s) for s in sessions]
+            valid_ends = []
+            for s_iso, e_iso in parsed_sessions:
+                r = e_iso or s_iso
+                if r:
+                    try:
+                        valid_ends.append((s_iso, datetime.fromisoformat(r)))
+                    except ValueError:
+                        pass
+            if sessions and len(valid_ends) == len(sessions) and all(dt < now_dt for _, dt in valid_ends):
+                status = "done"
+                if len(valid_ends) == 1 and valid_ends[0][0]:
+                    start_iso = valid_ends[0][0]
+                    due_at = start_iso
 
         sjbh = _clean(item.get("sjbh"))
         if sjbh:
@@ -410,6 +493,168 @@ def _post_jw_json(session: requests.Session, url: str, data: dict[str, Any], *, 
         raise RuntimeError(f"教务接口 {url} 未返回有效 JSON") from exc
 
 
+def _is_private_ip(ip: str) -> bool:
+    return ip.startswith(("10.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.", "192.168."))
+
+
+def _system_jw_ip() -> str | None:
+    try:
+        return socket.gethostbyname("jwglxt.zstu.edu.cn")
+    except OSError:
+        return None
+
+
+def _make_jw_session(*, timeout: float = 12.0) -> tuple[requests.Session, bool]:
+    """智能选择教务通道：
+    - 若系统 DNS 已由 aTrust 解析为校内 10.x IP，优先走系统 DNS（直通内网，避免公网 483 浪费时间）；
+    - 否则优先走公网 IP 直连（zstu_net.make_session），遇 483 再回退系统 DNS。
+    """
+    sys_ip = _system_jw_ip()
+    prefer_sys = bool(sys_ip and _is_private_ip(sys_ip))
+
+    def _try_sys() -> tuple[requests.Session | None, bool]:
+        sys_sess = requests.Session()
+        sys_sess.trust_env = False
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        saw_483 = False
+        for _ in range(2):
+            try:
+                r = sys_sess.get(
+                    SSO_LOGIN_URL,
+                    headers={"User-Agent": UA},
+                    timeout=timeout,
+                    allow_redirects=False,
+                    verify=False,
+                )
+                if r.status_code in (200, 301, 302, 303, 307, 308):
+                    sys_sess.verify = False
+                    return sys_sess, False
+                if r.status_code == 483:
+                    saw_483 = True
+                    break
+            except requests.RequestException:
+                continue
+        sys_sess.close()
+        return None, saw_483
+
+    def _try_pub() -> tuple[requests.Session | None, bool]:
+        pub_sess = make_session()
+        try:
+            r = pub_sess.get(SSO_LOGIN_URL, headers={"User-Agent": UA}, timeout=min(timeout, 6.0), allow_redirects=False)
+            if r.status_code in (200, 301, 302, 303, 307, 308):
+                return pub_sess, True
+            saw_483 = r.status_code == 483
+        except requests.RequestException:
+            saw_483 = False
+        pub_sess.close()
+        return None, saw_483
+
+    if prefer_sys:
+        sess, s483 = _try_sys()
+        if sess is not None:
+            return sess, False
+        sess, p483 = _try_pub()
+        if sess is not None:
+            return sess, True
+        if s483 or p483:
+            raise RuntimeError(
+                "NEEDS_VPN: 教务系统当前返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任后重试"
+            )
+    else:
+        sess, p483 = _try_pub()
+        if sess is not None:
+            return sess, True
+        sess, s483 = _try_sys()
+        if sess is not None:
+            return sess, False
+        if p483 or s483:
+            raise RuntimeError(
+                "NEEDS_VPN: 教务系统当前返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任后重试"
+            )
+
+    # 探测均超时但无 483 时回退默认公网会话让后续给出明确网络错误
+    return make_session(), True
+
+
+def _playwright_jw_launch_args(*, timeout: float = 6.0) -> list[str]:
+    """为 Playwright 选择可通达教务系统的 host-resolver-rules（优先公网，遇 483 切 aTrust 内网 IP）。"""
+    pub_483 = False
+    try:
+        with make_session() as pub_sess:
+            r = pub_sess.get(SSO_LOGIN_URL, headers={"User-Agent": UA}, timeout=timeout, allow_redirects=False)
+            if r.status_code in (200, 301, 302, 303, 307, 308):
+                return ["--no-proxy-server", playwright_host_rules()]
+            pub_483 = r.status_code == 483
+    except requests.RequestException:
+        pass
+
+    # 公网 483 时：显式把系统 DNS（aTrust 10.x）写入 host-resolver-rules，避免 Edge 内置 DoH 绕回公网 115.236.14.218
+    mappings: list[str] = []
+    for host in ("jwglxt.zstu.edu.cn", "sso.zstu.edu.cn", "s.zstu.edu.cn"):
+        try:
+            ip = socket.gethostbyname(host)
+            if ip:
+                mappings.append(f"MAP {host} {ip}")
+        except OSError:
+            pass
+    if mappings:
+        return ["--no-proxy-server", f"--host-resolver-rules={', '.join(mappings)}"]
+    if pub_483:
+        raise RuntimeError(
+            "NEEDS_VPN: 教务系统当前返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任后重试"
+        )
+    return ["--no-proxy-server", playwright_host_rules()]
+
+
+def _fetch_exam_batch_sessions(
+    session: requests.Session,
+    xnm: str,
+    xqm: str,
+    exam_items: list[dict[str, Any]],
+    *,
+    timeout: float = 10.0,
+) -> dict[str, list[str]]:
+    """当存在 `kssj` 为「未放开不可查」的考试时，查询对应考试批次的官方场次时间列表（只读）。"""
+    unreleased_batches = {
+        _clean(it.get("ksmc"))
+        for it in exam_items
+        if isinstance(it, dict) and _clean(it.get("ksmc")) and parse_exam_time(it.get("kssj")) == (None, None)
+    }
+    if not unreleased_batches:
+        return {}
+    try:
+        batches = _post_jw_json(session, EXAM_BATCH_API_URL, {"xnm": xnm, "xqm": xqm}, timeout=timeout)
+    except Exception:
+        return {}
+    if not isinstance(batches, list):
+        return {}
+
+    out: dict[str, list[str]] = {}
+    for batch in batches:
+        if not isinstance(batch, dict):
+            continue
+        b_name = _clean(batch.get("KSMC") or batch.get("ksmc"))
+        b_id = _clean(batch.get("KSMCDMB_ID") or batch.get("ksmcdmb_id"))
+        if not b_name or not b_id:
+            continue
+        if not any(b_name.startswith(u) or u.startswith(b_name) for u in unreleased_batches):
+            continue
+        try:
+            rows = _post_jw_json(
+                session,
+                EXAM_SESSIONS_API_URL,
+                {"xnm": xnm, "xqm": xqm, "ksmcdmb_id": b_id},
+                timeout=timeout,
+            )
+        except Exception:
+            continue
+        if isinstance(rows, list):
+            kssj_list = [_clean(r.get("kssj")) for r in rows if isinstance(r, dict) and _clean(r.get("kssj"))]
+            if kssj_list:
+                out[b_name] = kssj_list
+    return out
+
+
 def fetch_all(
     cookies_path: Path,
     *,
@@ -420,11 +665,16 @@ def fetch_all(
 ) -> dict[str, Any]:
     """只读拉取课表、考试、成绩与校历，返回标准字典。"""
     own = session is None
-    sess = make_session() if own else session
+    if own:
+        sess, _ = _make_jw_session(timeout=min(timeout, 12.0))
+    else:
+        sess = session
     try:
         _load_cookies_into_session(sess, cookies_path)
         detected_xnm, detected_xqm = _ensure_jw_session(sess, timeout=timeout)
         calendar = fetch_calendar(sess, timeout=min(timeout, 10.0))
+        if calendar is None and own:
+            calendar = fetch_calendar(None, timeout=min(timeout, 10.0))
 
         fallback_xnm, fallback_xqm = _term_from_calendar(calendar)
         use_xnm = xnm or detected_xnm or fallback_xnm
@@ -443,14 +693,26 @@ def fetch_all(
             {"xnm": use_xnm, "xqm": use_xqm, "queryModel.showCount": "50", "queryModel.currentPage": "1"},
             timeout=timeout,
         )
+        raw_exams = exam_json.get("items") if isinstance(exam_json, dict) else None
+        raw_scores = score_json.get("items") if isinstance(score_json, dict) else None
+        batch_sessions = (
+            _fetch_exam_batch_sessions(sess, use_xnm, use_xqm, raw_exams, timeout=min(timeout, 10.0))
+            if isinstance(raw_exams, list) and raw_exams
+            else {}
+        )
     finally:
         if own:
             sess.close()
 
     synced_at = _now_iso()
     timetable = parse_timetable(kb_json.get("kbList") if isinstance(kb_json, dict) else None)
-    tasks = parse_exams(exam_json.get("items") if isinstance(exam_json, dict) else None, synced_at=synced_at)
-    scores = parse_scores(score_json.get("items") if isinstance(score_json, dict) else None)
+    tasks = parse_exams(
+        raw_exams,
+        synced_at=synced_at,
+        score_items=raw_scores,
+        batch_sessions=batch_sessions,
+    )
+    scores = parse_scores(raw_scores)
 
     result: dict[str, Any] = {
         "tasks": tasks,
@@ -522,26 +784,32 @@ def login_with_credentials(
             saved_proxies[k] = os.environ.pop(k)
 
     try:
-        host_rule = playwright_host_rules()
+        launch_args = _playwright_jw_launch_args()
         with sync_playwright() as p:
             browser = p.chromium.launch(
                 channel="msedge",
                 headless=headless,
-                args=[host_rule],
+                args=launch_args,
             )
             context = browser.new_context(ignore_https_errors=True)
             page = context.new_page()
             try:
-                page.goto(SSO_LOGIN_URL, wait_until="domcontentloaded", timeout=timeout_ms)
+                resp = page.goto(SSO_LOGIN_URL, wait_until="domcontentloaded", timeout=timeout_ms)
+                if resp is not None and resp.status == 483:
+                    raise RuntimeError(
+                        "NEEDS_VPN: 教务系统返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任"
+                    )
                 page.wait_for_selector('input[name="username"]', timeout=15000)
+                page.wait_for_timeout(1500)
 
                 challenge = _has_captcha_or_challenge(page)
                 if challenge:
                     raise NeedsReauthError(f"NEEDS_REAUTH: SSO 登录页出现验证挑战 ({challenge})，已中止不重试")
 
-                page.fill('input[name="username"]', username)
-                page.fill('input[type="password"]', password)
-                page.click('button[type="submit"]')
+                page.locator('input[placeholder*="学工号"], input[name="username"]').first.fill(username)
+                page.locator('input[type="password"]').first.fill(password)
+                page.wait_for_timeout(300)
+                page.locator('button[type="submit"], button:has-text("登 录"), button:has-text("登录")').first.click()
 
                 try:
                     page.wait_for_url("**/jwglxt/**", timeout=timeout_ms)
@@ -549,7 +817,21 @@ def login_with_credentials(
                     challenge = _has_captcha_or_challenge(page)
                     if challenge:
                         raise NeedsReauthError(f"NEEDS_REAUTH: 提交后触发验证挑战 ({challenge})，已中止不重试") from None
-                    raise NeedsReauthError(f"NEEDS_REAUTH: 登录未跳转至教务首页 (当前 URL: {page.url})") from None
+                    hint = ""
+                    try:
+                        err_text = page.evaluate("""() => {
+                            const sels = ['.el-message', '.ant-message', '.error', '.err-msg', '[role="alert"]', '.tips', '.msg'];
+                            for (const s of sels) {
+                                const el = document.querySelector(s);
+                                if (el && el.innerText && el.innerText.trim()) return el.innerText.trim();
+                            }
+                            return '';
+                        }""")
+                        if err_text:
+                            hint = f" / 页面提示: {err_text[:120]}"
+                    except Exception:
+                        pass
+                    raise NeedsReauthError(f"NEEDS_REAUTH: 登录未跳转至教务首页 (当前 URL: {page.url}{hint})") from None
 
                 page.wait_for_load_state("domcontentloaded", timeout=15000)
                 final_url = page.url

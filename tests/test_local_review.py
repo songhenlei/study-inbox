@@ -131,19 +131,27 @@ def test_old_local_database_is_migrated_without_losing_data(tmp_path):
     assert Store(db_path).list()[0]["due_date_hint"] is None
 
 
-def test_yiban_sync_does_not_read_homework_body(monkeypatch):
+def test_yiban_sync_checks_submission_without_leaking_body(monkeypatch):
     from adapters import yiban
 
+    secret_essay = "PRIVATE_ESSAY_BODY_SHOULD_NOT_APPEAR_IN_TASK_OUTPUT"
     monkeypatch.setattr(yiban, "list_groups", lambda _: [{"id": "synthetic", "name": "合成课程"}])
     monkeypatch.setattr(yiban, "parse_homeworks", lambda _: [{
-        "title": "合成练习", "status": "进行中", "flow": "", "href": "/synthetic/homework/24",
+        "title": "合成练习", "status": "进行中", "flow": "", "href": "/group/synthetic/homework/24/detail",
     }])
     monkeypatch.setattr(yiban, "parse_exams", lambda _: [])
 
-    def list_pages_only(url, _):
-        assert url.endswith(("/homeworks", "/exams"))
+    def fake_get(url, _):
+        if url.endswith("/detail"):
+            return (
+                '<form class="homework-editor">'
+                f'<textarea class="wygiwys" name="content">{secret_essay}</textarea>'
+                '<input class="submit-hw" type="button" value="重新提交">'
+                '</form>'
+            )
         return ""
 
-    monkeypatch.setattr(yiban, "_get", list_pages_only)
+    monkeypatch.setattr(yiban, "_get", fake_get)
     rows = yiban.sync([{"name": "synthetic", "value": "fixture"}])
-    assert len(rows) == 1 and rows[0]["status"] == "unknown"
+    assert len(rows) == 1 and rows[0]["status"] == "done"
+    assert secret_essay not in str(rows)

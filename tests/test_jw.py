@@ -62,6 +62,7 @@ def test_parse_timetable_and_jcs():
 def test_parse_exam_time_and_exams():
     assert jw.parse_exam_time("未放开不可查") == (None, None)
     assert jw.parse_exam_time("2027-01-12(08:30-10:30)") == ("2027-01-12T08:30:00", "2027-01-12T10:30:00")
+    assert jw.parse_exam_time("2026-11-25 第1场(14:00-16:00)") == ("2026-11-25T14:00:00", "2026-11-25T16:00:00")
     assert jw.parse_exam_time("2026-11-05 14:00-16:00") == ("2026-11-05T14:00:00", "2026-11-05T16:00:00")
 
     tasks = jw.parse_exams(
@@ -96,6 +97,86 @@ def test_parse_exam_time_and_exams():
     assert tasks[1]["status"] == "done"
     assert tasks[2]["due_at"] is None
     assert tasks[2]["status"] == "todo"
+
+
+def test_parse_exams_marks_done_by_published_grade_and_completed_batch():
+    exam_items = [
+        {
+            "xnm": "2026",
+            "xqm": "3",
+            "kch": "62725",
+            "jxbmc": "(2026-2027-1)-62725-03",
+            "ksmc": "2026-2027学年第一学期期末考试",
+            "kcmc": "计算机类学科导论",
+            "kssj": "未放开不可查",
+            "sjbh": "EX-CS",
+        },
+        {
+            "xnm": "2026",
+            "xqm": "3",
+            "kch": "63712",
+            "jxbmc": "(2026-2027-1)-63712-19",
+            "ksmc": "2026-2027学年第一学期期中考试",
+            "kcmc": "高等数学A1",
+            "kssj": "未放开不可查",
+            "sjbh": "EX-MATH",
+        },
+        {
+            "xnm": "2026",
+            "xqm": "3",
+            "kch": "99999",
+            "jxbmc": "(2026-2027-1)-99999-01",
+            "ksmc": "2026-2027学年第一学期期末考试",
+            "kcmc": "未来期末课",
+            "kssj": "未放开不可查",
+            "sjbh": "EX-FUTURE",
+        },
+    ]
+    score_items = [
+        {
+            "xnm": "2026",
+            "xqm": "3",
+            "kch": "62725",
+            "jxbmc": "(2026-2027-1)-62725-03",
+            "kcmc": "计算机类学科导论",
+            "cj": "70",
+            "bfzcj": "70",
+            "cjsfzf": "否",
+        },
+        {
+            "xnm": "2026",
+            "xqm": "3",
+            "kch": "99999",
+            "jxbmc": "(2026-2027-1)-99999-01",
+            "kcmc": "未来期末课",
+            "cj": "90",
+            "bfzcj": "90",
+            "cjsfzf": "是",  # 作废成绩不能判定已考完
+        },
+    ]
+    batch_sessions = {
+        "2026-2027学年第一学期期中考试(临平校区,下沙校区)": ["2026-11-25 第1场(14:00-16:00)"],
+        "2026-2027学年第一学期期末考试(临平校区,下沙校区)": [
+            "2026-12-02 第1场(14:00-16:00)",
+            "2027-01-12 第17场(09:00-11:00)",
+        ],
+    }
+
+    tasks = jw.parse_exams(
+        exam_items,
+        synced_at="2026-12-15T17:00:00",
+        score_items=score_items,
+        batch_sessions=batch_sessions,
+    )
+    by_course = {t["course"]: t for t in tasks}
+    # 依据 1：已公布非作废正式成绩 -> done
+    assert by_course["计算机类学科导论"]["status"] == "done"
+    # 依据 2：所属期中考试批次全部场次已结束（且单场次自动回填精确时间） -> done
+    assert by_course["高等数学A1"]["status"] == "done"
+    assert by_course["高等数学A1"]["due_at"] == "2026-11-25T14:00:00"
+    # 期末批次尚有未来场次且成绩作废 -> 仍为 todo
+    assert by_course["未来期末课"]["status"] == "todo"
+    assert by_course["未来期末课"]["due_at"] is None
 
 
 def test_parse_scores_numeric_grade_and_void():
