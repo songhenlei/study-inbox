@@ -605,6 +605,17 @@ function emptyTaskPanel(hasTasks) {
   return panel;
 }
 
+function isClosedAndExpired(task, now) {
+  // 已考完的考试永久归档；截止时间已过的作业/考试（没法补）也不再显示。
+  if (task.type === "exam" && task.status === "done") return true;
+  const deadline = timestamp(task.due_at);
+  return Number.isFinite(deadline) && deadline < now;
+}
+
+function visibleTasks(tasks, now) {
+  return tasks.filter((task) => !isClosedAndExpired(task, now));
+}
+
 function filterTasks(tasks, now) {
   if (currentTab === "course") return tasks.slice();
   const { later } = getBounds(now);
@@ -767,6 +778,7 @@ function renderCourseOverview(all, now) {
   const map = new Map();
   for (const task of all) {
     if (task.type !== "homework" && task.type !== "exam" && task.type !== "course") continue;
+    if (isClosedAndExpired(task, now)) continue;
     const name = (task.course || "未分课程").trim();
     let group = map.get(name);
     if (!group) {
@@ -1221,11 +1233,12 @@ function renderTasks(allIn) {
   if (currentTab === "ignored") { renderIgnoredPanel(); return; }
   if (currentTab === "grades") { renderGradesPanel(); return; }
   if (currentTab === "settings") { renderSettingsPanel(); return; }
+  const alive = visibleTasks(allIn, now);
   const tasks = currentTab === "homework"
-    ? allIn.filter((t) => t.type === "homework" || t.type === "notice")
+    ? alive.filter((t) => t.type === "homework" || t.type === "notice")
     : currentTab === "exam"
-      ? allIn.filter((t) => t.type === "exam")
-      : allIn;
+      ? alive.filter((t) => t.type === "exam")
+      : alive;
   // 数据没变就不重绘，避免自动刷新时整页闪一下
   const renderKey = JSON.stringify([
     currentTab,
@@ -1723,11 +1736,12 @@ function setTabCount(tab, count) {
   if (badge) badge.textContent = String(count);
 }
 
-function updateTabCounts(all) {
-  const homework = all.filter((t) => t.type === "homework" || t.type === "notice").length;
-  const exam = all.filter((t) => t.type === "exam").length;
+function updateTabCounts(all, now = Date.now()) {
+  const alive = visibleTasks(all, now);
+  const homework = alive.filter((t) => t.type === "homework" || t.type === "notice").length;
+  const exam = alive.filter((t) => t.type === "exam").length;
   const courses = new Set(
-    all
+    alive
       .filter((t) => t.type === "homework" || t.type === "exam" || t.type === "course")
       .map((t) => t.course)
       .filter(Boolean)
