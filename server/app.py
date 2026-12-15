@@ -56,6 +56,11 @@ def health():
 def tasks():
     return store.list()
 
+
+@app.get('/api/grades')
+def grades():
+    return store.list_scores()
+
 @app.post('/api/tasks', status_code=201)
 def create(task: TaskInput):
     return store.upsert(task.model_dump())
@@ -240,6 +245,10 @@ def sync_platform(platform: str):
                     raise HTTPException(401, f'{cfg["label"]} 登录已失效，请重新登录')
                 raise HTTPException(502, '适配器执行失败，请检查登录状态后重试')
             rows = json.loads(out.read_text(encoding='utf-8'))
+        scores = []
+        if isinstance(rows, dict):
+            scores = rows.get('scores') or []
+            rows = rows.get('tasks') or []
         if not isinstance(rows, list):
             raise ValueError
         items = []
@@ -254,6 +263,8 @@ def sync_platform(platform: str):
     try:
         store.upsert_many(items)
         store.prune_completed()
+        if scores:
+            store.replace_scores(platform, scores)
     except sqlite3.Error:
         raise HTTPException(503, '同步写入失败，请稍后重试') from None
     return {'synced': len(items), 'platform': platform}

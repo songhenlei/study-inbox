@@ -1360,3 +1360,11 @@ body.tab-course .view-switch {
 @media (prefers-reduced-motion: no-preference) {
   .side-item, .ios-tab { transition-duration: 120ms; }
 }
+
+.grade-score {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+  padding-left: 12px;
+}

@@ -738,7 +738,7 @@ function renderTimeView(filtered, now) {
 function renderCourseOverview(all, now) {
   const map = new Map();
   for (const task of all) {
-    if (task.type !== "homework" && task.type !== "exam") continue;
+    if (task.type !== "homework" && task.type !== "exam" && task.type !== "course") continue;
     const name = (task.course || "未分课程").trim();
     let group = map.get(name);
     if (!group) {
@@ -929,6 +929,56 @@ function triggerInboxFadeIn() {
   inbox.addEventListener("animationend", () => inbox.classList.remove("inbox-fade-in"), { once: true });
 }
 
+let gradesCache = [];
+
+async function renderGradesPanel() {
+  if (!gradesCache.length) {
+    try {
+      gradesCache = await (await request(api + "/api/grades")).json();
+    } catch {
+      gradesCache = [];
+    }
+  }
+  const rows = (gradesCache || []).filter((g) => Number(g.score) > 0);
+  if (!rows.length) {
+    inbox.replaceChildren(statePanel("还没有课程成绩", "平台算出成绩后会自动出现在这里。", "empty"));
+    return;
+  }
+  const list = element("div", "", "card-list");
+  for (const g of rows) {
+    const card = element("article", "", "card grade-card");
+    const body = element("div", "", "card-body");
+    const head = element("div", "", "card-top");
+    head.append(element("span", sources[g.source] || g.source, "source-name"));
+    const title = element("h3", g.course);
+    const meta = element("div", "", "card-meta");
+    const max = Number(g.max_score);
+    meta.append(
+      element("span", `成绩 ${g.score}${max > 0 ? " / " + g.max_score : ""}`),
+      element("span", g.class_avg ? `班级平均 ${g.class_avg}` : "班级平均 —")
+    );
+    body.append(head, title, meta);
+    const score = element("div", "", "grade-score");
+    score.textContent = Number(g.score).toFixed(1);
+    const content = element("div", "", "card-content");
+    content.append(body, score);
+    card.append(content);
+    list.append(card);
+  }
+  inbox.replaceChildren(list);
+}
+
+async function refreshGradesCount() {
+  try {
+    gradesCache = await (await request(api + "/api/grades")).json();
+  } catch {
+    return;
+  }
+  const n = (gradesCache || []).filter((g) => Number(g.score) > 0).length;
+  const el = document.querySelector('[data-tab-count="grades"]');
+  if (el) el.textContent = String(n);
+}
+
 let ignoredItems = [];
 
 function renderIgnoredPanel() {
@@ -989,6 +1039,7 @@ function renderTasks(allIn) {
   const now = Date.now();
   updateTabCounts(allIn);
   if (currentTab === "ignored") { renderIgnoredPanel(); return; }
+  if (currentTab === "grades") { renderGradesPanel(); return; }
   if (currentTab === "settings") { renderSettingsPanel(); return; }
   const tasks = currentTab === "homework"
     ? allIn.filter((t) => t.type === "homework" || t.type === "notice")
@@ -1378,6 +1429,7 @@ async function syncTasks(items) {
 async function loadTasks() {
   inbox.setAttribute("aria-busy", "true");
   refreshIgnoredButton();
+  refreshGradesCount();
   if (!hasLoadedOnce) {
     inbox.replaceChildren(makeSkeleton());
   }
@@ -1439,7 +1491,7 @@ function updateTabCounts(all) {
   const exam = all.filter((t) => t.type === "exam").length;
   const courses = new Set(
     all
-      .filter((t) => t.type === "homework" || t.type === "exam")
+      .filter((t) => t.type === "homework" || t.type === "exam" || t.type === "course")
       .map((t) => t.course)
       .filter(Boolean)
   ).size;
@@ -1461,7 +1513,7 @@ function setTab(tab) {
   const label = document.querySelector(".side-item.is-active .tab-label");
   document.querySelector("#tab-title").textContent = label.textContent;
   document.body.classList.toggle("tab-course", tab === "course");
-  document.querySelector(".toolbar-wrap").hidden = tab === "ignored" || tab === "settings";
+  document.querySelector(".toolbar-wrap").hidden = tab === "ignored" || tab === "settings" || tab === "grades";
   if (tab === "course") {
     currentView = "course";
   } else if (currentView === "course") {
