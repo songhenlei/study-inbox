@@ -770,17 +770,20 @@ function renderCourseOverview(all, now) {
     const name = (task.course || "未分课程").trim();
     let group = map.get(name);
     if (!group) {
-      group = { name, displayName: normalizeCourse(task.course), source: task.source, total: 0, done: 0, exams: 0, nearest: Infinity };
+      group = { name, displayName: normalizeCourse(task.course), source: task.source, total: 0, done: 0, exams: 0, nextDue: Infinity, lastDue: -Infinity };
       map.set(name, group);
     }
     group.total++;
     if (task.status === "done") group.done++;
     if (task.type === "exam") group.exams++;
     const due = timestamp(task.due_at);
-    if (Number.isFinite(due) && due < group.nearest) group.nearest = due;
+    if (Number.isFinite(due)) {
+      if (due > group.lastDue) group.lastDue = due;
+      if (task.status !== "done" && due >= now && due < group.nextDue) group.nextDue = due;
+    }
   }
   const fragment = document.createDocumentFragment();
-  const courses = Array.from(map.values()).sort((a, b) => a.nearest - b.nearest);
+  const courses = Array.from(map.values()).sort((a, b) => (a.nextDue - b.nextDue) || (b.lastDue - a.lastDue));
   if (!courses.length) {
     inbox.replaceChildren(emptyTaskPanel(false));
     return;
@@ -800,8 +803,12 @@ function renderCourseOverview(all, now) {
       element("span", `已完成 ${course.done}`),
       element("span", course.exams ? `考试 ${course.exams}` : "无考试")
     );
-    if (Number.isFinite(course.nearest)) {
-      meta.append(element("span", "最近 " + countdown(course.nearest, now), "course-nearest"));
+    if (Number.isFinite(course.nextDue)) {
+      meta.append(element("span", "最近截止 " + countdown(course.nextDue, now), "course-nearest"));
+    } else if (Number.isFinite(course.lastDue)) {
+      meta.append(element("span", "最近截止 " + shortDate(course.lastDue) + (course.lastDue < now ? " · 已结束" : ""), "course-nearest"));
+    } else if (course.total && course.done === course.total) {
+      meta.append(element("span", "全部完成", "course-nearest"));
     }
     const bar = element("div", "", "course-progress");
     const fill = element("span", "", "course-progress-fill");
