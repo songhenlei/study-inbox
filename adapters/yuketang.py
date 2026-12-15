@@ -1,11 +1,9 @@
 """雨课堂（yuketang.cn）只读适配器。
 
-2026-12-14 实测：
 - 登录：`python adapters/login.py --platform yuketang`（微信扫码）
-- 课程列表：GET /v2/api/web/courses/list?identity=1
+- 学生课程：GET /v2/api/web/courses/list?identity=2
 - 待考考试：GET /api/v3/classroom/on-lesson-upcoming-exam
-- 当前账号在雨课堂上**没有课程**，所以作业/课件接口无法抓包确认；
-  先只接「待考考试」，课程列表留作后续（有课程后再补作业接口）。
+- 成绩：按课堂查 sku_list、score_detail 和 score_statistic。
 
 不写入、不提交、不代答。
 """
@@ -13,15 +11,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 
 import requests
 
 BASE = "https://www.yuketang.cn"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141.0 Safari/537.36"
 HEADERS = {"User-Agent": UA, "Referer": f"{BASE}/v2/web/index", "Accept": "application/json"}
+SCORE_BUDGET = 120  # 给课程、考试和输出留出时间，避免多门课依次超时拖垮整个同步。
 
 
 def _get(jar: dict, path: str) -> dict | None:
@@ -48,15 +50,20 @@ def _iso(value) -> str | None:
     return None
 
 
-def courses(jar: dict) -> list[dict]:
+def _data(response) -> dict:
+    data = response.get("data") if isinstance(response, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def courses(jar: dict) -> list[dict] | None:
     # identity=1 是「我教的课」，学生的课在 identity=2
-    data = _get(jar, "/v2/api/web/courses/list?identity=2") or {}
-    return ((data.get("data") or {}).get("list")) or []
+    rows = _data(_get(jar, "/v2/api/web/courses/list?identity=2")).get("list")
+    return rows if isinstance(rows, list) else None
 
 
 def upcoming_exams(jar: dict) -> list[dict]:
-    data = _get(jar, "/api/v3/classroom/on-lesson-upcoming-exam") or {}
-    return ((data.get("data") or {}).get("upcomingExam")) or []
+    rows = _data(_get(jar, "/api/v3/classroom/on-lesson-upcoming-exam")).get("upcomingExam")
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
 def _get_c(jar: dict, path: str, cid: str, sku: str | None = None) -> dict | None:
@@ -65,57 +72,102 @@ def _get_c(jar: dict, path: str, cid: str, sku: str | None = None) -> dict | Non
     if sku:
         headers["sku-id"] = str(sku)
     try:
-        r = requests.get(BASE + path, cookies=jar, headers=headers, timeout=25)
+        r = requests.get(BASE + path, cookies=jar, headers=headers, timeout=(3, 8))
         return r.json() if r.status_code == 200 else None
     except (requests.RequestException, ValueError):
         return None
 
 
-def _num(value):
+def _number_text(value) -> str | None:
+    if type(value) not in (str, int, float):
+        return None
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        text = str(value).strip()
+        return text if text.isascii() and "_" not in text and math.isfinite(float(text)) else None
+    except ValueError:
         return None
 
 
-def course_scores(jar: dict) -> list[dict]:
-    """有实际计算成绩的课程：课程 -> sku -> score_detail + 班级统计。"""
-    out: list[dict] = []
-    for course in courses(jar):
-        cid = str(course.get("classroom_id") or "")
-        display = ((course.get("course") or {}).get("name")) or course.get("name") or ""
-        if not cid or not display:
+def _identifier(value) -> str:
+    text = str(value).strip() if type(value) in (str, int) and value else ""
+    return text if text.isascii() and all(c.isalnum() or c in "-_" for c in text) else ""
+
+
+def _classrooms(rows: list[dict] | None) -> dict[str, str]:
+    names = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
             continue
+        cid = _identifier(row.get("classroom_id"))
+        course = row.get("course")
+        display = course.get("name") if isinstance(course, dict) else None
+        if not isinstance(display, str) or not display.strip():
+            display = row.get("name")
+        if cid and isinstance(display, str) and display.strip():
+            names[cid] = display.strip()
+    return names
+
+
+def _collect_scores(jar: dict, classrooms: dict[str, str]) -> tuple[list[dict], bool]:
+    """单门课失败时保留其他成绩，标明本次无法完整替换旧数据。"""
+    out: list[dict] = []
+    counts = Counter(classrooms.values())
+    complete = True
+    deadline = monotonic() + SCORE_BUDGET
+    for cid, display in classrooms.items():
+        if monotonic() >= deadline:
+            complete = False
+            break
         sku_list = _get_c(
             jar,
             f"/c27/online_courseware/course/classroom/{cid}/0/sku_list/?term=latest&uv_id=2962&classroom_id={cid}",
             cid,
-        ) or {}
-        items = ((sku_list.get("data") or {}).get("data_list")) or []
-        sku = next((str(x.get("sku_id")) for x in items if x.get("sku_id")), None)
-        if not sku:
+        )
+        items = _data(sku_list).get("data_list")
+        if not isinstance(items, list):
+            complete = False
             continue
+        if not items:
+            continue
+        sku_ids = (_identifier(x.get("sku_id")) for x in items if isinstance(x, dict))
+        sku = next(filter(None, sku_ids), None)
+        if not sku:
+            complete = False
+            continue
+        if monotonic() >= deadline:
+            complete = False
+            break
         detail = _get_c(
             jar,
             f"/c27/online_courseware/schedule/score_detail/single/{sku}/0/?term=latest&uv_id=2962&classroom_id={cid}",
             cid,
             sku,
-        ) or {}
-        final = (detail.get("data") or {}).get("user_final_score")
-        if _num(final) is None or _num(final) <= 0:
+        )
+        final = _number_text(_data(detail).get("user_final_score"))
+        if final is None:
+            complete = False
             continue
-        stat = _get_c(jar, f"/c27/online_courseware/schedule/score_statistic/{cid}/{sku}/", cid, sku) or {}
-        stat_data = (stat.get("data") or {}).get("data") or {}
+        if float(final) <= 0:
+            continue
+        stat_data = {}
+        if monotonic() < deadline:
+            stat = _get_c(jar, f"/c27/online_courseware/schedule/score_statistic/{cid}/{sku}/", cid, sku)
+            stat_data = _data(_data(stat))
         out.append(
             {
-                "course": display,
-                "score": str(final),
-                "max_score": str(stat_data.get("max_score")) if stat_data.get("max_score") is not None else None,
-                "class_avg": str(stat_data.get("average_score")) if stat_data.get("average_score") is not None else None,
-                "attendance": None,
+                "course": f"{display}（课堂 {cid}）" if counts[display] > 1 else display,
+                "score": final,
+                "max_score": _number_text(stat_data.get("max_score")),
+                "class_avg": _number_text(stat_data.get("average_score")),
+                "attendance": None,  # 这两个成绩接口没有已确认的考勤字段。
             }
         )
-    return out
+    return out, complete
+
+
+def course_scores(jar: dict) -> list[dict]:
+    """单独读取有正分的课程。同步时共用已取到的课程列表。"""
+    return _collect_scores(jar, _classrooms(courses(jar)))[0]
 
 
 def sync(cookies: list[dict]) -> dict:
@@ -125,12 +177,9 @@ def sync(cookies: list[dict]) -> dict:
 
     # 1) 我听的课（identity=2）。课程本身作为 type=course 落库，
     #    这样「课程」页能看到雨课堂的课；有活动时再补 homework/exam。
-    for course in courses(jar):
-        cid = course.get("classroom_id")
-        name = course.get("name") or ""
-        display = ((course.get("course") or {}).get("name")) or name
-        if not cid or not name:
-            continue
+    rows = courses(jar)
+    classrooms = _classrooms(rows)
+    for cid, display in classrooms.items():
         items.append(
             {
                 "source": "yuketang",
@@ -173,11 +222,11 @@ def sync(cookies: list[dict]) -> dict:
                 "last_synced_at": now,
             }
         )
-    try:
-        scores = course_scores(jar)
-    except Exception:
-        scores = []
-    return {"tasks": items, "scores": scores}
+    scores, complete = _collect_scores(jar, classrooms)
+    result = {"tasks": items, "scores": scores}
+    if not complete or rows is None or len(rows) != len(classrooms):
+        result["scores_complete"] = False
+    return result
 
 
 def main() -> int:
@@ -190,7 +239,7 @@ def main() -> int:
     payload = json.dumps(items, ensure_ascii=False, indent=2)
     if args.out:
         Path(args.out).write_text(payload, encoding="utf-8")
-        print(f"wrote {args.out} ({len(items)} items)", file=sys.stderr)
+        print(f"wrote {args.out} ({len(items['tasks'])} tasks, {len(items['scores'])} scores)", file=sys.stderr)
     else:
         print(payload)
     return 0

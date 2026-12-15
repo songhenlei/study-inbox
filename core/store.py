@@ -1,8 +1,9 @@
 import hashlib
 import json
+import math
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-import re
 
 FIELDS = ('id', 'source', 'native_id', 'type', 'title', 'course', 'start_at', 'due_at', 'status', 'url', 'url_kind', 'source_state', 'last_synced_at', 'confirmed_at', 'created_at', 'updated_at')
 
@@ -38,6 +39,39 @@ def prepare(data):
     task['created_at'] = data.get('created_at') or now()
     task['updated_at'] = data.get('updated_at') or now()
     return task
+
+
+def _score_text(value, *, percent=False) -> str | None:
+    """保留平台的小数位，不把任意文本或嵌套对象当作成绩返回。"""
+    if type(value) not in (str, int, float):
+        return None
+    try:
+        text = str(value).strip()
+        number = text.removesuffix('%') if percent else text
+        if number.isascii() and '_' not in number and math.isfinite(float(number)):
+            return text
+    except ValueError:
+        pass
+    return None
+
+
+def _score_fields(row) -> dict | None:
+    if not isinstance(row, dict) or not isinstance(row.get('course'), str):
+        return None
+    course = row['course'].strip()
+    score = _score_text(row.get('score'))
+    if not course or re.search(r'[\x00\ud800-\udfff]', course):
+        return None
+    if score is None or float(score) <= 0:
+        return None
+    return {
+        'course': course,
+        'score': score,
+        'max_score': _score_text(row.get('max_score')),
+        'class_avg': _score_text(row.get('class_avg')),
+        'attendance': _score_text(row.get('attendance'), percent=True),
+    }
+
 
 class Store:
     def __init__(self, path):
@@ -103,26 +137,39 @@ class Store:
         with self.connect() as db:
             return [dict(row) for row in db.execute('SELECT kind, ref, created_at FROM ignored ORDER BY created_at DESC')]
 
-    def replace_scores(self, source: str, rows: list[dict]) -> None:
+    def replace_scores(self, source: str, rows: list[dict], *, complete: bool = True) -> None:
+        """完整快照只替换本平台。缺行或坏行时仅更新有效成绩，同名以最后一条有效值为准。"""
+        stamp = now()
+        valid = []
+        for row in rows:
+            fields = _score_fields(row)
+            if fields is None:
+                complete = False
+                continue
+            valid.append(dict(source=source, updated_at=stamp, **fields))
+        if not complete and not valid:
+            return
         with self.connect() as db:
-            db.execute('DELETE FROM course_scores WHERE source = ?', (source,))
-            for row in rows:
-                db.execute(
-                    'INSERT OR REPLACE INTO course_scores (source, course, score, max_score, class_avg, attendance, updated_at) VALUES (?,?,?,?,?,?,?)',
-                    (
-                        source,
-                        row.get('course', ''),
-                        row.get('score'),
-                        row.get('max_score'),
-                        row.get('class_avg'),
-                        row.get('attendance'),
-                        now(),
-                    ),
-                )
+            if complete:
+                db.execute('DELETE FROM course_scores WHERE source = ?', (source,))
+            db.executemany(
+                'INSERT OR REPLACE INTO course_scores '
+                '(source, course, score, max_score, class_avg, attendance, updated_at) '
+                'VALUES (:source, :course, :score, :max_score, :class_avg, :attendance, :updated_at)',
+                valid,
+            )
 
     def list_scores(self) -> list[dict]:
         with self.connect() as db:
-            return [dict(row) for row in db.execute('SELECT * FROM course_scores ORDER BY course')]
+            rows = db.execute(
+                'SELECT source, course, score, max_score, class_avg, attendance, updated_at '
+                'FROM course_scores ORDER BY course, source'
+            )
+            # 旧库可能已写入未经校验的字段，同样只返回成绩白名单。
+            return [
+                dict(source=row['source'], updated_at=row['updated_at'], **fields)
+                for row in rows if (fields := _score_fields(dict(row))) is not None
+            ]
 
     def list(self):
         ignored = self.ignored()

@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlparse
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import AfterValidator, BaseModel
 from core.paste import parse
@@ -58,7 +58,8 @@ def tasks():
 
 
 @app.get('/api/grades')
-def grades():
+def grades(response: Response):
+    response.headers['Cache-Control'] = 'no-store'
     return store.list_scores()
 
 @app.post('/api/tasks', status_code=201)
@@ -82,8 +83,6 @@ def paste(body: PasteInput):
 @app.get('/api/export/ics')
 def export_ics():
     """导出为 iCalendar，可直接导入手机日历/Outlook。只导出有截止时间的条目。"""
-    from fastapi import Response
-
     def esc(text: str | None) -> str:
         return (text or '').replace('\r\n', '\n').replace('\r', '\n').replace('\\', '\\\\').replace(';', '\\;').replace(',', '\\,').replace('\n', '\\n')
 
@@ -245,10 +244,13 @@ def sync_platform(platform: str):
                     raise HTTPException(401, f'{cfg["label"]} 登录已失效，请重新登录')
                 raise HTTPException(502, '适配器执行失败，请检查登录状态后重试')
             rows = json.loads(out.read_text(encoding='utf-8'))
-        scores = []
+        scores = None
+        scores_complete = True
         if isinstance(rows, dict):
-            scores = rows.get('scores') or []
-            rows = rows.get('tasks') or []
+            scores = rows.get('scores')
+            scores_complete = rows.get('scores_complete', True) is True
+            # 允许只返回成绩，但显式给出的 tasks 必须是列表。
+            rows = rows.get('tasks', [] if isinstance(scores, list) else None)
         if not isinstance(rows, list):
             raise ValueError
         items = []
@@ -261,10 +263,12 @@ def sync_platform(platform: str):
     except (OSError, subprocess.SubprocessError, ValueError):
         raise HTTPException(502, '适配器启动失败或输出无效') from None
     try:
-        store.upsert_many(items)
-        store.prune_completed()
-        if scores:
-            store.replace_scores(platform, scores)
+        if items:
+            store.upsert_many(items)
+            store.prune_completed()
+        # 旧式列表、缺失或损坏的成绩块不覆盖缓存。完整的空列表可以清空本平台。
+        if isinstance(scores, list):
+            store.replace_scores(platform, scores, complete=scores_complete)
     except sqlite3.Error:
         raise HTTPException(503, '同步写入失败，请稍后重试') from None
     return {'synced': len(items), 'platform': platform}

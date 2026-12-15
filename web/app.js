@@ -930,22 +930,15 @@ function triggerInboxFadeIn() {
 }
 
 let gradesCache = [];
+let gradesRequest = 0;
 
-async function renderGradesPanel() {
+function renderGradesPanel() {
   if (!gradesCache.length) {
-    try {
-      gradesCache = await (await request(api + "/api/grades")).json();
-    } catch {
-      gradesCache = [];
-    }
-  }
-  const rows = (gradesCache || []).filter((g) => Number(g.score) > 0);
-  if (!rows.length) {
     inbox.replaceChildren(statePanel("还没有课程成绩", "平台算出成绩后会自动出现在这里。", "empty"));
     return;
   }
   const list = element("div", "", "card-list");
-  for (const g of rows) {
+  for (const g of gradesCache) {
     const card = element("article", "", "card grade-card");
     const body = element("div", "", "card-body");
     const head = element("div", "", "card-top");
@@ -969,14 +962,17 @@ async function renderGradesPanel() {
 }
 
 async function refreshGradesCount() {
+  const requestId = ++gradesRequest;
+  let rows;
   try {
-    gradesCache = await (await request(api + "/api/grades")).json();
+    rows = await (await request(api + "/api/grades")).json();
   } catch {
     return;
   }
-  const n = (gradesCache || []).filter((g) => Number(g.score) > 0).length;
-  const el = document.querySelector('[data-tab-count="grades"]');
-  if (el) el.textContent = String(n);
+  if (requestId !== gradesRequest || !Array.isArray(rows)) return;
+  gradesCache = rows.filter((g) => Number(g?.score) > 0);
+  setTabCount("grades", gradesCache.length);
+  if (currentTab === "grades") renderGradesPanel();
 }
 
 let ignoredItems = [];
@@ -1405,6 +1401,7 @@ async function syncTasks(items) {
       }
     }));
     if (results.some(Boolean)) {
+      refreshGradesCount();
       allTasks = await taskList(await request(api + "/api/tasks"));
       saveCachedTasks(allTasks);
       hideNetworkError();
@@ -1503,6 +1500,7 @@ function updateTabCounts(all) {
 function setTab(tab) {
   if (tab === currentTab) return;
   currentTab = tab;
+  if (tab === "grades") refreshGradesCount();
   // 管理面板替换了列表的 DOM，返回同一列表时也要重新渲染。
   lastRenderKey = "";
   for (const btn of document.querySelectorAll("[data-tab]")) {
