@@ -64,13 +64,18 @@ function subjectGlyph(name) {
   return SUBJECT_GLYPHS.find(([pattern]) => pattern.test(key))?.[1];
 }
 
-const api = "http://127.0.0.1:8788";
+// 独立副本可用 /web/?apiPort=8796 指定本机服务，默认仍使用启动脚本的端口。
+const apiPort = Number(new URLSearchParams(location.search).get("apiPort"));
+const api = "http://127.0.0.1:" + (Number.isInteger(apiPort) && apiPort > 0 && apiPort <= 65535 ? apiPort : 8788);
 const inbox = document.querySelector("#inbox");
 const dialog = document.querySelector("#import-dialog");
 const parseForm = document.querySelector("#parse-form");
 const draftForm = document.querySelector("#draft-form");
 const pasteText = document.querySelector("#paste-text");
-const preview = document.querySelector("#draft-preview");
+const draftTitle = document.querySelector("#draft-title");
+const draftCourse = document.querySelector("#draft-course");
+const draftType = document.querySelector("#draft-type");
+const draftDate = document.querySelector("#draft-date");
 const message = document.querySelector("#import-message");
 const filterBar = document.querySelector(".filter-bar");
 const viewSwitch = document.querySelector(".view-switch");
@@ -259,6 +264,10 @@ async function animateCardSoftSwitch(card) {
   }
 }
 document.querySelector("#export-calendar").onclick = () => {
+  if (!allTasks.some(task => task.due_at && task.status !== "done")) {
+    showToast("暂无可导出的任务。日历只包含有截止时间的未完成任务。");
+    return;
+  }
   window.location.href = api + "/api/export/ics";
 };
 let currentView = readViewFromHash();
@@ -371,9 +380,9 @@ function compareByDueAsc(a, b) {
   return (a.title || "").localeCompare(b.title || "", "zh-CN");
 }
 
-function makeCard(task, now, editing = false, hideCourse = false) {
+function makeCard(task, now, hideCourse = false) {
   const card = element("article", "", "card");
-  if (!editing) card.tabIndex = 0;
+  card.tabIndex = 0;
   const type = Object.hasOwn(types, task.type) ? task.type : "notice";
   const body = element("div", "", "card-body");
   const isDone = task.status === "done";
@@ -390,39 +399,22 @@ function makeCard(task, now, editing = false, hideCourse = false) {
   top.append(typeMarker(type), element("span", source || "手动", "source-name"));
   body.append(top);
 
-  if (editing) {
-    const titleLabel = element("label", "标题");
-    titleLabel.htmlFor = "draft-title";
-    const title = element("input");
-    title.id = "draft-title";
-    title.required = true;
-    title.value = task.title ?? "";
-    const dateLabel = element("label", "截止时间");
-    dateLabel.htmlFor = "draft-date";
-    const date = element("input");
-    date.id = "draft-date";
-    date.type = "datetime-local";
-    date.value = localDateInput(task.due_at);
-    body.append(titleLabel, title, dateLabel, date);
-  } else {
-    const heading = element("h3", task.title || "未命名事务");
-    heading.title = heading.textContent;
-    body.append(heading);
-  }
+  const heading = element("h3", task.title || "未命名事务");
+  heading.title = heading.textContent;
+  body.append(heading);
 
   const meta = element("div", "", "card-meta");
   const deadline = timestamp(task.due_at);
-  if (!editing) {
-    if (isDone) {
-      meta.append(element("span", "已完成", "badge done-badge"));
-    }
-    if (Number.isFinite(deadline) || !isDone) {
-      meta.append(element("span", countdown(deadline, now), "countdown" + (deadline < now && !isDone ? " overdue" : "")));
-    }
+  if (isDone) {
+    meta.append(element("span", "已完成", "badge done-badge"));
+  }
+  if (Number.isFinite(deadline) || !isDone) {
+    meta.append(element("span", countdown(deadline, now), "countdown" + (deadline < now && !isDone ? " overdue" : "")));
   }
   body.append(meta);
 
-  if (!editing) {
+  const controls = element("div", "", "card-actions");
+  if (task.source !== "manual" || task.url) {
     const kind = Object.hasOwn(actions, task.url_kind) ? task.url_kind : "none";
     const url = httpUrl(task.url);
     // 已完成叫「修改」，未完成叫「打开作业」；考试与通知单独措辞
@@ -438,58 +430,58 @@ function makeCard(task, now, editing = false, hideCourse = false) {
       button.dataset.openPlatform = task.source;
     }
     if (task.source_state === "needs_reauth") button.title = "登录已失效，重新授权后可打开";
-    const controls = element("div", "", "card-actions");
-    const toggle = element("button", isDone ? "撤销" : "完成", "card-action");
-    toggle.type = "button";
-    toggle.disabled = demoMode || pendingTasks.has(task.id);
-    if (demoMode) toggle.title = "样例任务仅供预览";
-    toggle.onclick = async () => {
-      if (pendingTasks.has(task.id)) return;
-      pendingTasks.add(task.id);
-      toggle.disabled = true;
-      if (taskError) taskError.textContent = "";
-      const status = isDone ? "todo" : "done";
-      const willLeaveSlot = (!isDone && !showDone) || currentView === "course";
-      try {
-        await request(api + "/api/tasks/" + encodeURIComponent(task.id), { status }, "PATCH");
-        if (willLeaveSlot) {
-          await animateCardCollapse(card);
-        } else {
-          await animateCardSoftSwitch(card);
-        }
-        const updated = allTasks.find(item => item.id === task.id);
-        if (updated) {
-          updated.status = status;
-          saveCachedTasks(allTasks);
-        }
-      } catch (error) {
-        showToast(`《${task.title}》状态更新失败（${error.message}），请重试。`, { type: "error", duration: 3000 });
-      } finally {
-        pendingTasks.delete(task.id);
-        renderTasks(allTasks);
-      }
-    };
-    const ignore = element("button", "忽略", "card-action card-ignore");
-    ignore.type = "button";
-    ignore.title = "忽略后不再出现（可在「已忽略」里恢复）";
-    ignore.onclick = async () => {
-      ignore.disabled = true;
-      try {
-        await request(api + "/api/ignore", { task_id: task.id });
-        refreshIgnoredButton();
-        await animateCardCollapse(card);
-        allTasks = await taskList(await request(api + "/api/tasks"));
-        saveCachedTasks(allTasks);
-        renderTasks(allTasks);
-        showToast("已忽略", { type: "success", duration: 2000 });
-      } catch {
-        ignore.disabled = false;
-        showToast("忽略失败，请重试", { type: "error", duration: 2500 });
-      }
-    };
-    controls.append(button, toggle, ignore);
-    content.append(controls);
+    controls.append(button);
   }
+  const toggle = element("button", isDone ? "撤销" : "完成", "card-action");
+  toggle.type = "button";
+  toggle.disabled = demoMode || pendingTasks.has(task.id);
+  if (demoMode) toggle.title = "样例任务仅供预览";
+  toggle.onclick = async () => {
+    if (pendingTasks.has(task.id)) return;
+    pendingTasks.add(task.id);
+    toggle.disabled = true;
+    if (taskError) taskError.textContent = "";
+    const status = isDone ? "todo" : "done";
+    const willLeaveSlot = (!isDone && !showDone) || currentView === "course";
+    try {
+      await request(api + "/api/tasks/" + encodeURIComponent(task.id), { status }, "PATCH");
+      if (willLeaveSlot) {
+        await animateCardCollapse(card);
+      } else {
+        await animateCardSoftSwitch(card);
+      }
+      const updated = allTasks.find(item => item.id === task.id);
+      if (updated) {
+        updated.status = status;
+        saveCachedTasks(allTasks);
+      }
+    } catch (error) {
+      showToast(`《${task.title}》状态更新失败（${error.message}），请重试。`, { type: "error", duration: 3000 });
+    } finally {
+      pendingTasks.delete(task.id);
+      renderTasks(allTasks);
+    }
+  };
+  const ignore = element("button", "忽略", "card-action card-ignore");
+  ignore.type = "button";
+  ignore.title = "忽略后不再出现（可在「已忽略」里恢复）";
+  ignore.onclick = async () => {
+    ignore.disabled = true;
+    try {
+      await request(api + "/api/ignore", { task_id: task.id });
+      refreshIgnoredButton();
+      await animateCardCollapse(card);
+      allTasks = await taskList(await request(api + "/api/tasks"));
+      saveCachedTasks(allTasks);
+      renderTasks(allTasks);
+      showToast("已忽略", { type: "success", duration: 2000 });
+    } catch {
+      ignore.disabled = false;
+      showToast("忽略失败，请重试", { type: "error", duration: 2500 });
+    }
+  };
+  controls.append(toggle, ignore);
+  content.append(controls);
 
   if (task.source_state === "needs_reauth") {
     card.append(element("p", "登录已失效，需重新授权", "warning"));
@@ -531,50 +523,40 @@ function makeSkeleton() {
   return wrap;
 }
 
-function emptyStateConfig(filter, hasAnyTasks, view) {
-  const coursePrefix = view === "course" ? "课程视图下" : "";
-  if (filter === "all") {
-    return {
-      title: view === "course" ? "暂无课程事务" : "还没有学习事务",
-      detail: "连接学习平台同步，或手动导入第一条学习事务。",
-      actionLabel: "手动导入",
-      actionAttr: "import"
-    };
+function emptyTaskPanel(hasTasks) {
+  const row = element("div", "", "state-actions");
+  function action(text, attr) {
+    const button = element("button", text, row.childElementCount ? "secondary" : "primary");
+    button.type = "button";
+    button.dataset[attr] = "";
+    row.append(button);
   }
-  if (filter === "unsubmitted") {
-    if (hasAnyTasks) {
-      return {
-        title: "未交任务已清空",
-        detail: `${coursePrefix}可切到「全部」查看已完成和待确认的事务。`,
-        actionLabel: "查看全部事务",
-        actionAttr: "resetFilter"
-      };
-    }
-    return {
-      title: "暂无未交任务",
-      detail: "收件箱里还没有待办事务，同步平台或手动导入后会出现在这里。",
-      actionLabel: "手动导入",
-      actionAttr: "import"
-    };
+
+  let panel;
+  const hasConnected = connected().length > 0;
+  if (!hasTasks) {
+    const title = allTasks.length ? "还没有" + document.querySelector("#tab-title").textContent : "还没有作业或考试";
+    panel = statePanel(title, hasConnected
+      ? "同步已连接的平台，或手动粘贴一条作业或考试通知。"
+      : "连接平台后自动同步。也可以直接粘贴作业或考试通知，或导入课表 PDF 和课程文本。", "empty");
+    if (hasConnected) action("全部同步", "syncAll");
+    action("手动导入", "import");
+    if (!hasConnected) action("连接平台", "connect");
+    action("导入课表", "importTimetable");
+  } else {
+    const title = {
+      unsubmitted: "暂无未交任务",
+      week: "未来 7 天没有截止任务",
+      unconfirmed: "暂无待确认的任务",
+      all: "已完成的任务已隐藏"
+    }[currentFilter];
+    panel = statePanel(title, "切到「全部」可查看已完成和待确认的任务。", "empty");
+    action("查看全部事务", "resetFilter");
+    if (hasConnected) action("全部同步", "syncAll");
+    else action("手动导入", "import");
   }
-  if (filter === "week") {
-    return {
-      title: "未来 7 天没有截止任务",
-      detail: hasAnyTasks
-        ? `${coursePrefix}近期暂无紧迫截点，可以看看「更晚」安排或切到「全部」。`
-        : "同步平台或手动导入后，7 天内截止的任务会自动汇总到这里。",
-      actionLabel: hasAnyTasks ? "查看全部事务" : "手动导入",
-      actionAttr: hasAnyTasks ? "resetFilter" : "import"
-    };
-  }
-  return {
-    title: "没有待确认截止时间的任务",
-    detail: hasAnyTasks
-      ? `${coursePrefix}所有任务都已有明确截止时间，安排很清晰。`
-      : "缺少明确截止时间的任务会归类到这里，方便逐条核对。",
-    actionLabel: hasAnyTasks ? "查看全部事务" : "手动导入",
-    actionAttr: hasAnyTasks ? "resetFilter" : "import"
-  };
+  panel.append(row);
+  return panel;
 }
 
 function filterTasks(tasks, now) {
@@ -885,7 +867,7 @@ function renderCourseView(all, filtered, now) {
 
     if (course.active.length) {
       const activeList = element("div", "", "card-list");
-      for (const task of course.active) activeList.append(makeCard(task, now, false, true));
+      for (const task of course.active) activeList.append(makeCard(task, now, true));
       section.append(activeList);
     }
 
@@ -909,7 +891,7 @@ function renderCourseView(all, filtered, now) {
       const doneList = element("div", "", "card-list course-done-list");
       doneList.id = listId;
       doneList.hidden = !expanded;
-      for (const task of course.done) doneList.append(makeCard(task, now, false, true));
+      for (const task of course.done) doneList.append(makeCard(task, now, true));
       doneWrap.append(doneList);
 
       section.append(doneWrap);
@@ -1014,6 +996,14 @@ function renderIgnoredPanel() {
 }
 
 function renderSettingsPanel() {
+  if (!connected().length) {
+    const panel = statePanel("尚未连接平台", "选择平台登录，登录成功后会自动同步作业和考试。", "empty");
+    const button = element("button", "连接平台", "primary");
+    button.dataset.connect = "";
+    panel.append(button);
+    inbox.replaceChildren(panel);
+    return;
+  }
   const wrap = element("div", "", "settings-panel");
   wrap.append(element("h2", "已连接的平台", "group-heading"));
   const list = element("div", "", "card-list");
@@ -1049,6 +1039,8 @@ function renderTasks(allIn) {
     currentFilter,
     currentView,
     showDone,
+    laterExpanded,
+    connected().length,
     tasks.map((task) => [task.id, task.status, task.due_at, task.title, task.course, task.type]),
   ]);
   if (!fromSkeleton && renderKey === lastRenderKey && inbox.childElementCount) {
@@ -1061,42 +1053,7 @@ function renderTasks(allIn) {
 
   const filtered = filterTasks(tasks, now);
   if (!tasks.length || !filtered.length) {
-    const cfg = emptyStateConfig(currentFilter, tasks.length > 0, currentView);
-    const empty = statePanel(cfg.title, cfg.detail, "empty");
-    const actionsRow = element("div", "", "state-actions");
-    const hasConnected = connected().length > 0;
-
-    if (!tasks.length) {
-      if (hasConnected) {
-        const syncBtn = element("button", "全部同步", "primary");
-        syncBtn.type = "button";
-        syncBtn.dataset.syncAll = "";
-        actionsRow.append(syncBtn);
-      }
-      const importBtn = element("button", "手动导入", hasConnected ? "secondary" : "primary");
-      importBtn.type = "button";
-      importBtn.dataset.import = "";
-      actionsRow.append(importBtn);
-    } else {
-      const resetBtn = element("button", "查看全部事务", "primary");
-      resetBtn.type = "button";
-      resetBtn.dataset.resetFilter = "";
-      actionsRow.append(resetBtn);
-      if (hasConnected) {
-        const syncBtn = element("button", "全部同步", "secondary");
-        syncBtn.type = "button";
-        syncBtn.dataset.syncAll = "";
-        actionsRow.append(syncBtn);
-      } else {
-        const importBtn = element("button", "手动导入", "secondary");
-        importBtn.type = "button";
-        importBtn.dataset.import = "";
-        actionsRow.append(importBtn);
-      }
-    }
-
-    empty.append(actionsRow);
-    inbox.replaceChildren(empty);
+    inbox.replaceChildren(emptyTaskPanel(tasks.length > 0));
     if (fromSkeleton) triggerInboxFadeIn();
     restoreScroll(scrollY);
     return;
@@ -1160,7 +1117,7 @@ function showStatus(tasks, demo) {
 
   clearInterval(statusTimer);
   const valid = Number.isFinite(latest);
-  sourceEl.textContent = demo ? "样例数据" : valid ? "实时同步" : "本地导入";
+  sourceEl.textContent = demo ? "样例数据" : valid ? "实时同步" : tasks.length ? "本地导入" : "暂无任务";
   const update = () => { timeEl.textContent = valid ? "最后同步 " + relativeTime(latest) : "未同步"; };
   update();
   if (valid) statusTimer = setInterval(update, 60000);
@@ -1199,11 +1156,13 @@ function renderConnections() {
   document.querySelector("#sidebar-platforms")?.replaceChildren(
     ...active.map(item => element("li", item.label || item.platform))
   );
-  syncButton.hidden = !active.length && !syncButton.disabled;
+  syncButton.hidden = !adapters.length;
   loginBanner.hidden = !adapters.length;
   loginBanner.replaceChildren();
   let container = loginBanner;
-  if (active.length === adapters.length && !pending.size && !loginErrors.size) {
+  if (!active.length) {
+    loginBanner.append(element("p", "选择一个平台，点「登录」，在弹出的 Edge 窗口扫码或输入账号密码。登录成功后会自动同步。"));
+  } else if (active.length === adapters.length && !pending.size && !loginErrors.size) {
     container = element("details");
     container.append(element("summary", "已连接：" + active.map(item => item.label).join("、")));
     loginBanner.append(container);
@@ -1213,7 +1172,7 @@ function renderConnections() {
     const state = pending.get(platform);
     const row = element("div", "", "platform-row");
     const status = loginErrors.get(platform) || (logged_in ? "已连接" : "未登录");
-    const button = element("button", state ? "等待扫码…" : logged_in ? "重新登录" : "登录",
+    const button = element("button", state ? "等待登录…" : logged_in ? "重新登录" : "登录",
       logged_in ? "text-button" : "primary");
     button.disabled = !!state;
     button.onclick = () => login(item);
@@ -1225,6 +1184,14 @@ function renderConnections() {
     }
     container.append(row);
   }
+  if (currentTab === "settings") renderSettingsPanel();
+}
+
+async function focusPlatforms() {
+  if (loginBanner.hidden) await checkConnection();
+  if (loginBanner.hidden) return;
+  loginBanner.focus({ preventScroll: true });
+  loginBanner.scrollIntoView({ block: "center" });
 }
 
 async function checkConnection(silent = false) {
@@ -1234,7 +1201,7 @@ async function checkConnection(silent = false) {
   } catch {
     loginBanner.hidden = true;
     if (!silent) {
-      showToast("读取平台状态失败，请确认本机 8788 服务已启动。", {
+      showToast("读取平台状态失败，请确认本地服务已启动。", {
         type: "error",
         duration: 3000,
         actionLabel: "重试",
@@ -1369,12 +1336,16 @@ async function syncPlatform(platform) {
 }
 
 async function syncTasks(items) {
-  if (!items.length) return;
+  if (!items.length) {
+    showToast("尚未连接平台，请先登录一个平台，或直接手动导入。", {
+      duration: 5000, actionLabel: "连接平台", onAction: focusPlatforms
+    });
+    return;
+  }
   syncButton.disabled = true;
   syncButton.hidden = false;
   banner.hidden = true;
   banner.classList.remove("error");
-  let succeeded = false;
   const start = performance.now();
   const tick = () => {
     const text = "已等待 " + Math.floor((performance.now() - start) / 1000) + "s";
@@ -1419,7 +1390,7 @@ async function syncTasks(items) {
     }
     if (elapsed) elapsed.textContent = "";
     syncButton.disabled = false;
-    syncButton.hidden = !connected().length;
+    syncButton.hidden = !adapters.length;
     syncButton.textContent = "全部同步";
   }
 }
@@ -1442,7 +1413,7 @@ async function loadTasks() {
     showStatus(allTasks, false);
   } catch {
     if (hasLoadedOnce) {
-      showNetworkError("无法连接本地服务（127.0.0.1:8788），已保留上次渲染的事务列表。");
+      showNetworkError("无法连接本地服务（" + api + "），已保留上次渲染的事务列表。");
       return;
     }
     const cached = loadCachedTasks();
@@ -1450,7 +1421,7 @@ async function loadTasks() {
       allTasks = cached;
       demoMode = false;
       hasLoadedOnce = true;
-      showNetworkError("无法连接本地服务（127.0.0.1:8788），已保留上次缓存的事务列表。");
+      showNetworkError("无法连接本地服务（" + api + "），已保留上次缓存的事务列表。");
       renderTasks(allTasks);
       showStatus(allTasks, false);
       return;
@@ -1459,7 +1430,7 @@ async function loadTasks() {
     allTasks = samples;
     demoMode = true;
     hasLoadedOnce = true;
-    showNetworkError("无法连接本地服务（127.0.0.1:8788），当前展示本地样例数据。");
+    showNetworkError("无法连接本地服务（" + api + "），当前展示本地样例数据。");
     renderTasks(allTasks);
     showStatus(allTasks, true);
   } finally {
@@ -1498,7 +1469,7 @@ function updateTabCounts(all) {
   setTabCount("course", courses);
 }
 
-function setTab(tab) {
+function setTab(tab, { promptImport = false } = {}) {
   if (tab === currentTab) return;
   currentTab = tab;
   if (tab === "grades") refreshGradesCount();
@@ -1517,7 +1488,7 @@ function setTab(tab) {
   inbox.hidden = isTimetable;
   document.querySelector("#tt-page").hidden = !isTimetable;
   document.querySelector(".toolbar-wrap").hidden = ["ignored", "settings", "grades", "timetable"].includes(tab);
-  if (isTimetable) timetable.open();
+  if (isTimetable) timetable.open({ promptImport });
   if (tab === "course") {
     currentView = "course";
   } else if (currentView === "course") {
@@ -1577,6 +1548,14 @@ toggleDone.addEventListener("change", () => {
 });
 
 inbox.addEventListener("click", async (event) => {
+  if (event.target.closest("[data-connect]")) {
+    focusPlatforms();
+    return;
+  }
+  if (event.target.closest("[data-import-timetable]")) {
+    setTab("timetable", { promptImport: true });
+    return;
+  }
   const openBtn = event.target.closest("[data-open-url]");
   if (openBtn && !openBtn.disabled) {
     // 优先用带登录态的独立窗口打开；失败再回落到系统浏览器
@@ -1657,7 +1636,7 @@ function setMessage(value) {
 function clearDraft() {
   draft = null;
   draftForm.hidden = true;
-  preview.replaceChildren();
+  draftForm.reset();
 }
 
 document.addEventListener("click", (event) => {
@@ -1704,15 +1683,18 @@ parseForm.addEventListener("submit", async (event) => {
       throw new Error("Missing draft");
     }
     draft = result.draft;
-    preview.append(makeCard(draft, Date.now(), true));
+    draftTitle.value = draft.title ?? "";
+    draftCourse.value = draft.course ?? "";
+    draftType.value = draft.type;
+    draftDate.value = localDateInput(draft.due_at);
     draftForm.hidden = false;
     setMessage("");
-    document.querySelector("#draft-title").focus();
+    draftTitle.focus();
   } catch (error) {
     if (session !== importSession || !dialog.open) return;
     let reason = "服务返回的草稿格式异常，请重新解析。";
     if (error.name === "TimeoutError") reason = "解析超时，请稍后重试。";
-    else if (error instanceof TypeError) reason = "无法连接解析服务，请确认本机 8788 服务已启动。";
+    else if (error instanceof TypeError) reason = "无法连接解析服务，请确认本地服务已启动。";
     else if (error.message.startsWith("HTTP ")) reason = "解析服务返回 " + error.message + "，请检查内容后重试。";
     setMessage(reason);
     showToast(reason, { type: "error", duration: 3000 });
@@ -1728,29 +1710,27 @@ parseForm.addEventListener("submit", async (event) => {
 draftForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (busy || !draft) return;
-  const title = document.querySelector("#draft-title").value.trim();
-  const date = document.querySelector("#draft-date").value;
+  const title = draftTitle.value.trim();
+  const date = draftDate.value;
   if (!title) {
     setMessage("请填写标题。");
     return;
   }
-  const due = date ? timestamp(date) : NaN;
-  if (date && !Number.isFinite(due)) {
-    setMessage("请选择有效的截止时间。");
-    return;
-  }
-
+  // 保留原始秒数。用户改过的时间按北京时间提交，不经过浏览器时区转换。
   const due_at = date === localDateInput(draft.due_at) && date
     ? draft.due_at
-    : Number.isFinite(due) ? new Date(due).toISOString() : null;
+    : date || null;
   const session = importSession;
   setBusy(true);
   addButton.textContent = "添加中…";
   pasteText.readOnly = true;
   setMessage("");
   try {
-    // 有截止时间的手动任务在确认后进入「未交」，无日期的仍留在「待确认」。
-    const task = { ...draft, title, due_at, status: due_at ? "todo" : draft.status };
+    // 草稿 ID 依赖解析时的字段，确认时由服务端按最终标题、类型和课程重新计算。
+    const task = {
+      ...draft, id: null, title, type: draftType.value, course: draftCourse.value.trim() || null,
+      due_at, status: due_at ? "todo" : "unknown"
+    };
     await request(api + "/api/tasks", task);
     if (session === importSession) {
       dialog.close();

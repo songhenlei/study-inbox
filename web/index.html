@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=20261215x">
+  <link rel="stylesheet" href="style.css?v=20261215r2">
   <link rel="stylesheet" href="timetable.css?v=20261215x">
-  <script src="app.js?v=20261215r1" defer></script>
-  <script src="timetable.js?v=20261215r1" defer></script>
+  <script src="app.js?v=20261215r2" defer></script>
+  <script src="timetable.js?v=20261215r2" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -208,7 +208,7 @@
         </button>
       </div>
     </div>
-    <div class="shell" id="login-banner" aria-live="polite" hidden></div>
+    <div class="shell" id="login-banner" role="region" aria-label="连接平台" tabindex="-1" aria-live="polite" hidden></div>
     <div class="shell" id="sync-banner" hidden><span role="status" id="sync-message"></span> <span id="elapsed"></span></div>
   </header>
 
@@ -355,13 +355,25 @@
       <button id="close-import" type="button">关闭</button>
     </div>
     <form id="parse-form">
-      <label for="paste-text">粘贴事务内容</label>
-      <textarea id="paste-text" rows="5" autofocus placeholder="粘贴课程通知或作业要求…" required></textarea>
+      <label for="paste-text">粘贴一条作业、考试或通知</label>
+      <textarea id="paste-text" rows="3" autofocus placeholder="例如《高等数学》第二章练习 明天 23:59 截止" required></textarea>
       <button class="primary" type="submit">解析</button>
     </form>
     <p id="import-message" role="status" hidden></p>
     <form id="draft-form" hidden>
-      <div id="draft-preview"></div>
+      <div id="draft-preview">
+        <label>标题<input id="draft-title" required></label>
+        <label>类型
+          <select id="draft-type">
+            <option value="homework">作业</option>
+            <option value="exam">考试</option>
+            <option value="notice">通知</option>
+          </select>
+        </label>
+        <label>课程（可选）<input id="draft-course" placeholder="课程名称"></label>
+        <label>截止时间（北京时间）<input id="draft-date" type="datetime-local" aria-describedby="draft-hint"></label>
+        <p id="draft-hint">时间留空会放入「待确认」，不导出到日历。</p>
+      </div>
       <button class="primary" type="submit">确认添加</button>
     </form>
   </dialog>

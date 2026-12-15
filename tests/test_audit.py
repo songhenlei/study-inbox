@@ -139,3 +139,37 @@ def test_paste_iso():
     draft = parse('Quiz 2026-12-18T15:59:00Z')
     assert draft['due_at'] == TASK['due_at']
     assert draft['title'] == 'Quiz'
+
+
+def test_paste_to_calendar_without_platforms(api):
+    client, _ = api
+    assert client.get('/api/tasks').json() == client.get('/api/timetable').json() == []
+    drafts = []
+    for text in ('第二章练习 2026-12-18', '《大学物理》期末考试 截止时间：2026-12-22 09:00', '乱写一行'):
+        response = client.post('/api/import/paste', json={'text': text})
+        assert response.status_code == 200
+        drafts.append(response.json()['draft'])
+    assert client.get('/api/tasks').json() == []
+    for draft in drafts:
+        if draft['due_at']:
+            draft['status'] = 'todo'
+        assert client.post('/api/tasks', json=draft).status_code == 201
+    saved = client.get('/api/tasks').json()
+    assert [(row['type'], row['status']) for row in saved] == [
+        ('homework', 'todo'), ('exam', 'todo'), ('notice', 'unknown')]
+    response = client.get('/api/export/ics')
+    assert response.headers['content-type'].startswith('text/calendar')
+    assert response.text.count('BEGIN:VEVENT') == 2
+    assert 'DTSTART;TZID=Asia/Shanghai:20261218T000000\r\nSUMMARY:第二章练习\r\n' in response.text
+    assert 'DTSTART;TZID=Asia/Shanghai:20261222T090000\r\nSUMMARY:期末考试（大学物理）\r\n' in response.text
+    assert '乱写一行' not in response.text
+
+
+@pytest.mark.parametrize('platform', ['chaoxing', 'yiban', 'yuketang'])
+def test_sync_without_login(api, platform, monkeypatch):
+    client, app = api
+    monkeypatch.setattr(app.subprocess, 'run', lambda *a, **kw: pytest.fail('未登录时不应启动同步'))
+    result = client.post('/api/sync/' + platform)
+    assert result.status_code == 400
+    assert '登录' in result.json()['detail'] and 'cookie' not in result.json()['detail']
+    assert client.get('/api/tasks').json() == []

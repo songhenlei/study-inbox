@@ -242,7 +242,7 @@ const timetable = (() => {
     }
   }
 
-  async function open(afterImport = false) {
+  async function open({ afterImport = false, promptImport = false } = {}) {
     const id = ++requestId;
     if (!week || afterImport) goToday();
     if (!entries || afterImport) {
@@ -278,6 +278,7 @@ const timetable = (() => {
       if (compact.matches && !rows.some(r => r.day === selectedDay)) selectedDay = rows[0].day;
     }
     render();
+    if (promptImport && currentTab === "timetable") showImport();
   }
 
   function setError(form, text = "") {
@@ -409,7 +410,7 @@ const timetable = (() => {
       for (const control of controls) control.disabled = false;
       submit.textContent = "确认导入";
     }
-    await open(true);
+    await open({ afterImport: true });
   };
 
   for (let i = 1; i <= maxWeek; i++) weekPicker.add(new Option("第 " + i + " 周", i));
