@@ -11,9 +11,14 @@ from pathlib import Path
 MAX_WEEK = 53
 MAX_PERIOD = 12
 DAYS = '一二三四五六日'
-DAY = re.compile(r'(?:星期|礼拜|周)([一二三四五六日天1-7])')
-PERIOD = re.compile(r'\(\s*第?\s*(\d{1,2})(?:\s*[-~至—–]\s*(\d{1,2}))?\s*节\s*\)')
+DAY = re.compile(r'(?:星期|礼拜|周)\s*([一二三四五六日天1-7])')
+PERIOD = re.compile(r'\(\s*(?:第\s*)?(\d{1,2})(?:\s*[-~至—–]\s*(\d{1,2}))?\s*节\s*\)')
 WEEK = re.compile(r'第?(\d{1,2})(?:[-~至—–](\d{1,2}))?周?(?:\(([单双])周?\)|([单双])周?)?')
+WEEK_FRAGMENT = re.compile(r'[\d\s第每周单双(),、;~至—–-]+')
+ROOM_KEYS = ('场地', '教室', '地点', '上课地点')
+TEACHER_KEYS = ('教师', '任课教师', '老师')
+FIELD_LABEL = re.compile(
+    r'(?:/\s*|(?<=\s))(' + '|'.join(r'\s*'.join(k) for k in ROOM_KEYS + TEACHER_KEYS) + r')\s*:')
 
 
 def _weeks(value: str) -> list[int]:
@@ -73,10 +78,19 @@ def _entry(row: dict) -> dict:
         raise ValueError(f'请检查「{name}」的节次（1–{MAX_PERIOD} 节）')
     weeks = _field(row.get('weeks'), '周次')
     _weeks(weeks)
-    room = row.get('room') or row.get('场地') or row.get('教室') or row.get('地点')
+    room = row.get('room') or next((row[k] for k in ROOM_KEYS if row.get(k)), '')
     return dict(day=_day(row.get('day')), start=int(start), end=int(end), name=name,
                 weeks=weeks, room=_field(room, '场地'),
                 teacher=_field(row.get('teacher', row.get('教师')), '教师'))
+
+
+def _cell_lines(text: str) -> list[str]:
+    """只合并节次和字段名内的空白，保留课名、地点和姓名中的空格。"""
+    text = unicodedata.normalize('NFKC', text)
+    text = PERIOD.sub(lambda m: ''.join(m[0].split()), text)
+    # 教务系统可能用空格或换行代替字段前的斜杠。
+    text = FIELD_LABEL.sub(lambda m: '/' + ''.join(m[1].split()) + ':', text)
+    return [s.strip() for s in text.splitlines() if s.strip()]
 
 
 def _cell(day, text: str) -> dict:
@@ -87,46 +101,51 @@ def _cell(day, text: str) -> dict:
         raise ValueError('同一行有多组节次，请将每门课单独写一行')
     weeks, *fields = text[match.end():].split('/')
     row = dict(day=day, name=text[:match.start()], start=match[1],
-               end=match[2] or match[1], weeks=weeks)
+               end=match[2] or match[1], weeks=''.join(weeks.split()))
     for field in fields:
         key, _, value = field.partition(':')
-        if key.strip() in ('场地', '教室', '地点') and value.strip():
+        if key in ROOM_KEYS and value.strip():
             row['room'] = value
-        if key.strip() in ('教师', '任课教师', '老师'):
+        if key in TEACHER_KEYS:
             row['teacher'] = value
     return _entry(row)
 
 
 def parse_text(text: str, day=None) -> list[dict]:
     """支持每行带星期、按星期分组、或为单元格文本单独传 day。"""
-    text = unicodedata.normalize('NFKC', text)
+    lines = _cell_lines(text)
     cells = []
-    pending_name = ''
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    current = None
+    pending_name = []
+    for i, line in enumerate(lines):
         heading = DAY.match(line)
         if heading:
             if pending_name:
                 raise ValueError('请在课程名后标明节次和周次')
             day = _day(heading[1])
+            current = None
             line = line[heading.end():].lstrip(' :|/\t')
         if not line:
             continue
         if PERIOD.search(line):
-            cells.append([day, pending_name + line])
-            pending_name = ''
-        elif cells and not pending_name and not heading and ('/' in line or line.startswith(':')):
-            # 从窄单元格复制时，换行可能出现在校区、姓名或字段名中间。
-            cells[-1][1] += line
-        else:
-            if pending_name:
-                raise ValueError('请将每门课单独写一行，并标明星期、节次和周次')
-            pending_name = line
+            current = [*pending_name, line]
+            cells.append((day, current))
+            pending_name = []
+            continue
+        if current and not pending_name:
+            # 节次独占下一行时，先为它保留课名，尤其是上一门课的教师为空时。
+            before_period = i + 1 < len(lines) and PERIOD.match(lines[i + 1])
+            previous = current[-1]
+            last_key = previous.rpartition('/')[2].partition(':')[0]
+            if ('/' in line or line.startswith(':') or WEEK_FRAGMENT.fullmatch(line)
+                    or (not before_period and (previous.endswith(('/', ':'))
+                                               or last_key in ROOM_KEYS + TEACHER_KEYS))):
+                current.append(line)
+                continue
+        pending_name.append(line)
     if pending_name or not cells:
         raise ValueError('未识别到完整课程，请检查课程名、节次和周次')
-    return [_cell(weekday, value) for weekday, value in cells]
+    return [_cell(weekday, ''.join(parts)) for weekday, parts in cells]
 
 
 def parse_json(data) -> list[dict]:
@@ -171,6 +190,7 @@ def timetable_entries(rows: list[dict]) -> list[dict]:
 
 def _column(day: int, lines: list[str]) -> list[dict]:
     # 先拼接同一列的各页。课程名通常独占一行，节次是每段课程的稳定标记。
+    lines = _cell_lines('\n'.join(lines))
     starts = []
     for i, line in enumerate(lines):
         period = PERIOD.search(line)
@@ -180,7 +200,7 @@ def _column(day: int, lines: list[str]) -> list[dict]:
         if not line[:period.start()].strip():
             first -= 1
             while first > 0 and not re.search(r'[/：:]|\d+\.\d+$', lines[first - 1]):
-                if PERIOD.search(lines[first - 1]):
+                if PERIOD.search(lines[first - 1]) or WEEK_FRAGMENT.fullmatch(lines[first - 1]):
                     break
                 first -= 1
         if first < 0 or (starts and first <= starts[-1]):
