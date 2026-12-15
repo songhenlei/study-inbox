@@ -800,6 +800,59 @@ section.task-group + section.task-group {
   gap: 10px;
   margin-top: 8px;
 }
+.state-choices {
+  display: grid;
+  width: 100%;
+  justify-self: stretch;
+  gap: 10px;
+}
+button.choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  height: auto;
+  min-height: 64px;
+  padding: 12px 14px;
+  text-align: left;
+  white-space: normal;
+}
+button.choice strong {
+  font-size: var(--f17);
+  font-weight: 650;
+}
+button.choice span {
+  font-size: var(--f13);
+  font-weight: 400;
+  line-height: 1.35;
+  opacity: 0.86;
+  overflow-wrap: anywhere;
+}
+button.primary.choice span { color: rgba(255, 255, 255, 0.92); opacity: 1; }
+button.primary:focus-visible {
+  outline: 2px solid #1c1c1e;
+  outline-offset: 3px;
+}
+.settings-panel { display: grid; gap: 12px; }
+.settings-lead {
+  color: var(--label-secondary);
+  font-size: var(--f14);
+}
+.settings-status {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.settings-status.is-offline,
+.settings-status.is-expired { color: #9a4d00; font-weight: 600; }
+.settings-status.is-error { color: var(--red); font-weight: 600; }
+.settings-status.is-ok { color: #11733e; font-weight: 600; }
+.platform-row.is-expired { box-shadow: inset 3px 0 #ff9500, var(--shadow-card); }
+.platform-row.is-offline { box-shadow: inset 3px 0 #c7c7cc, var(--shadow-card); }
+.platform-row.is-error { box-shadow: inset 3px 0 var(--red), var(--shadow-card); }
 
 /* Unified Toast Stack (iOS Floating Notification Pill) */
 .toast-region {
@@ -868,7 +921,8 @@ section.task-group + section.task-group {
 /* Dialog — iOS Sheet */
 dialog {
   width: min(100% - 32px, 520px);
-  max-height: calc(100% - 32px);
+  max-width: calc(100vw - 24px);
+  max-height: min(calc(100% - 32px), calc(100vh - 32px));
   margin: auto;
   padding: 22px;
   border: 0;
@@ -876,6 +930,7 @@ dialog {
   background: var(--bg);
   color: var(--label);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.18);
+  overflow: auto;
 }
 dialog::backdrop { background: rgba(0, 0, 0, 0.36); }
 dialog h2 {
@@ -970,12 +1025,17 @@ textarea { resize: vertical; }
     font-size: var(--f14);
   }
 
+  .toolbar, .header-layout, .header-actions, .shell {
+    min-width: 0;
+    max-width: 100%;
+  }
   .toolbar {
     gap: 10px;
     padding-block: 4px 14px;
   }
   .filter-bar {
     width: 100%;
+    max-width: 100%;
     flex-wrap: nowrap;
     overflow-x: auto;
     overscroll-behavior-x: contain;
@@ -1016,10 +1076,15 @@ textarea { resize: vertical; }
   }
   .card-actions {
     justify-content: flex-end;
+    flex-wrap: wrap;
     padding-top: 10px;
     border-top: 1px solid var(--separator);
     gap: 8px;
   }
+  .settings-card .card-actions { justify-content: stretch; }
+  .settings-card .card-actions button { flex: 1 1 auto; }
+  .state-actions { align-items: stretch; }
+  .state-actions button { height: auto; white-space: normal; }
   .card-action {
     min-height: 40px;
   }
@@ -1353,7 +1418,7 @@ body.tab-course .view-switch {
   box-shadow: 0 0 0 3px rgba(52, 199, 89, 0.12);
 }
 #sidebar-platforms:empty::before {
-  content: "暂无连接";
+  content: "还没连接";
   color: var(--label-secondary);
 }
 
@@ -1389,11 +1454,19 @@ body.tab-course .view-switch {
     place-content: center;
     justify-items: center;
     gap: 4px;
+    min-width: 0;
+    max-width: 100%;
     padding: 8px 0;
     color: #717582;
-    font-size: var(--f12);
-    line-height: 18px;
+    font-size: 11px;
+    line-height: 1.15;
     outline-offset: -3px;
+  }
+  .ios-tab span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .ios-tab, .ios-tab:hover:not(:disabled) { background: transparent; }
   .ios-tab .nav-icon { width: 22px; height: 22px; }

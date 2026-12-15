@@ -285,6 +285,7 @@ let laterExpanded = false;
 const expandedCourseDone = new Set();
 let draft = null;
 let busy = false;
+let syncing = false;
 let importSession = 0;
 
 function element(tag, content, className) {
@@ -373,6 +374,12 @@ function localDateInput(value) {
   const time = timestamp(value);
   if (!Number.isFinite(time)) return "";
   return new Date(time - new Date(time).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function draftDateValue(item) {
+  const exact = localDateInput(item?.due_at);
+  if (exact) return exact;
+  return /^\d{4}-\d{2}-\d{2}$/.test(item?.due_date_hint || "") ? item.due_date_hint + "T00:00" : "";
 }
 
 function compareByDueAsc(a, b) {
@@ -534,38 +541,67 @@ function makeSkeleton() {
 }
 
 function emptyTaskPanel(hasTasks) {
-  const row = element("div", "", "state-actions");
-  function action(text, attr) {
-    const button = element("button", text, row.childElementCount ? "secondary" : "primary");
+  const actions = element("div", "", "state-actions");
+  function action(text, attr, hint) {
+    const button = element("button", "", actions.childElementCount ? "secondary" : "primary");
     button.type = "button";
     button.dataset[attr] = "";
-    row.append(button);
+    if (hint) {
+      button.classList.add("choice");
+      button.append(element("strong", text), element("span", hint));
+    } else {
+      button.textContent = text;
+    }
+    if (attr === "syncAll" && syncing) {
+      button.disabled = true;
+      button.replaceChildren(document.createTextNode("同步中…"));
+      button.setAttribute("aria-busy", "true");
+    }
+    actions.append(button);
   }
 
   let panel;
   const hasConnected = connected().length > 0;
-  if (!hasTasks) {
+  if (!hasTasks && currentTab === "exam") {
+    panel = statePanel("还没有考试", "考试会在平台发布后自动出现在这里。你也可以粘贴一条考试通知。", "empty");
+    if (hasConnected) action("全部同步", "syncAll");
+    else action("连接平台", "connect");
+    action("手动导入", "import");
+  } else if (!hasTasks && currentTab === "course") {
+    panel = statePanel("还没有网课", hasConnected
+      ? "网课会跟着作业一起同步过来。也可以粘贴一条课程通知。"
+      : "先连接平台，或粘贴一条课程通知，网课就会出现在这里。", "empty");
+    if (hasConnected) action("全部同步", "syncAll");
+    else action("连接平台", "connect");
+    action("手动导入", "import");
+  } else if (!hasTasks && !allTasks.length && !hasConnected) {
+    panel = statePanel("还没有作业或考试", "先做下面一件事，作业和考试就会出现在这里。", "empty");
+    actions.classList.add("state-choices");
+    action("连接平台", "connect", "登录学习通、易班或雨课堂，之后自动同步");
+    action("手动导入", "import", "粘贴一条作业或考试通知");
+    action("导入课表", "importTimetable", "上传教务 PDF，或粘贴课程文本");
+  } else if (!hasTasks) {
     const title = allTasks.length ? "还没有" + document.querySelector("#tab-title").textContent : "还没有作业或考试";
     panel = statePanel(title, hasConnected
-      ? "同步已连接的平台，或手动粘贴一条作业或考试通知。"
-      : "连接平台后自动同步。也可以直接粘贴作业或考试通知，或导入课表 PDF 和课程文本。", "empty");
+      ? "同步已连接的平台，或粘贴一条作业、考试通知。"
+      : "连接平台后会自动同步。也可以粘贴一条通知，或导入课表。", "empty");
     if (hasConnected) action("全部同步", "syncAll");
+    else action("连接平台", "connect");
     action("手动导入", "import");
-    if (!hasConnected) action("连接平台", "connect");
-    action("导入课表", "importTimetable");
+    if (!hasConnected) action("导入课表", "importTimetable");
   } else {
     const title = {
-      unsubmitted: "暂无未交任务",
-      week: "未来 7 天没有截止任务",
-      unconfirmed: "暂无待确认的任务",
-      all: "已完成的任务已隐藏"
+      unsubmitted: "没有未交的任务",
+      week: "未来 7 天没有要交的",
+      unconfirmed: "没有待确认的任务",
+      all: "已完成的先收起来了"
     }[currentFilter];
-    panel = statePanel(title, "切到「全部」可查看已完成和待确认的任务。", "empty");
+    panel = statePanel(title, "切到「全部」，可以看到已完成和待确认的。", "empty");
     action("查看全部事务", "resetFilter");
     if (hasConnected) action("全部同步", "syncAll");
     else action("手动导入", "import");
   }
-  panel.append(row);
+  panel.append(actions);
   return panel;
 }
 
@@ -745,6 +781,10 @@ function renderCourseOverview(all, now) {
   }
   const fragment = document.createDocumentFragment();
   const courses = Array.from(map.values()).sort((a, b) => a.nearest - b.nearest);
+  if (!courses.length) {
+    inbox.replaceChildren(emptyTaskPanel(false));
+    return;
+  }
   for (const course of courses) {
     const card = element("section", "", "course-card");
     addCourseTile(card, course.displayName);
@@ -780,6 +820,7 @@ function renderCourseOverview(all, now) {
         showToast("已忽略 " + course.displayName, { type: "success", duration: 2200 });
       } catch {
         ign.disabled = false;
+        showToast("忽略失败，请重试", { type: "error", duration: 2500 });
       }
     };
     card.append(head, meta, bar, ign);
@@ -926,7 +967,27 @@ let gradesRequest = 0;
 
 function renderGradesPanel() {
   if (!gradesCache.length) {
-    inbox.replaceChildren(statePanel("还没有课程成绩", "平台算出成绩后会自动出现在这里。", "empty"));
+    const hasConnected = connected().length > 0;
+    const panel = statePanel(
+      "还没有课程成绩",
+      hasConnected
+        ? "成绩由已连接的平台同步。平台公布后，点「全部同步」就会出现在这里。"
+        : "成绩由平台同步。先连接一个平台，公布之后会自动出现在这里。",
+      "empty"
+    );
+    const actions = element("div", "", "state-actions");
+    const button = element("button", hasConnected ? (syncing ? "同步中…" : "全部同步") : "连接平台", "primary");
+    button.type = "button";
+    if (hasConnected) {
+      button.dataset.syncAll = "";
+      button.disabled = syncing;
+      if (syncing) button.setAttribute("aria-busy", "true");
+    } else {
+      button.dataset.connect = "";
+    }
+    actions.append(button);
+    panel.append(actions);
+    inbox.replaceChildren(panel);
     return;
   }
   const list = element("div", "", "card-list");
@@ -959,6 +1020,9 @@ async function refreshGradesCount() {
   try {
     rows = await (await request(api + "/api/grades")).json();
   } catch {
+    if (currentTab === "grades") {
+      showToast("课程成绩没有读到，请稍后重试。", { type: "error", duration: 3000 });
+    }
     return;
   }
   if (requestId !== gradesRequest || !Array.isArray(rows)) return;
@@ -971,7 +1035,7 @@ let ignoredItems = [];
 
 function renderIgnoredPanel() {
   if (!ignoredItems.length) {
-    inbox.replaceChildren(statePanel("没有被忽略的内容", "在作业卡片或课程页里点「忽略」，就会出现在这里。", "empty"));
+    inbox.replaceChildren(statePanel("没有忽略过的内容", "在作业卡片或网课里点「忽略」，它们会出现在这里，也可以随时恢复。", "empty"));
     return;
   }
   const list = element("div", "", "card-list");
@@ -984,6 +1048,9 @@ function renderIgnoredPanel() {
     const restore = element("button", "恢复", "card-action");
     restore.type = "button";
     restore.onclick = async () => {
+      if (restore.disabled) return;
+      restore.disabled = true;
+      restore.textContent = "恢复中…";
       const params = new URLSearchParams();
       if (item.kind === "task") {
         params.set("task_id", item.ref);
@@ -992,8 +1059,16 @@ function renderIgnoredPanel() {
         params.set("source", source);
         params.set("course", rest.join("|"));
       }
-      await fetch(api + "/api/ignore?" + params.toString(), { method: "DELETE" });
-      await loadTasks();
+      try {
+        const res = await fetch(api + "/api/ignore?" + params.toString(), { method: "DELETE" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        showToast("已恢复", { type: "success", duration: 2000 });
+        await loadTasks();
+      } catch {
+        restore.disabled = false;
+        restore.textContent = "恢复";
+        showToast("恢复失败，请重试", { type: "error", duration: 2500 });
+      }
     };
     const controls = element("div", "", "card-actions");
     controls.append(restore);
@@ -1005,24 +1080,56 @@ function renderIgnoredPanel() {
   inbox.replaceChildren(list);
 }
 
+function settingsStatus(item) {
+  const state = item.sync;
+  if (loginErrors.has(item.platform)) return loginErrors.get(item.platform);
+  if (!item.logged_in) return "未登录。点「登录」，在弹出的窗口里完成授权。";
+  if (state?.state === "needs_reauth") return "登录已过期。旧记录还在，重新登录后会继续同步。";
+  if (state?.state === "running") return "正在同步";
+  if (state?.state === "ok" || state?.state === "error") return platformStatus(item);
+  return "已登录。点「全部同步」可以马上拉取一次。";
+}
+
 function renderSettingsPanel() {
-  if (!connected().length) {
-    const panel = statePanel("尚未连接平台", "选择平台登录，登录成功后会自动同步作业和考试。", "empty");
-    const button = element("button", "连接平台", "primary");
-    button.dataset.connect = "";
+  if (!adapters.length) {
+    const panel = statePanel("还没读到平台", "请确认本地服务已启动，然后重试。", "empty");
+    const button = element("button", "重试", "primary");
+    button.type = "button";
+    button.onclick = () => checkConnection(false);
     panel.append(button);
     inbox.replaceChildren(panel);
     return;
   }
   const wrap = element("div", "", "settings-panel");
-  wrap.append(element("h2", "已连接的平台", "group-heading"));
+  wrap.append(element("h2", "平台", "group-heading"));
+  wrap.append(element("p", "登录后会自动同步作业、考试和成绩。登录过期时，点「重新登录」。", "settings-lead"));
   const list = element("div", "", "card-list");
-  for (const item of connected()) {
-    const row = element("article", "", "card");
+  for (const item of adapters) {
+    const waiting = pending.get(item.platform);
+    const expired = item.sync?.state === "needs_reauth";
+    const failed = item.sync?.state === "error" || loginErrors.has(item.platform);
+    const needsAction = !item.logged_in || expired || failed;
+    const row = element("article", "", "card settings-card");
     const body = element("div", "", "card-body");
-    body.append(element("h3", item.label || item.platform), element("div", platformStatus(item), "card-meta"));
+    const status = element("div", settingsStatus(item), "card-meta settings-status");
+    if (!item.logged_in) status.classList.add("is-offline");
+    else if (expired) status.classList.add("is-expired");
+    else if (failed) status.classList.add("is-error");
+    else if (item.sync?.state === "ok") status.classList.add("is-ok");
+    body.append(element("h3", item.label || item.platform), status);
+    const button = element(
+      "button",
+      waiting ? "等待扫码…" : item.logged_in ? "重新登录" : "登录",
+      needsAction ? "primary" : "text-button"
+    );
+    button.type = "button";
+    button.disabled = !!waiting;
+    if (waiting) button.setAttribute("aria-busy", "true");
+    button.onclick = () => login(item);
+    const controls = element("div", "", "card-actions");
+    controls.append(button);
     const content = element("div", "", "card-content");
-    content.append(body);
+    content.append(body, controls);
     row.append(content);
     list.append(row);
   }
@@ -1132,7 +1239,7 @@ function showStatus(tasks, demo) {
 
   clearInterval(statusTimer);
   const valid = Number.isFinite(latest);
-  sourceEl.textContent = serverDemo ? "演示数据 · 不连接平台" : demo ? "样例数据" : valid ? "实时同步" : tasks.length ? "本地导入" : "暂无任务";
+  sourceEl.textContent = serverDemo ? "演示数据 · 不连接平台" : demo ? "样例数据" : valid ? "实时同步" : tasks.length ? "本地导入" : "还没有任务";
   const update = () => { timeEl.textContent = valid ? "最后同步 " + relativeTime(latest) : "未同步"; };
   update();
   if (valid) statusTimer = setInterval(update, 60000);
@@ -1168,13 +1275,13 @@ async function readAdapters() {
 function platformStatus(item) {
   const state = item.sync;
   if (state?.state === "running") return "正在同步";
-  if (state?.state === "needs_reauth") return "需要重新登录 · 旧记录保留";
+  if (state?.state === "needs_reauth") return "登录已过期 · 旧记录还在";
   if (state?.state === "error") {
     const last = state.last_success_at ? " · 上次成功 " + relativeTime(timestamp(state.last_success_at)) : "";
-    return "同步失败 · 旧记录保留" + last;
+    return "同步失败 · 旧记录还在" + last;
   }
   if (state?.state === "ok") return "同步成功 · 本次读到 " + state.count + " 条";
-  return item.logged_in ? "登录态已保存 · 暂未验证" : "未登录";
+  return item.logged_in ? "已登录 · 还没同步过" : "未登录";
 }
 
 function renderConnections() {
@@ -1201,14 +1308,21 @@ function renderConnections() {
     const { platform, label, logged_in } = item;
     const state = pending.get(platform);
     const row = element("div", "", "platform-row");
+    if (!logged_in) row.classList.add("is-offline");
+    else if (item.sync?.state === "needs_reauth") row.classList.add("is-expired");
+    else if (item.sync?.state === "error" || loginErrors.has(platform)) row.classList.add("is-error");
     const status = loginErrors.get(platform) || platformStatus(item);
+    const expired = item.sync?.state === "needs_reauth";
     const button = element("button", state ? "等待扫码…" : logged_in ? "重新登录" : "登录",
-      logged_in ? "text-button" : "primary");
+      !logged_in || expired ? "primary" : "text-button");
+    button.type = "button";
     button.disabled = !!state;
+    if (state) button.setAttribute("aria-busy", "true");
     button.onclick = () => login(item);
     row.append(element("strong", label), element("span", status, item.sync?.state === "ok" ? "connected" : ""), button);
     if (state?.confirm && state.started) {
       const done = element("button", "已完成登录", "primary");
+      done.type = "button";
       done.onclick = () => { state.confirm = false; };
       row.append(done);
     }
@@ -1231,6 +1345,7 @@ async function checkConnection(silent = false) {
     if (currentTab === "settings") renderSettingsPanel();
   } catch {
     loginBanner.hidden = true;
+    if (currentTab === "settings") renderSettingsPanel();
     if (!silent) {
       showToast("读取平台状态失败，请确认本地服务已启动。", {
         type: "error",
@@ -1243,6 +1358,7 @@ async function checkConnection(silent = false) {
 }
 
 async function login({ platform, logged_in }) {
+  if (pending.has(platform)) return;
   const state = { confirm: logged_in, started: false };
   pending.set(platform, state);
   loginErrors.delete(platform);
@@ -1298,13 +1414,40 @@ async function login({ platform, logged_in }) {
 // Keep background, login-triggered and manual syncs in the same queue.
 let syncQueue = Promise.resolve();
 let queuedSyncs = 0;
+function setSyncBusy(busy, headerLabel) {
+  syncing = busy;
+  syncButton.disabled = busy;
+  if (busy) syncButton.setAttribute("aria-busy", "true");
+  else syncButton.removeAttribute("aria-busy");
+  syncButton.textContent = busy ? (headerLabel || "同步中…") : "全部同步";
+  if (!busy) syncButton.hidden = !adapters.length;
+  for (const button of document.querySelectorAll("[data-sync-all]")) {
+    button.disabled = busy;
+    if (busy) button.setAttribute("aria-busy", "true");
+    else button.removeAttribute("aria-busy");
+    button.textContent = busy ? "同步中…" : "全部同步";
+  }
+}
 function enqueueSync(items, silent = false) {
-  if (!items.length || serverDemo || (silent && queuedSyncs)) return;
+  if (serverDemo || (silent && (queuedSyncs || syncing))) return;
+  if (!items.length) {
+    if (!silent) {
+      showToast("尚未连接平台，请先登录一个平台，或直接手动导入。", {
+        duration: 5000, actionLabel: "连接平台", onAction: focusPlatforms
+      });
+    }
+    return;
+  }
+  if (!silent && syncing) return;
   queuedSyncs++;
+  if (!silent) setSyncBusy(true, `同步中 · ${items.length} 个平台`);
   syncQueue = syncQueue
     .then(() => silent ? silentSync(items) : syncTasks(items))
     .catch(() => {})
-    .finally(() => { queuedSyncs--; });
+    .finally(() => {
+      queuedSyncs--;
+      if (!silent) setSyncBusy(false);
+    });
 }
 syncButton.onclick = () => enqueueSync(connected());
 
@@ -1321,25 +1464,47 @@ async function refreshIgnoredButton() {
     if (currentTab === "ignored") renderIgnoredPanel();
   } catch {
     restoreIgnoredBtn.hidden = true;
+    if (currentTab === "ignored") {
+      showToast("已忽略列表没有读到，请稍后重试。", { type: "error", duration: 3000 });
+    }
   }
 }
 restoreIgnoredBtn.onclick = async () => {
-  const res = await request(api + "/api/ignore");
-  const items = (await res.json()).items || [];
+  if (restoreIgnoredBtn.disabled) return;
+  let items;
+  try {
+    const res = await request(api + "/api/ignore");
+    items = (await res.json()).items || [];
+  } catch {
+    showToast("已忽略列表没有读到，请稍后重试。", { type: "error", duration: 3000 });
+    return;
+  }
   if (!items.length) return;
   if (!window.confirm(`恢复 ${items.length} 条被忽略的课程/作业？`)) return;
-  await Promise.all(items.map((it) => {
-    const params = new URLSearchParams();
-    if (it.kind === "task") {
-      params.set("task_id", it.ref);
-    } else {
-      const [source, ...rest] = it.ref.split("|");
-      params.set("source", source);
-      params.set("course", rest.join("|"));
-    }
-    return fetch(api + "/api/ignore?" + params.toString(), { method: "DELETE" });
-  }));
-  await loadTasks();
+  restoreIgnoredBtn.disabled = true;
+  restoreIgnoredBtn.textContent = "恢复中…";
+  restoreIgnoredBtn.setAttribute("aria-busy", "true");
+  try {
+    await Promise.all(items.map(async (it) => {
+      const params = new URLSearchParams();
+      if (it.kind === "task") {
+        params.set("task_id", it.ref);
+      } else {
+        const [source, ...rest] = it.ref.split("|");
+        params.set("source", source);
+        params.set("course", rest.join("|"));
+      }
+      const res = await fetch(api + "/api/ignore?" + params.toString(), { method: "DELETE" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+    }));
+    showToast("已恢复 " + items.length + " 条", { type: "success", duration: 2200 });
+    await loadTasks();
+  } catch {
+    showToast("恢复失败，请重试。", { type: "error", duration: 3000 });
+  } finally {
+    restoreIgnoredBtn.disabled = false;
+    restoreIgnoredBtn.removeAttribute("aria-busy");
+  }
 };
 
 // 后台静默同步：每 5 分钟一次，不碰按钮、不弹 toast；数据没变时 renderTasks 会跳过重绘
@@ -1370,14 +1535,7 @@ async function syncPlatform(platform) {
 }
 
 async function syncTasks(items) {
-  if (!items.length) {
-    showToast("尚未连接平台，请先登录一个平台，或直接手动导入。", {
-      duration: 5000, actionLabel: "连接平台", onAction: focusPlatforms
-    });
-    return;
-  }
-  syncButton.disabled = true;
-  syncButton.hidden = false;
+  if (!items.length) return;
   banner.hidden = true;
   banner.classList.remove("error");
   const start = performance.now();
@@ -1423,9 +1581,6 @@ async function syncTasks(items) {
       syncElapsed.hidden = true;
     }
     if (elapsed) elapsed.textContent = "";
-    syncButton.disabled = false;
-    syncButton.hidden = !adapters.length;
-    syncButton.textContent = "全部同步";
     await checkConnection(true);
   }
 }
@@ -1604,7 +1759,8 @@ inbox.addEventListener("click", async (event) => {
       });
       if (!res.ok) throw new Error("open failed");
     } catch {
-      window.open(openBtn.dataset.openUrl, "_blank", "noopener,noreferrer");
+      const opened = window.open(openBtn.dataset.openUrl, "_blank", "noopener,noreferrer");
+      if (!opened) showToast("没能打开页面，请检查浏览器是否拦截了弹窗。", { type: "error", duration: 3000 });
     }
     return;
   }
@@ -1663,6 +1819,13 @@ function setBusy(value) {
   busy = value;
   parseButton.disabled = value;
   addButton.disabled = value;
+  if (value) {
+    parseButton.setAttribute("aria-busy", "true");
+    addButton.setAttribute("aria-busy", "true");
+  } else {
+    parseButton.removeAttribute("aria-busy");
+    addButton.removeAttribute("aria-busy");
+  }
 }
 
 function setMessage(value) {
@@ -1723,7 +1886,7 @@ parseForm.addEventListener("submit", async (event) => {
     draftTitle.value = draft.title ?? "";
     draftCourse.value = draft.course ?? "";
     draftType.value = draft.type;
-    draftDate.value = localDateInput(draft.due_at);
+    draftDate.value = draftDateValue(draft);
     draftForm.hidden = false;
     setMessage("");
     draftTitle.focus();

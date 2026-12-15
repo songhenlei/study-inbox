@@ -256,7 +256,12 @@ button.tt-course.is-live { box-shadow: inset 0 0 0 2px var(--blue); }
   margin-bottom: 10px;
 }
 .tt-empty p { color: #666b77; }
-.tt-empty button { margin-top: 12px; }
+.tt-empty button {
+  max-width: 100%;
+  height: auto;
+  margin-top: 12px;
+  white-space: normal;
+}
 
 /* 导入、学期设置与课程详情 */
 .tt-dialog { padding: 18px 24px 24px; }

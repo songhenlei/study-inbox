@@ -82,11 +82,29 @@ const timetable = (() => {
   function empty(title, detail, text, onClick) {
     const panel = statePanel(title, detail, "empty tt-empty");
     panel.prepend(icon("timetable"));
-    const button = element("button", text || "导入课表", text ? "text-button" : "primary");
+    const button = element("button", text || "导入课表", "primary");
     button.type = "button";
     button.onclick = onClick || showImport;
     panel.append(button);
     return panel;
+  }
+
+  function classWeeks() {
+    const weeks = new Set();
+    for (const entry of entries || []) {
+      for (const session of [entry, ...(entry.alternates || [])]) {
+        for (const n of session.week_numbers || []) {
+          if (n >= 1 && n <= maxWeek) weeks.add(n);
+        }
+      }
+    }
+    return [...weeks].sort((a, b) => a - b);
+  }
+
+  function nearestClassWeek(from) {
+    const weeks = classWeeks();
+    if (!weeks.length) return null;
+    return weeks.reduce((best, n) => Math.abs(n - from) < Math.abs(best - from) ? n : best);
   }
 
   function showDetail(row) {
@@ -161,7 +179,19 @@ const timetable = (() => {
       list.append(item);
     }
     if (!rows.length) {
-      list.append(empty(days[selectedDay - 1] + "没有课", "点选其他日期，查看当天课程。"));
+      const nextDay = weekRows().map((row) => row.day).find((day) => day !== selectedDay);
+      list.append(empty(
+        days[selectedDay - 1] + "没有课",
+        nextDay ? "这一天没有课。可以点上面的日期，或直接看有课的一天。" : "这一天没有课。点上面的日期看看别的天。",
+        nextDay ? "查看有课的一天" : "换一天",
+        nextDay
+          ? () => {
+            selectedDay = nextDay;
+            render();
+            view.querySelector(".tt-days [aria-pressed=true]")?.focus({ preventScroll: true });
+          }
+          : () => view.querySelector(".tt-days button")?.focus()
+      ));
     }
     return list;
   }
@@ -225,7 +255,20 @@ const timetable = (() => {
       monday.getFullYear() + "年" + monthDay(monday) + " – " + monthDay(sunday);
     $("#tt-summary").replaceChildren(element("span", summary), element("span", rows.length + " 堂课"));
     if (!rows.length) {
-      view.replaceChildren(empty("第 " + week + " 周没有课", "可以切换教学周，或导入新的课表。"));
+      const todayWeek = Math.min(maxWeek, Math.max(1, currentWeek(now)));
+      const backToToday = !isThisWeek && classWeeks().includes(todayWeek);
+      const target = backToToday ? todayWeek : nearestClassWeek(week);
+      const canSwitch = target != null && target !== week;
+      view.replaceChildren(empty(
+        "第 " + week + " 周没有课",
+        canSwitch
+          ? (target === todayWeek
+            ? "这周没有课。可以回到本周，或导入新的课表。"
+            : "这周没有课。可以切到有课的一周，或导入新的课表。")
+          : "这周没有课。可以换一周看看，或导入新的课表。",
+        canSwitch ? (target === todayWeek ? "回到本周" : "切换到有课的周") : "导入课表",
+        canSwitch ? () => { week = target; render(); } : showImport
+      ));
       return;
     }
     const grid = element("div", "", compact.matches ? "tt-days" : "tt-grid");
@@ -393,6 +436,7 @@ const timetable = (() => {
     const controls = modal.querySelectorAll("input, button, select, textarea");
     for (const control of controls) control.disabled = true;
     submit.textContent = "导入中…";
+    submit.setAttribute("aria-busy", "true");
     try {
       const response = await fetch(url + "/import", options);
       const data = await response.json();
@@ -409,6 +453,7 @@ const timetable = (() => {
     } finally {
       for (const control of controls) control.disabled = false;
       submit.textContent = "确认导入";
+      submit.removeAttribute("aria-busy");
     }
     await open({ afterImport: true });
   };
