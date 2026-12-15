@@ -59,7 +59,66 @@ def upcoming_exams(jar: dict) -> list[dict]:
     return ((data.get("data") or {}).get("upcomingExam")) or []
 
 
-def sync(cookies: list[dict]) -> list[dict]:
+def _get_c(jar: dict, path: str, cid: str, sku: str | None = None) -> dict | None:
+    headers = dict(HEADERS)
+    headers.update({"xtbz": "ykt", "xt-agent": "web", "uv-id": "2962", "university-id": "2962", "classroom-id": str(cid)})
+    if sku:
+        headers["sku-id"] = str(sku)
+    try:
+        r = requests.get(BASE + path, cookies=jar, headers=headers, timeout=25)
+        return r.json() if r.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def _num(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def course_scores(jar: dict) -> list[dict]:
+    """有实际计算成绩的课程：课程 -> sku -> score_detail + 班级统计。"""
+    out: list[dict] = []
+    for course in courses(jar):
+        cid = str(course.get("classroom_id") or "")
+        display = ((course.get("course") or {}).get("name")) or course.get("name") or ""
+        if not cid or not display:
+            continue
+        sku_list = _get_c(
+            jar,
+            f"/c27/online_courseware/course/classroom/{cid}/0/sku_list/?term=latest&uv_id=2962&classroom_id={cid}",
+            cid,
+        ) or {}
+        items = ((sku_list.get("data") or {}).get("data_list")) or []
+        sku = next((str(x.get("sku_id")) for x in items if x.get("sku_id")), None)
+        if not sku:
+            continue
+        detail = _get_c(
+            jar,
+            f"/c27/online_courseware/schedule/score_detail/single/{sku}/0/?term=latest&uv_id=2962&classroom_id={cid}",
+            cid,
+            sku,
+        ) or {}
+        final = (detail.get("data") or {}).get("user_final_score")
+        if _num(final) is None or _num(final) <= 0:
+            continue
+        stat = _get_c(jar, f"/c27/online_courseware/schedule/score_statistic/{cid}/{sku}/", cid, sku) or {}
+        stat_data = (stat.get("data") or {}).get("data") or {}
+        out.append(
+            {
+                "course": display,
+                "score": str(final),
+                "max_score": str(stat_data.get("max_score")) if stat_data.get("max_score") is not None else None,
+                "class_avg": str(stat_data.get("average_score")) if stat_data.get("average_score") is not None else None,
+                "attendance": None,
+            }
+        )
+    return out
+
+
+def sync(cookies: list[dict]) -> dict:
     jar = {c["name"]: c["value"] for c in cookies}
     now = datetime.now().replace(second=0, microsecond=0).isoformat(timespec="minutes")
     items: list[dict] = []
@@ -69,6 +128,7 @@ def sync(cookies: list[dict]) -> list[dict]:
     for course in courses(jar):
         cid = course.get("classroom_id")
         name = course.get("name") or ""
+        display = ((course.get("course") or {}).get("name")) or name
         if not cid or not name:
             continue
         items.append(
@@ -76,8 +136,8 @@ def sync(cookies: list[dict]) -> list[dict]:
                 "source": "yuketang",
                 "native_id": f"course:{cid}",
                 "type": "course",
-                "title": name,
-                "course": name,
+                "title": display,
+                "course": display,
                 "due_at": None,
                 "status": "unknown",
                 "url": f"{BASE}/v2/web/studentLog/{cid}?university_id=2962&platform_id=3",
@@ -113,7 +173,11 @@ def sync(cookies: list[dict]) -> list[dict]:
                 "last_synced_at": now,
             }
         )
-    return items
+    try:
+        scores = course_scores(jar)
+    except Exception:
+        scores = []
+    return {"tasks": items, "scores": scores}
 
 
 def main() -> int:

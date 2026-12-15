@@ -45,6 +45,7 @@ class Store:
         with self.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS tasks (' + ', '.join(f'{k} TEXT' + (' PRIMARY KEY' if k == 'id' else '') for k in FIELDS) + ')')
             db.execute('CREATE TABLE IF NOT EXISTS ignored (kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT, PRIMARY KEY (kind, ref))')
+            db.execute('CREATE TABLE IF NOT EXISTS course_scores (source TEXT NOT NULL, course TEXT NOT NULL, score TEXT, max_score TEXT, class_avg TEXT, attendance TEXT, updated_at TEXT, PRIMARY KEY (source, course))')
 
     def connect(self):
         db = sqlite3.connect(self.path)
@@ -101,6 +102,27 @@ class Store:
     def ignored_list(self) -> list[dict]:
         with self.connect() as db:
             return [dict(row) for row in db.execute('SELECT kind, ref, created_at FROM ignored ORDER BY created_at DESC')]
+
+    def replace_scores(self, source: str, rows: list[dict]) -> None:
+        with self.connect() as db:
+            db.execute('DELETE FROM course_scores WHERE source = ?', (source,))
+            for row in rows:
+                db.execute(
+                    'INSERT OR REPLACE INTO course_scores (source, course, score, max_score, class_avg, attendance, updated_at) VALUES (?,?,?,?,?,?,?)',
+                    (
+                        source,
+                        row.get('course', ''),
+                        row.get('score'),
+                        row.get('max_score'),
+                        row.get('class_avg'),
+                        row.get('attendance'),
+                        now(),
+                    ),
+                )
+
+    def list_scores(self) -> list[dict]:
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('SELECT * FROM course_scores ORDER BY course')]
 
     def list(self):
         ignored = self.ignored()
