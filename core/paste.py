@@ -45,11 +45,14 @@ def parse(text, today=None):
     match = next((m for m in DEADLINE.finditer(text) if m['label'] or m['action']), None)
     match = match or DEADLINE.search(text)
     due = None
+    date_hint = None
     if match:
         try:
             day = _day(match['day'], today or date.today())
-            hour, minute, second = (int(match[key] or 0) for key in ('hour', 'minute', 'second'))
-            due = normalize_due(f'{day}T{hour:02}:{minute:02}:{second:02}{match["zone"] or ""}')
+            date_hint = day.isoformat()
+            if match['hour']:
+                hour, minute, second = (int(match[key] or 0) for key in ('hour', 'minute', 'second'))
+                due = normalize_due(f'{day}T{hour:02}:{minute:02}:{second:02}{match["zone"] or ""}')
         except (ValueError, OverflowError):
             pass
 
@@ -66,6 +69,6 @@ def parse(text, today=None):
     title = re.sub(r'(?:作业|考试|通知)\s*[：:]', ' ', first).strip(' ：:')
     title = title or first.strip(' ：:') or '未命名事项'
     return prepare({
-        'source': 'manual', 'type': kind, 'title': title, 'course': course, 'due_at': due,
+        'source': 'manual', 'type': kind, 'title': title, 'course': course, 'due_at': due, 'due_date_hint': date_hint,
         'status': 'unknown', 'url_kind': 'none', 'source_state': 'manual',
     })

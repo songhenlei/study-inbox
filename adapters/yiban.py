@@ -104,20 +104,6 @@ def parse_homeworks(page: str) -> list[dict]:
     return [r for r in rows if r["title"]]
 
 
-def is_submitted(jar: dict, href: str) -> bool:
-    if not href:
-        return False
-    page = _get(href, jar)
-    if page is None:
-        return False
-    m = re.search(r"<textarea[^>]*>(.*?)</textarea>", page, re.S)
-    if not m:
-        return False
-    text = html_lib.unescape(m.group(1))
-    text = TAGS.sub("", text).replace("\xa0", " ")
-    return len(re.sub(r"\s+", "", text)) > 50
-
-
 def parse_exams(page: str) -> list[dict]:
     rows = []
     for eid, block in re.findall(r'<li\b[^>]*data-exam-id="(\d+)"[^>]*>(.*?)</li>', page, re.S):
@@ -163,9 +149,7 @@ def sync(cookies: list[dict]) -> list[dict]:
         gid = group["id"]
         gname = _group_name(hw_page or ex_page, group["name"])
         homeworks = parse_homeworks(hw_page)
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            submitted = list(pool.map(lambda r: is_submitted(jar, r["href"]), homeworks))
-        for row, done in zip(homeworks, submitted):
+        for row in homeworks:
             m = DUE.search(row["flow"])
             wid = re.search(r"/homework/(\d+)", row["href"])
             items.append(
@@ -178,8 +162,8 @@ def sync(cookies: list[dict]) -> list[dict]:
                     "due_at": _iso(f"{m.group(1)}.{m.group(2)}.{m.group(3)} {m.group(4)}:{m.group(5)}")
                     if m
                     else None,
-                    # 列表页【进行中】只是活动状态；提交与否看详情页编辑框有没有正文
-                    "status": "done" if done else "todo",
+                    # 列表反映活动而非个人提交状态。不读取作业正文来推测。
+                    "status": "unknown",
                     "url": row["href"] or f"{BASE}/group/{gid}/homeworks",
                     "url_kind": "detail" if row["href"] else "course",
                     "source_state": "ok",
