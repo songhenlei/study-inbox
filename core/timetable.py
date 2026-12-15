@@ -1,6 +1,8 @@
 """教务课表的文本、JSON 和带文字层的 PDF 导入。星期一为 1。"""
+import hashlib
 import importlib.util
 import json
+import math
 import re
 import subprocess
 import sys
@@ -19,6 +21,13 @@ ROOM_KEYS = ('场地', '教室', '地点', '上课地点')
 TEACHER_KEYS = ('教师', '任课教师', '老师')
 FIELD_LABEL = re.compile(
     r'(?:/\s*|(?<=\s))(' + '|'.join(r'\s*'.join(k) for k in ROOM_KEYS + TEACHER_KEYS) + r')\s*:')
+
+
+def fingerprint(day, start, end, name, weeks, room, teacher, kch) -> str:
+    """删除标记只匹配同一段排课，学分、来源和本地 ID 的变化不影响匹配。"""
+    parts = [str(v).strip() if v is not None else ''
+             for v in (day, start, end, name, weeks, room, teacher, kch)]
+    return hashlib.sha1(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:12]
 
 
 def _weeks(value: str) -> list[int]:
@@ -79,9 +88,16 @@ def _entry(row: dict) -> dict:
     weeks = _field(row.get('weeks'), '周次')
     _weeks(weeks)
     room = row.get('room') or next((row[k] for k in ROOM_KEYS if row.get(k)), '')
-    return dict(day=_day(row.get('day')), start=int(start), end=int(end), name=name,
-                weeks=weeks, room=_field(room, '场地'),
-                teacher=_field(row.get('teacher', row.get('教师')), '教师'))
+    entry = dict(day=_day(row.get('day')), start=int(start), end=int(end), name=name,
+                 weeks=weeks, room=_field(room, '场地'),
+                 teacher=_field(row.get('teacher', row.get('教师')), '教师'))
+    for key, label in (('kch', '课程代码'), ('credit', '学分')):
+        if key in row:
+            value = row[key]
+            if type(value) is int or (type(value) is float and math.isfinite(value)):
+                value = str(value)
+            entry[key] = _field(value, label) or None
+    return entry
 
 
 def _cell_lines(text: str) -> list[str]:
@@ -178,13 +194,17 @@ def timetable_entries(rows: list[dict]) -> list[dict]:
     """同一课程、节次及场地可能按周换教师。数据库逐段存，界面按时段计数。"""
     result = {}
     for row in rows:
-        key = tuple(row[k] for k in ('day', 'start', 'end', 'name', 'room'))
+        key = tuple(row.get(k) for k in ('day', 'start', 'end', 'name', 'room',
+                                         'source', 'kch', 'credit'))
         numbers = _weeks(row['weeks'])
         if key not in result:
             result[key] = dict(row, week_numbers=numbers)
         else:
             alt = dict(weeks=row['weeks'], teacher=row['teacher'], week_numbers=numbers)
             result[key].setdefault('alternates', []).append(alt)
+            # 保留旧的 alternates 格式，分周操作按相同下标找到对应的数据库记录。
+            if 'id' in row:
+                result[key].setdefault('alternate_ids', []).append(row['id'])
     return list(result.values())
 
 

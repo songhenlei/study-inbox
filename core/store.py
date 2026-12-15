@@ -5,7 +5,21 @@ import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
+from core.timetable import _entry, fingerprint
+
 FIELDS = ('id', 'source', 'native_id', 'type', 'title', 'course', 'start_at', 'due_at', 'due_date_hint', 'status', 'url', 'url_kind', 'source_state', 'last_synced_at', 'confirmed_at', 'created_at', 'updated_at')
+TIMETABLE_FIELDS = ('day', 'start', 'end', 'name', 'weeks', 'room', 'teacher', 'kch', 'credit')
+TIMETABLE_COLUMNS = ', '.join((*TIMETABLE_FIELDS, 'source', 'updated_at'))
+TIMETABLE_INSERT = (
+    f'INSERT INTO timetable ({TIMETABLE_COLUMNS}, source_ref) '
+    'VALUES (:day, :start, :end, :name, :weeks, :room, :teacher, :kch, :credit, :source, :updated_at, :source_ref)'
+)
+
+
+def _timetable_ref(row):
+    return fingerprint(row['day'], row['start'], row['end'], row['name'], row['weeks'],
+                       row['room'], row['teacher'], row['kch'])
+
 
 def normalize_due(value):
     if value is None or value == '':
@@ -107,13 +121,28 @@ class Store:
             for col in ('gpa', 'gpa_credit', 'credit'):
                 if col not in score_cols:
                     db.execute(f'ALTER TABLE course_scores ADD COLUMN {col} TEXT')
-            db.execute('''CREATE TABLE IF NOT EXISTS timetable (
+            timetable_schema = '''CREATE TABLE IF NOT EXISTS timetable (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 day INTEGER NOT NULL CHECK(day BETWEEN 1 AND 7),
                 start INTEGER NOT NULL, end INTEGER NOT NULL,
                 name TEXT NOT NULL, weeks TEXT NOT NULL, room TEXT NOT NULL,
                 teacher TEXT NOT NULL, updated_at TEXT NOT NULL,
+                kch TEXT, credit TEXT, source TEXT NOT NULL DEFAULT 'import', source_ref TEXT,
                 CHECK(1 <= start AND start <= end AND end <= 12)
-            )''')
+            )'''
+            db.execute(timetable_schema)
+            tt_cols = {r['name'] for r in db.execute('PRAGMA table_info(timetable)')}
+            for col, definition in (('kch', 'TEXT'), ('credit', 'TEXT'),
+                                    ('source', "TEXT NOT NULL DEFAULT 'import'"), ('source_ref', 'TEXT')):
+                if col not in tt_cols:
+                    db.execute(f'ALTER TABLE timetable ADD COLUMN {col} {definition}')
+            if 'id' not in tt_cols:
+                # SQLite 不能直接添加自增主键。保留旧行号，避免刷新后旧弹窗操作到新课程。
+                db.execute('ALTER TABLE timetable RENAME TO timetable_without_id')
+                db.execute(timetable_schema)
+                db.execute(f'INSERT INTO timetable (id, {TIMETABLE_COLUMNS}, source_ref) '
+                           f'SELECT rowid, {TIMETABLE_COLUMNS}, source_ref FROM timetable_without_id')
+                db.execute('DROP TABLE timetable_without_id')
             db.execute('''CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
@@ -128,19 +157,79 @@ class Store:
     def list_timetable(self) -> list[dict]:
         with self.connect() as db:
             return [dict(row) for row in db.execute(
-                'SELECT day, start, end, name, weeks, room, teacher, updated_at '
-                'FROM timetable ORDER BY day, start, end, rowid'
+                f'SELECT id, {TIMETABLE_COLUMNS} FROM timetable ORDER BY day, start, end, id'
             )]
 
-    def replace_timetable(self, rows: list[dict]) -> None:
+    def add_timetable_entry(self, row: dict) -> dict:
+        values = {'kch': None, 'credit': None, **_entry(row),
+                  'source': 'manual', 'updated_at': now(), 'source_ref': None}
+        with self.connect() as db:
+            return dict(db.execute(
+                TIMETABLE_INSERT + f' RETURNING id, {TIMETABLE_COLUMNS}', values
+            ).fetchone())
+
+    def update_timetable_entry(self, entry_id: int, fields: dict) -> dict | None:
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM timetable WHERE id = ?', (entry_id,)).fetchone()
+            if row is None:
+                return None
+            values = _entry({k: fields.get(k, row[k]) for k in TIMETABLE_FIELDS})
+            # 分段编辑后再删除时，仍要拦住来源中的原始排课。老库记录在首次编辑时补指纹。
+            ref = row['source_ref']
+            if row['source'] != 'manual' and not ref:
+                ref = _timetable_ref(row)
+            assignments = ', '.join(f'{k}=:{k}' for k in TIMETABLE_FIELDS)
+            return dict(db.execute(
+                f'UPDATE timetable SET {assignments}, updated_at=:updated_at, source_ref=:source_ref '
+                f'WHERE id=:id RETURNING id, {TIMETABLE_COLUMNS}',
+                dict(values, id=entry_id, updated_at=now(), source_ref=ref),
+            ).fetchone())
+
+    def delete_timetable_entry(self, entry_id: int) -> bool:
+        with self.connect() as db:
+            row = db.execute('DELETE FROM timetable WHERE id = ? RETURNING *', (entry_id,)).fetchone()
+            if row is None:
+                return False
+            if row['source'] != 'manual':
+                db.execute(
+                    "INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES ('timetable', ?, ?)",
+                    (row['source_ref'] or _timetable_ref(row), now()),
+                )
+            return True
+
+    def replace_timetable(self, rows: list[dict], source: str = 'import') -> list[dict]:
         stamp = now()
+        accepted = []
+        with self.connect() as db:
+            deleted = {r['ref'] for r in db.execute("SELECT ref FROM ignored WHERE kind = 'timetable'")}
+            for row in rows:
+                values = {'room': '', 'teacher': '', 'kch': None, 'credit': None, **row,
+                          'source': source, 'updated_at': stamp}
+                values['source_ref'] = _timetable_ref(values)
+                if values['source_ref'] not in deleted:
+                    accepted.append(values)
+            db.execute('DELETE FROM timetable WHERE source = ?', (source,))
+            # 同一门课可能既来自教务同步又来自 PDF/粘贴导入：自动来源之间按
+            # (星期,起止节,课名,周次,教室,教师) 去重（忽略课程代码/学分的差异），
+            # 手工添加（source='manual'）永远保留。
+            def loose(row):
+                return (int(row['day']), int(row['start']), int(row['end']), row['name'],
+                        row['weeks'] or '', row['room'] or '', row['teacher'] or '')
+            incoming = {loose(v) for v in accepted}
+            if incoming:
+                for existing in db.execute(
+                        "SELECT id, day, start, end, name, weeks, room, teacher FROM timetable "
+                        "WHERE source <> 'manual'").fetchall():
+                    if loose(existing) in incoming:
+                        db.execute('DELETE FROM timetable WHERE id = ?', (existing['id'],))
+            db.executemany(TIMETABLE_INSERT, accepted)
+        return accepted
+
+    def clear_timetable(self) -> None:
         with self.connect() as db:
             db.execute('DELETE FROM timetable')
-            db.executemany(
-                'INSERT INTO timetable (day, start, end, name, weeks, room, teacher, updated_at) '
-                'VALUES (:day, :start, :end, :name, :weeks, :room, :teacher, :updated_at)',
-                (dict(row, updated_at=stamp) for row in rows),
-            )
+            db.execute("DELETE FROM ignored WHERE kind = 'timetable'")
 
     def set_meta(self, key: str, value: str) -> None:
         with self.connect() as db:

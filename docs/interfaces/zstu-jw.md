@@ -289,7 +289,9 @@ python adapters/jw.py --cookies .cache/jw-cookies.json --out D:\harness\.tmp\jw-
       "name": "<kcmc>",
       "weeks": "3-18周",
       "room": "<cdmc>",
-      "teacher": "<xm>"
+      "teacher": "<xm>",
+      "kch": "<kch>",
+      "credit": "<xf>"
     }
   ],
   "calendar": {
@@ -305,10 +307,17 @@ python adapters/jw.py --cookies .cache/jw-cookies.json --out D:\harness\.tmp\jw-
 - `POST /api/sync/jw`：调用 `adapters/jw.py`，写入：
   - `tasks` → `store.upsert_many` + `store.prune_completed`（`prune_completed` 仅清理 `type IN ('homework', 'notice')` 的已完成过期条目，`exam` 历史永久保留）；
   - `scores` → `store.replace_scores('jw', ...)`（入库 `gpa`/`gpa_credit`/`credit`，`/api/grades` 带出；前端课程成绩页展示单科绩点/学分绩点/学分及顶部加权平均绩点）；
-  - `timetable` → 非空时调用 `store.replace_timetable(...)`（`/api/timetable` 可见；空列表不覆盖已有课表）；
+  - `timetable` → 非空时调用 `store.replace_timetable(rows, source='jw')`，只替换教务排课。空列表保留原课表。课程代码 `kch` 和学分 `credit` 为可选文本，保留前导零和小数位。
   - `calendar` → `store.set_calendar(...)` 写入 `meta` 表（`calendar_start`/`calendar_end`/`calendar_weeks`），课表页打开时自动读取 `/api/calendar` 定位当前周（支持「学期设置」手动覆盖与「用校历」一键恢复，超范围显示「未开学」/「学期已结束」）。
 - `GET /api/calendar`：返回 `{"start": "2026-09-14", "end": "2027-01-22", "weeks": 19, "current_week": 14}`（`current_week` 以开学周的周一为第 1 周首日按当天计算；未同步时各字段返回 `null`）。
 - 登录失效或遇验证码时，适配器向 `stderr` 输出 `NEEDS_REAUTH` 并以退出码 `2` 结束，服务端统一映射为 HTTP `401`。
+
+### 本地课表接口
+
+- `GET /api/timetable` 返回按时段分组的课程。主记录用 `id` 定位，分周授课的 `alternates[i]` 用 `alternate_ids[i]` 定位。每段的 `week_numbers` 用于筛选教学周。
+- `POST /api/timetable` 新增人工课程（`manual`）。`POST /api/timetable/import` 只替换导入的课程（`import`）。旧库中无法区分来源的记录按导入处理。
+- `PATCH /api/timetable/{id}` 只改指定记录，保留来源。下次同来源导入或教务同步会覆盖该来源下的修改，人工课程会保留。
+- `DELETE /api/timetable/{id}` 删除一段排课。删除教务或导入记录后，再次同步或导入会跳过原排课。匹配依据为星期、起止节、课程名、周次、教室、教师和课程代码。`DELETE /api/timetable` 清空所有来源及课表删除标记。
 
 
 ---

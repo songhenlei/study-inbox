@@ -121,6 +121,8 @@ def parse_timetable(kb_list: list[dict[str, Any]] | None) -> list[dict[str, Any]
             "weeks": _clean(item.get("zcd")),
             "room": _clean(item.get("cdmc") or item.get("cdbh")),
             "teacher": _clean(item.get("xm")),
+            "kch": _clean(item.get("kch")) or None,
+            "credit": _clean(item.get("xf")) or None,
         }
         try:
             rows.append(validate_timetable_entry(raw_row))

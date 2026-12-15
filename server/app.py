@@ -128,6 +128,32 @@ def timetable(response: Response):
     return timetable_entries(store.list_timetable())
 
 
+@app.post('/api/timetable', status_code=201)
+def add_timetable_entry(row: dict):
+    try:
+        return store.add_timetable_entry(row)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@app.patch('/api/timetable/{entry_id}')
+def update_timetable_entry(entry_id: int, fields: dict):
+    try:
+        row = store.update_timetable_entry(entry_id, fields)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if row is None:
+        raise HTTPException(404, '未找到这条课程记录')
+    return row
+
+
+@app.delete('/api/timetable/{entry_id}')
+def delete_timetable_entry(entry_id: int):
+    if not store.delete_timetable_entry(entry_id):
+        raise HTTPException(404, '未找到这条课程记录')
+    return {'deleted': True}
+
+
 @app.get('/api/calendar')
 def calendar(response: Response):
     response.headers['Cache-Control'] = 'no-store'
@@ -136,7 +162,7 @@ def calendar(response: Response):
 
 @app.delete('/api/timetable')
 def clear_timetable():
-    store.replace_timetable([])
+    store.clear_timetable()
     return {'count': 0}
 
 
@@ -157,8 +183,8 @@ def _import_timetable(content_type: str, body: bytes):
             raise HTTPException(415, '请上传 PDF 或以 JSON 提交课表文本')
         if not 1 <= len(rows) <= 1000:
             raise ValueError('请提供 1–1000 条课表记录')
-        count = len(timetable_entries(rows))
-        store.replace_timetable(rows)
+        imported = store.replace_timetable(rows, source='import')
+        count = len(timetable_entries(imported))
     except (json.JSONDecodeError, UnicodeError, RecursionError):
         raise HTTPException(422, '课表 JSON 格式有误') from None
     except ValueError as exc:
@@ -276,9 +302,14 @@ class IgnoreInput(BaseModel):
     source: str | None = None
 
 
+def _visible_ignored():
+    # 「已忽略」面板只支持恢复作业和课程，不能把课表指纹显示为单条作业。
+    return [item for item in store.ignored_list() if item['kind'] != 'timetable']
+
+
 @app.get('/api/ignore')
 def list_ignored():
-    return {'items': store.ignored_list()}
+    return {'items': _visible_ignored()}
 
 
 @app.post('/api/ignore')
@@ -289,7 +320,7 @@ def add_ignored(body: IgnoreInput):
         store.ignore('course', f'{body.source}|{body.course}')
     else:
         raise HTTPException(400, '需要 task_id，或 course 与 source')
-    return {'ignored': len(store.ignored_list())}
+    return {'ignored': len(_visible_ignored())}
 
 
 @app.delete('/api/ignore')
@@ -452,7 +483,7 @@ def _sync_platform_data(platform, cfg):
         if isinstance(scores, list):
             store.replace_scores(platform, scores, complete=scores_complete)
         if timetable_rows:
-            store.replace_timetable(timetable_rows)
+            store.replace_timetable(timetable_rows, source=platform)
         if calendar_data:
             store.set_calendar(calendar_data)
     except ValueError:
