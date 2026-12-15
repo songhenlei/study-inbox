@@ -104,6 +104,11 @@ class Store:
                 teacher TEXT NOT NULL, updated_at TEXT NOT NULL,
                 CHECK(1 <= start AND start <= end AND end <= 12)
             )''')
+            db.execute('''CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )''')
 
     def connect(self):
         db = sqlite3.connect(self.path)
@@ -126,6 +131,76 @@ class Store:
                 'VALUES (:day, :start, :end, :name, :weeks, :room, :teacher, :updated_at)',
                 (dict(row, updated_at=stamp) for row in rows),
             )
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.connect() as db:
+            db.execute(
+                'INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?) '
+                'ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at',
+                (key, str(value), now()),
+            )
+
+    def get_meta(self, key: str, default: str | None = None) -> str | None:
+        with self.connect() as db:
+            row = db.execute('SELECT value FROM meta WHERE key = ?', (key,)).fetchone()
+            return row['value'] if row is not None else default
+
+    def set_calendar(self, calendar: dict) -> dict:
+        if not isinstance(calendar, dict):
+            raise ValueError('calendar must be a dict')
+        start = normalize_date_hint(calendar.get('start'))
+        if not start:
+            raise ValueError('calendar.start is required')
+        end = normalize_date_hint(calendar.get('end')) if calendar.get('end') else None
+        raw_weeks = calendar.get('weeks')
+        if raw_weeks is None or isinstance(raw_weeks, bool):
+            raise ValueError('calendar.weeks is required')
+        weeks = int(raw_weeks)
+        if not 1 <= weeks <= 53:
+            raise ValueError('calendar.weeks out of range')
+        stamp = now()
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for k, v in (
+                ('calendar_start', start),
+                ('calendar_end', end or ''),
+                ('calendar_weeks', str(weeks)),
+            ):
+                db.execute(
+                    'INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?) '
+                    'ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at',
+                    (k, v, stamp),
+                )
+        return {'start': start, 'end': end, 'weeks': weeks}
+
+    def get_calendar(self, *, today: date | None = None) -> dict:
+        with self.connect() as db:
+            rows = {
+                r['key']: r['value']
+                for r in db.execute(
+                    "SELECT key, value FROM meta WHERE key IN ('calendar_start', 'calendar_end', 'calendar_weeks')"
+                )
+            }
+        start_str = rows.get('calendar_start') or None
+        end_str = rows.get('calendar_end') or None
+        weeks_str = rows.get('calendar_weeks') or None
+        weeks = int(weeks_str) if weeks_str and weeks_str.isdigit() else None
+        current_week: int | None = None
+        if start_str:
+            try:
+                start_d = date.fromisoformat(start_str)
+                week1_monday = start_d - timedelta(days=start_d.weekday())
+                today_d = today or date.today()
+                delta_days = (today_d - week1_monday).days
+                current_week = (delta_days // 7) + 1 if delta_days >= 0 else 0
+            except ValueError:
+                start_str = None
+        return {
+            'start': start_str,
+            'end': end_str,
+            'weeks': weeks,
+            'current_week': current_week,
+        }
 
     def upsert(self, data, *, protect_manual_deadline=False, expected_deadline=None):
         return self.upsert_many(
@@ -158,11 +233,11 @@ class Store:
         return tasks
 
     def prune_completed(self) -> int:
-        """删掉「已完成且已过期」的条目；已完成但还没到期的保留。"""
+        """删掉「已完成且已过期」的作业/通知条目；考试历史与未到期条目保留。"""
         cutoff = now()
         with self.connect() as db:
             cur = db.execute(
-                "DELETE FROM tasks WHERE status='done' AND due_at IS NOT NULL AND due_at < ?",
+                "DELETE FROM tasks WHERE status='done' AND type IN ('homework', 'notice') AND due_at IS NOT NULL AND due_at < ?",
                 (cutoff,),
             )
             return cur.rowcount

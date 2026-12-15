@@ -128,6 +128,12 @@ def timetable(response: Response):
     return timetable_entries(store.list_timetable())
 
 
+@app.get('/api/calendar')
+def calendar(response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    return store.get_calendar()
+
+
 @app.delete('/api/timetable')
 def clear_timetable():
     store.replace_timetable([])
@@ -312,6 +318,8 @@ def open_in_app_browser(body: OpenInput):
         'chaoxing': ('chaoxing.com',),
         'yiban': ('yooc.me', 'yiban.cn'),
         'mooc': ('icourse163.org',),
+        'yuketang': ('yuketang.cn',),
+        'jw': ('jwglxt.zstu.edu.cn', 'sso.zstu.edu.cn'),
     }.get(body.platform, ())
     if not any(host == h or host.endswith('.' + h) for h in allowed):
         raise HTTPException(400, '链接与平台不匹配')
@@ -405,11 +413,26 @@ def _sync_platform_data(platform, cfg):
             rows = json.loads(out.read_text(encoding='utf-8'))
         scores = None
         scores_complete = True
+        timetable_rows = None
+        calendar_data = None
         if isinstance(rows, dict):
             scores = rows.get('scores')
             scores_complete = rows.get('scores_complete', True) is True
-            # 允许只返回成绩，但显式给出的 tasks 必须是列表。
-            rows = rows.get('tasks', [] if isinstance(scores, list) else None)
+            raw_tt = rows.get('timetable')
+            if raw_tt is not None:
+                if not isinstance(raw_tt, list):
+                    raise ValueError
+                if raw_tt:
+                    timetable_rows = parse_json(raw_tt)
+            raw_cal = rows.get('calendar')
+            if raw_cal is not None:
+                if not isinstance(raw_cal, dict):
+                    raise ValueError
+                if raw_cal.get('start'):
+                    calendar_data = raw_cal
+            # 允许只返回成绩/课表/校历，但显式给出的 tasks 必须是列表。
+            has_side_payload = isinstance(scores, list) or isinstance(raw_tt, list) or isinstance(raw_cal, dict)
+            rows = rows.get('tasks', [] if has_side_payload else None)
         if not isinstance(rows, list):
             raise ValueError
         items = []
@@ -428,6 +451,12 @@ def _sync_platform_data(platform, cfg):
         # 旧式列表、缺失或损坏的成绩块不覆盖缓存。完整的空列表可以清空本平台。
         if isinstance(scores, list):
             store.replace_scores(platform, scores, complete=scores_complete)
+        if timetable_rows:
+            store.replace_timetable(timetable_rows)
+        if calendar_data:
+            store.set_calendar(calendar_data)
+    except ValueError:
+        raise HTTPException(502, '适配器输出无效') from None
     except sqlite3.Error:
         raise HTTPException(503, '同步写入失败，请稍后重试') from None
     return {'synced': len(items), 'platform': platform}

@@ -219,3 +219,93 @@
 2. **会话 Cookie 实际过期时长与离校/关 VPN 可用性未测**：正方 `JSESSIONID` 通常 20–30 分钟无交互失效；若 `sso.zstu.edu.cn` 的 `SOURCEID_TGC` 尚有效，可通过重新访问 `/sso/jasiglogin` 静默续签，具体续签有效期及关闭零信任 VPN 后是否可达待实测。
 3. **实验课表 `sykbcx_cxSykbcxxsIndex.html` 字段样例缺失**：本学期返回 0 条，待有实验课时再补录字段映射。
 4. **调停课站内通知未见独立 JSON 接口**：`kbList` 顶部返回了 `xskbsfxstkzt: "0"`（疑似是否显示调停课状态开关），但未查到独立的调停课明细接口；若后续出现临时调停课，需确认是否直接反映在 `kbList` 的周次/场地变更或首页 `index_cxNews.html` 中。
+
+
+---
+
+## 已落地适配器 `adapters/jw.py`（2026-12-15）
+
+### 注册与直连机制
+
+- 已注册到 `adapters/registry.py`（`platform="jw"`、`label="教务"`、`cookies=".cache/jw-cookies.json"`）与 `adapters/login.py`（支持 `python adapters/login.py --platform jw` 交互登录）。
+- 网络层基于 `adapters/zstu_net.py` 公网 IP 直连（`115.236.14.218`，保留原始 `Host` / TLS SNI 与证书校验，不走本机代理，无需开启零信任 VPN）：
+  - 登录阶段：Playwright（系统 Edge + `--host-resolver-rules`）；
+  - 同步阶段：`zstu_net.make_session()` 直接复用 Cookie 发 POST JSON，全量同步耗时约 3–4 秒。
+
+### 命令行用法
+
+```powershell
+# 1) 交互浏览器登录（推荐，用户自行输入账号密码）
+python adapters/login.py --platform jw
+
+# 2) 或使用环境变量单次 SSO 登录（遇验证码立即输出 NEEDS_REAUTH 退出，不重试；不落盘密码）
+$env:ZSTU_JW_USER="<学号>"; $env:ZSTU_JW_PASS="<密码>"
+python adapters/jw.py --login --cookies .cache/jw-cookies.json
+
+# 3) 只读拉取课表 / 考试 / 成绩 / 校历
+python adapters/jw.py --cookies .cache/jw-cookies.json --out D:\harness\.tmp\jw-out.json
+# 可选覆盖学年/学期：--xnm 2026 --xqm 3
+```
+
+### 输出 JSON 结构
+
+适配器 `--out` 输出字典：
+
+```json
+{
+  "tasks": [
+    {
+      "source": "jw",
+      "native_id": "exam:<sha1-12>",
+      "type": "exam",
+      "title": "<ksmc> · <kcmc>",
+      "course": "<kcmc>",
+      "start_at": "2027-01-12T08:30:00 | null",
+      "due_at": "2027-01-12T08:30:00 | null",
+      "status": "todo | done",
+      "url": "https://jwglxt.zstu.edu.cn/jwglxt/kwgl/kscx_cxXsksxxIndex.html?gnmkdm=N358105&layout=default",
+      "url_kind": "notice",
+      "source_state": "ok",
+      "last_synced_at": "2026-12-15T11:41:47"
+    }
+  ],
+  "scores": [
+    {
+      "course": "<kcmc>",
+      "score": "89",
+      "max_score": "100",
+      "class_avg": null,
+      "jd": "3.90",
+      "xfjd": "3.90",
+      "xf": "1.0",
+      "raw_score": "良好（仅当原始 cj 为非数值等级时附带，score 自动取 bfzcj）"
+    }
+  ],
+  "timetable": [
+    {
+      "day": 1,
+      "start": 3,
+      "end": 5,
+      "name": "<kcmc>",
+      "weeks": "3-18周",
+      "room": "<cdmc>",
+      "teacher": "<xm>"
+    }
+  ],
+  "calendar": {
+    "start": "2026-09-14",
+    "end": "2027-01-22",
+    "weeks": 19
+  }
+}
+```
+
+### 服务端接入与错误语义
+
+- `POST /api/sync/jw`：调用 `adapters/jw.py`，写入：
+  - `tasks` → `store.upsert_many` + `store.prune_completed`（`prune_completed` 仅清理 `type IN ('homework', 'notice')` 的已完成过期条目，`exam` 历史永久保留）；
+  - `scores` → `store.replace_scores('jw', ...)`（`/api/grades` 可见）；
+  - `timetable` → 非空时调用 `store.replace_timetable(...)`（`/api/timetable` 可见；空列表不覆盖已有课表）；
+  - `calendar` → `store.set_calendar(...)` 写入 `meta` 表（`calendar_start`/`calendar_end`/`calendar_weeks`）。
+- `GET /api/calendar`：返回 `{"start": "2026-09-14", "end": "2027-01-22", "weeks": 19, "current_week": 14}`（`current_week` 以开学周的周一为第 1 周首日按当天计算；未同步时各字段返回 `null`）。
+- 登录失效或遇验证码时，适配器向 `stderr` 输出 `NEEDS_REAUTH` 并以退出码 `2` 结束，服务端统一映射为 HTTP `401`。
