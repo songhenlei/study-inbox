@@ -22,6 +22,11 @@ ADAPTERS: dict[str, dict[str, str]] = {
         "script": "adapters/yuketang.py",
         "cookies": ".cache/yuketang-cookies.json",
     },
+    "jw": {
+        "label": "教务",
+        "script": "adapters/jw.py",
+        "cookies": ".cache/jw-cookies.json",
+    },
     # 占位：登录抓包完成后再打开
     # "mooc": {"label": "中国大学MOOC", "script": "adapters/mooc.py", "cookies": ".cache/mooc-cookies.json"},
 }

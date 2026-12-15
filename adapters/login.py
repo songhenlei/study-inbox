@@ -51,6 +51,13 @@ PLATFORMS = {
         "cookies": ("sessionid",),
         "home": "https://www.yuketang.cn/v2/web/index",
     },
+    "jw": {
+        "url": "https://jwglxt.zstu.edu.cn/sso/jasiglogin",
+        # 匿名访问教务登录页也可能下发 JSESSIONID/route，故以落地教务首页 URL 为登录成功判据
+        "cookies": (),
+        "home": "https://jwglxt.zstu.edu.cn/jwglxt/xtgl/index_initMenu.html",
+        "zstu_direct": True,
+    },
 }
 
 
@@ -63,12 +70,22 @@ def main() -> int:
     cfg = PLATFORMS[args.platform]
     out = CACHE / f"{args.platform}-cookies.json"
 
+    launch_kwargs = {
+        "channel": "msedge",
+        "headless": False,
+        "viewport": {"width": 1100, "height": 850},
+    }
+    if cfg.get("zstu_direct"):
+        from adapters.zstu_net import playwright_host_rules
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            os.environ.pop(k, None)
+        launch_kwargs["args"] = [playwright_host_rules()]
+        launch_kwargs["ignore_https_errors"] = True
+
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
             str(CACHE / f"profile-{args.platform}"),
-            channel="msedge",
-            headless=False,
-            viewport={"width": 1100, "height": 850},
+            **launch_kwargs,
         )
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(cfg["url"], wait_until="domcontentloaded", timeout=60000)
