@@ -64,14 +64,14 @@ function subjectGlyph(name) {
   return SUBJECT_GLYPHS.find(([pattern]) => pattern.test(key))?.[1];
 }
 
-// 同源（8788 / 8790 托管页面）时用相对路径；独立静态服务（8789 / file）或显式 apiPort 时指向本机 API。
+// 正常启动与演示都走同源；只有本地文件预览或显式指定端口才单独定位 API。
 const apiPortParam = new URLSearchParams(location.search).get("apiPort");
 const apiPort = Number(apiPortParam);
 const apiPortResolved = Number.isInteger(apiPort) && apiPort > 0 && apiPort <= 65535 ? apiPort : 8788;
-const isStandaloneStatic = location.protocol === "file:" || location.port === "8789";
+const isFilePreview = location.protocol === "file:";
 const api = apiPortParam
   ? (location.port === String(apiPortResolved) ? "" : "http://127.0.0.1:" + apiPortResolved)
-  : (isStandaloneStatic ? "http://127.0.0.1:" + apiPortResolved : "");
+  : (isFilePreview ? "http://127.0.0.1:" + apiPortResolved : "");
 const inbox = document.querySelector("#inbox");
 const dialog = document.querySelector("#import-dialog");
 const parseForm = document.querySelector("#parse-form");
@@ -119,8 +119,12 @@ const syncElapsed = document.querySelector("#sync-elapsed");
 const CACHE_KEY = "study-inbox:last-tasks";
 const prefersReducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 let hasLoadedOnce = false;
+let showingCachedTasks = false;
+// Demo uses its own loopback origin; its disposable rows must not survive reloads.
+const isDemoOrigin = location.port === "8790";
 
 function saveCachedTasks(tasks) {
+  if (serverDemo || demoMode || isDemoOrigin) return;
   try {
     localStorage.setItem(CACHE_KEY, JSON.stringify(tasks));
   } catch {
@@ -129,6 +133,7 @@ function saveCachedTasks(tasks) {
 }
 
 function loadCachedTasks() {
+  if (isDemoOrigin) return null;
   try {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return null;
@@ -219,7 +224,7 @@ function showNetworkError(text) {
     type: "error",
     duration: 3000,
     actionLabel: "重试",
-    onAction: () => checkConnection().then(loadTasks).catch(showLoadFailure)
+    onAction: refreshLocalView
   });
 }
 
@@ -1247,7 +1252,10 @@ function renderTasks(allIn) {
     showDone,
     laterExpanded,
     connected().length,
-    tasks.map((task) => [task.id, task.status, task.due_at, task.title, task.course, task.type]),
+    demoMode,
+    serverDemo,
+    tasks.map((task) => [task.id, task.status, task.due_at, task.due_date_hint,
+      task.title, task.course, task.type, task.source, task.source_state, task.url, task.url_kind]),
   ]);
   if (!fromSkeleton && renderKey === lastRenderKey && inbox.childElementCount) {
     updateControls(tasks, now);
@@ -1328,7 +1336,7 @@ function showStatus(tasks, demo) {
 
   clearInterval(statusTimer);
   const valid = Number.isFinite(latest);
-  sourceEl.textContent = serverDemo ? "演示数据 · 不连接平台" : demo ? "样例数据" : valid ? "实时同步" : tasks.length ? "本地导入" : "还没有任务";
+  sourceEl.textContent = serverDemo ? "演示数据 · 不连接平台" : demo ? "样例数据" : showingCachedTasks ? "本机缓存" : valid ? "已同步" : tasks.length ? "本地导入" : "还没有任务";
   const update = () => { timeEl.textContent = valid ? "最后同步 " + relativeTime(latest) : "未同步"; };
   update();
   if (valid) statusTimer = setInterval(update, 60000);
@@ -1656,6 +1664,7 @@ async function syncTasks(items) {
     if (results.some(Boolean)) {
       refreshGradesCount();
       allTasks = await taskList(await request(api + "/api/tasks"));
+      showingCachedTasks = false;
       saveCachedTasks(allTasks);
       hideNetworkError();
       renderTasks(allTasks);
@@ -1688,6 +1697,7 @@ async function loadTasks() {
     allTasks = tasks;
     demoMode = false;
     hasLoadedOnce = true;
+    showingCachedTasks = false;
     saveCachedTasks(tasks);
     hideNetworkError();
     renderTasks(allTasks);
@@ -1701,6 +1711,7 @@ async function loadTasks() {
     if (cached && cached.length) {
       allTasks = cached;
       demoMode = false;
+      showingCachedTasks = true;
       hasLoadedOnce = true;
       showNetworkError("无法连接本地服务（" + api + "），已保留上次缓存的事务列表。");
       renderTasks(allTasks);
@@ -2067,4 +2078,18 @@ draftForm.addEventListener("submit", async (event) => {
   }
 });
 
-checkConnection(true).then(loadTasks).catch(showLoadFailure);
+// Paint cached rows before waiting for any requests, then refresh the local
+// list and platform-status metadata independently. Startup does not sync platforms.
+const startupCache = loadCachedTasks();
+if (startupCache?.length) {
+  allTasks = startupCache;
+  hasLoadedOnce = true;
+  showingCachedTasks = true;
+  renderTasks(allTasks);
+  showStatus(allTasks, false);
+}
+function refreshLocalView() {
+  void loadTasks().catch(showLoadFailure);
+  void checkConnection(true);
+}
+refreshLocalView();

@@ -5,8 +5,6 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import uvicorn
-
 from core.store import Store
 
 DISPLAY_TIMEZONE = timezone(timedelta(hours=8))
@@ -34,7 +32,9 @@ def seed_demo(store, now=None):
     ])
 
 
-def main():
+def main(*, open_browser=False):
+    from server.launch import serve
+
     # Do not reuse the normal database or any login files. Only this process sees
     # these settings; closing it discards all demo edits.
     with tempfile.TemporaryDirectory(prefix="study-inbox-demo-") as directory:
@@ -42,8 +42,8 @@ def main():
         seed_demo(Store(db_path))
         os.environ["STUDY_INBOX_DB"] = str(db_path)
         os.environ["STUDY_INBOX_DEMO"] = "1"
-        uvicorn.run("server.app:app", host="127.0.0.1", port=8790, proxy_headers=False)
+        return serve(8790, open_browser=open_browser)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
