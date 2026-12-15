@@ -1479,6 +1479,37 @@ body.tab-course .view-switch {
   .side-item, .ios-tab { transition-duration: 120ms; }
 }
 
+.grade-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  margin-bottom: 12px;
+}
+.grade-summary-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.grade-summary-label {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--label);
+}
+.grade-summary-meta {
+  font-size: 13px;
+  color: var(--secondary);
+}
+.grade-summary-value {
+  font-size: 30px;
+  font-weight: 700;
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+}
 .grade-score {
   font-size: 26px;
   font-weight: 700;

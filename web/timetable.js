@@ -3,6 +3,7 @@
 const timetable = (() => {
   const $ = (selector) => document.querySelector(selector);
   const url = api + "/api/timetable";
+  const calendarUrl = api + "/api/calendar";
   const view = $("#tt-view");
   const compact = matchMedia("(max-width: 760px)");
   const days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
@@ -36,29 +37,86 @@ const timetable = (() => {
     return { start: dateKey(first), times: defaults, duration: 45 };
   }
 
-  function loadTerm() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey));
-      if (saved && dayOfWeek(localDate(saved.start)) === 1 && saved.times?.length === 12 &&
-          saved.times.every(t => /^\d\d:\d\d$/.test(t)) && Number.isInteger(saved.duration)) return saved;
-    } catch { /* 浏览器可能禁用了本地存储 */ }
-    return termDefaults();
+  function mondayOf(iso) {
+    const d = localDate(iso);
+    return dateKey(shiftDate(d, -(dayOfWeek(d) - 1)));
   }
 
-  function saveTerm(next) {
-    term = next;
+  function loadStoredTerm() {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(term));
+      const saved = JSON.parse(localStorage.getItem(storageKey));
+      if (!saved || typeof saved !== "object") return null;
+      const validTimes = saved.times?.length === 12 && saved.times.every(t => /^\d\d:\d\d$/.test(t));
+      const validDuration = Number.isInteger(saved.duration) && saved.duration >= 1 && saved.duration <= 180;
+      const validStart = typeof saved.start === "string" && /^\d{4}-\d{2}-\d{2}$/.test(saved.start) && dayOfWeek(localDate(saved.start)) === 1;
+      const validWeeks = Number.isInteger(saved.weeks) && saved.weeks >= 1 && saved.weeks <= maxWeek ? saved.weeks : null;
+      if (saved.manual === false) {
+        return {
+          manual: false,
+          times: validTimes ? saved.times : defaults,
+          duration: validDuration ? saved.duration : 45
+        };
+      }
+      if (validStart && validTimes && validDuration) {
+        return { manual: true, start: saved.start, weeks: validWeeks, times: saved.times, duration: saved.duration };
+      }
+    } catch { /* 浏览器可能禁用了本地存储 */ }
+    return null;
+  }
+
+  let serverCalendar = null;
+  let calendarLoaded = false;
+  let storedTerm = loadStoredTerm();
+  let term = resolveTerm();
+  let week, selectedDay, entries;
+  let requestId = 0;
+  let lastClock = "";
+
+  function isManualTerm() {
+    return Boolean(storedTerm && storedTerm.manual);
+  }
+
+  function resolveTerm() {
+    const base = termDefaults();
+    const times = storedTerm?.times || base.times;
+    const duration = storedTerm?.duration || base.duration;
+    if (isManualTerm()) {
+      return {
+        start: storedTerm.start,
+        weeks: storedTerm.weeks || serverCalendar?.weeks || null,
+        times,
+        duration
+      };
+    }
+    if (serverCalendar?.start) {
+      return {
+        start: serverCalendar.start,
+        weeks: serverCalendar.weeks || null,
+        times,
+        duration
+      };
+    }
+    return { start: base.start, weeks: null, times, duration };
+  }
+
+  function saveTerm(next, { manual = true } = {}) {
+    storedTerm = manual
+      ? { manual: true, start: next.start, weeks: next.weeks || null, times: next.times, duration: next.duration }
+      : { manual: false, times: next.times, duration: next.duration };
+    term = resolveTerm();
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(storedTerm));
     } catch {
       showToast("浏览器未允许保存设置，本次使用期间仍会生效。");
     }
   }
 
-  let term = loadTerm();
-  let week, selectedDay, entries;
-  let requestId = 0;
-  let lastClock = "";
-  const currentWeek = (date) => 1 + Math.floor(Math.round((localDate(dateKey(date)) - localDate(term.start)) / day) / 7);
+  function currentWeek(date) {
+    if (!isManualTerm() && serverCalendar && Number.isInteger(serverCalendar.current_week)) {
+      return serverCalendar.current_week;
+    }
+    return 1 + Math.floor(Math.round((localDate(dateKey(date)) - localDate(term.start)) / day) / 7);
+  }
   const endTime = (period) => timeText(minutes(term.times[period - 1]) + term.duration);
   const periodText = (row) => "第 " + row.start + (row.end === row.start ? "" : "–" + row.end) + " 节";
 
@@ -67,10 +125,43 @@ const timetable = (() => {
     return term.times.findIndex(t => minutes(t) <= now && now < minutes(t) + term.duration) + 1;
   }
 
+  function weekLimit() {
+    const classMax = Math.max(0, ...classWeeks());
+    return Math.min(maxWeek, Math.max(term.weeks || maxWeek, classMax, 1));
+  }
+
   function goToday() {
     const now = new Date();
     selectedDay = dayOfWeek(now);
-    week = Math.min(maxWeek, Math.max(1, currentWeek(now)));
+    const limit = term.weeks || maxWeek;
+    week = Math.min(limit, Math.max(1, currentWeek(now)));
+  }
+
+  function syncWeekPicker(limit) {
+    const target = Math.min(maxWeek, Math.max(1, limit));
+    if (weekPicker.options.length === target) return;
+    weekPicker.replaceChildren();
+    for (let i = 1; i <= target; i++) weekPicker.add(new Option("第 " + i + " 周", i));
+  }
+
+  async function fetchCalendar() {
+    try {
+      const data = await (await request(calendarUrl)).json();
+      if (data && typeof data.start === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.start)) {
+        const weeks = Number.isInteger(data.weeks) && data.weeks >= 1 && data.weeks <= maxWeek ? data.weeks : null;
+        serverCalendar = {
+          start: mondayOf(data.start),
+          end: typeof data.end === "string" ? data.end : null,
+          weeks,
+          current_week: Number.isInteger(data.current_week) ? data.current_week : null
+        };
+      } else {
+        serverCalendar = null;
+      }
+    } catch {
+      // 无校历数据时静默回退到现有手动/默认逻辑
+    }
+    term = resolveTerm();
   }
 
   function icon(name) {
@@ -232,18 +323,50 @@ const timetable = (() => {
     return rows;
   }
 
+  function renderCalendarBadge(realWeek) {
+    const badge = $("#tt-cal-badge");
+    if (!badge) return;
+    const total = term.weeks;
+    const hasSource = Boolean(serverCalendar?.start || isManualTerm());
+    if (!hasSource) {
+      badge.hidden = true;
+      return;
+    }
+    badge.hidden = false;
+    badge.classList.remove("is-out", "is-manual");
+    if (realWeek < 1) {
+      badge.textContent = "未开学";
+      badge.classList.add("is-out");
+    } else if (total && realWeek > total) {
+      badge.textContent = "学期已结束";
+      badge.classList.add("is-out");
+    } else {
+      badge.textContent = "当前第 " + realWeek + " 周" + (total ? " / 共 " + total + " 周" : "");
+      if (isManualTerm()) {
+        badge.textContent += " · 手动";
+        badge.classList.add("is-manual");
+      }
+    }
+  }
+
   function render() {
     if (!entries || currentTab !== "timetable") return;
     const now = new Date();
+    const limit = weekLimit();
+    syncWeekPicker(limit);
+    week = Math.min(limit, Math.max(1, week || 1));
+    const realWeek = currentWeek(now);
+    const inTerm = realWeek >= 1 && (!term.weeks || realWeek <= term.weeks);
     const monday = shiftDate(localDate(term.start), (week - 1) * 7);
     const sunday = shiftDate(monday, 6);
-    const isThisWeek = week === currentWeek(now);
+    const isThisWeek = inTerm && week === realWeek;
     const period = isThisWeek ? currentPeriod(now) : 0;
     lastClock = dateKey(now) + currentPeriod(now);
     weekPicker.value = week;
     $("#tt-week-title").textContent = "第 " + week + " 周";
-    $("#tt-prev").disabled = week === 1;
-    $("#tt-next").disabled = week === maxWeek;
+    $("#tt-prev").disabled = week <= 1;
+    $("#tt-next").disabled = week >= limit;
+    renderCalendarBadge(realWeek);
     $(".tt-toolbar").hidden = !entries.length;
     if (!entries.length) {
       view.replaceChildren(empty("还没有课表", "上传教务系统导出的 PDF，或粘贴课程文本。"));
@@ -255,8 +378,8 @@ const timetable = (() => {
       monday.getFullYear() + "年" + monthDay(monday) + " – " + monthDay(sunday);
     $("#tt-summary").replaceChildren(element("span", summary), element("span", rows.length + " 堂课"));
     if (!rows.length) {
-      const todayWeek = Math.min(maxWeek, Math.max(1, currentWeek(now)));
-      const backToToday = !isThisWeek && classWeeks().includes(todayWeek);
+      const todayWeek = Math.min(limit, Math.max(1, realWeek));
+      const backToToday = inTerm && !isThisWeek && classWeeks().includes(todayWeek);
       const target = backToToday ? todayWeek : nearestClassWeek(week);
       const canSwitch = target != null && target !== week;
       view.replaceChildren(empty(
@@ -287,14 +410,15 @@ const timetable = (() => {
 
   async function open({ afterImport = false, promptImport = false } = {}) {
     const id = ++requestId;
-    if (!week || afterImport) goToday();
+    const firstLoad = !calendarLoaded;
     if (!entries || afterImport) {
       $(".tt-toolbar").hidden = true;
       view.replaceChildren(element("p", "正在读取课表…", "tt-loading"));
     }
     let data;
     try {
-      data = await (await request(url)).json();
+      const [ttResp] = await Promise.all([request(url), fetchCalendar()]);
+      data = await ttResp.json();
       if (!Array.isArray(data)) throw new Error("课表格式异常");
     } catch {
       if (id !== requestId) return;
@@ -309,7 +433,9 @@ const timetable = (() => {
       return;
     }
     if (id !== requestId) return;
+    calendarLoaded = true;
     entries = data;
+    if (!week || afterImport || firstLoad) goToday();
     setTabCount("timetable", entries.length);
     $('[data-tab-count="timetable"]').hidden = false;
     if (afterImport && entries.length) {
@@ -338,8 +464,10 @@ const timetable = (() => {
 
   const config = $("#tt-config");
   const configForm = $("#tt-config-form");
+  const useCalendarBtn = $("#tt-use-calendar");
   $("#tt-settings").onclick = () => {
     $("#tt-start-date").value = term.start;
+    $("#tt-weeks").value = term.weeks || "";
     $("#tt-duration").value = term.duration;
     $("#tt-times").replaceChildren(...term.times.map((time, i) => {
       const label = element("label", "第 " + (i + 1) + " 节");
@@ -350,21 +478,53 @@ const timetable = (() => {
       label.append(input);
       return label;
     }));
+    const note = $("#tt-config-note");
+    if (serverCalendar?.start) {
+      const calDesc = serverCalendar.start + " 起" + (serverCalendar.weeks ? "，共 " + serverCalendar.weeks + " 周" : "");
+      note.textContent = isManualTerm()
+        ? "当前使用手动学期设置。点「用校历」可恢复教务校历（" + calDesc + "）。"
+        : "当前使用教务校历（" + calDesc + "）。修改保存后将改为手动设置。";
+    } else {
+      note.textContent = "用于定位本周和当前节次，设置保存在本浏览器。";
+    }
+    useCalendarBtn.hidden = !serverCalendar?.start;
     setError(configForm);
     config.showModal();
+  };
+  useCalendarBtn.onclick = () => {
+    if (!serverCalendar?.start) return;
+    const duration = Number($("#tt-duration").value) || term.duration;
+    const times = Array.from(document.querySelectorAll("#tt-times input"), el => el.value);
+    const keepTimes = times.length === 12 && times.every(t => /^\d\d:\d\d$/.test(t)) ? times : term.times;
+    saveTerm({ times: keepTimes, duration }, { manual: false });
+    config.close();
+    goToday();
+    render();
+    const realWeek = currentWeek(new Date());
+    const label = realWeek < 1 ? "未开学" : (term.weeks && realWeek > term.weeks ? "已结束" : "第 " + realWeek + " 周");
+    showToast("已恢复教务校历（" + label + "）", { type: "success" });
   };
   configForm.onsubmit = (event) => {
     event.preventDefault();
     const start = $("#tt-start-date").value;
     if (!validMonday(configForm, start)) return;
+    const weeksRaw = $("#tt-weeks").value.trim();
+    let weeks = null;
+    if (weeksRaw) {
+      weeks = Number(weeksRaw);
+      if (!Number.isInteger(weeks) || weeks < 1 || weeks > maxWeek) {
+        setError(configForm, "学期总周数应在 1 到 " + maxWeek + " 之间。");
+        return;
+      }
+    }
     const duration = Number($("#tt-duration").value);
     const times = Array.from(document.querySelectorAll("#tt-times input"), el => el.value);
     if (times.some((time, i) => minutes(time) + duration > (i < 11 ? minutes(times[i + 1]) : 1440))) {
       setError(configForm, "请按先后顺序设置时间，确保各节课没有重叠且在当天结束。");
       return;
     }
-    const changed = start !== term.start;
-    saveTerm({ start, times, duration });
+    const changed = start !== term.start || weeks !== term.weeks;
+    saveTerm({ start, weeks, times, duration }, { manual: true });
     config.close();
     if (changed) goToday();
     render();
@@ -463,8 +623,15 @@ const timetable = (() => {
   $("#tt-prev").onclick = () => { week--; render(); };
   $("#tt-next").onclick = () => { week++; render(); };
   $("#tt-today").onclick = () => {
+    const realWeek = currentWeek(new Date());
     goToday();
-    if (week !== currentWeek(new Date())) showToast("今天不在当前学期内，请核对学期设置。");
+    if (realWeek < 1) {
+      showToast("当前还未开学，已显示第 1 周。");
+    } else if (term.weeks && realWeek > term.weeks) {
+      showToast("本学期已结束（共 " + term.weeks + " 周），已显示最后一周。");
+    } else if (week !== realWeek) {
+      showToast("今天不在当前学期内，请核对学期设置。");
+    }
     render();
   };
   compact.addEventListener("change", render);

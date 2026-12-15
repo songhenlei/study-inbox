@@ -110,11 +110,15 @@ def test_parse_scores_numeric_grade_and_void():
     assert scores[0]["course"] == "大学生生涯规划"
     assert scores[0]["score"] == "89"
     assert scores[0]["max_score"] == "100"
-    assert scores[0]["jd"] == "3.90"
+    assert scores[0]["gpa"] == "3.90"
+    assert scores[0]["gpa_credit"] == "3.90"
+    assert scores[0]["credit"] == "1.0"
     assert scores[1]["course"] == "军事技能"
     assert scores[1]["score"] == "85"
     assert scores[1]["raw_score"] == "良好"
-    assert scores[1]["xfjd"] == "7.00"
+    assert scores[1]["gpa"] == "3.50"
+    assert scores[1]["gpa_credit"] == "7.00"
+    assert scores[1]["credit"] == "2.0"
 
 
 def test_parse_calendar_and_store_current_week(tmp_path):
@@ -212,8 +216,8 @@ def test_sync_jw_endpoint_updates_tasks_timetable_grades_and_calendar(tmp_path, 
             },
         ],
         "scores": [
-            {"course": "大学生生涯规划", "score": "89", "max_score": "100", "class_avg": None, "jd": "3.90"},
-            {"course": "军事技能", "score": "85", "max_score": "100", "class_avg": None, "jd": "3.50", "raw_score": "良好"},
+            {"course": "大学生生涯规划", "score": "89", "max_score": "100", "class_avg": None, "gpa": "3.90", "gpa_credit": "3.90", "credit": "1.0"},
+            {"course": "军事技能", "score": "85", "max_score": "100", "class_avg": None, "gpa": "3.50", "gpa_credit": "7.00", "credit": "2.0", "raw_score": "良好"},
         ],
         "timetable": [
             {"day": 1, "start": 3, "end": 5, "name": "高等数学A1", "weeks": "3-18周", "room": "3-N301", "teacher": "林加云"},
@@ -242,9 +246,9 @@ def test_sync_jw_endpoint_updates_tasks_timetable_grades_and_calendar(tmp_path, 
     assert tt[0]["name"] == "高等数学A1"
 
     grades = client.get("/api/grades").json()
-    assert {(g["source"], g["course"], g["score"]) for g in grades} == {
-        ("jw", "大学生生涯规划", "89"),
-        ("jw", "军事技能", "85"),
+    assert {(g["source"], g["course"], g["score"], g["gpa"], g["gpa_credit"], g["credit"]) for g in grades} == {
+        ("jw", "大学生生涯规划", "89", "3.90", "3.90", "1.0"),
+        ("jw", "军事技能", "85", "3.50", "7.00", "2.0"),
     }
 
     cal = client.get("/api/calendar").json()

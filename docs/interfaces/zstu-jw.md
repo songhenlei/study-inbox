@@ -275,9 +275,9 @@ python adapters/jw.py --cookies .cache/jw-cookies.json --out <repo-external-tmp>
       "score": "89",
       "max_score": "100",
       "class_avg": null,
-      "jd": "3.90",
-      "xfjd": "3.90",
-      "xf": "1.0",
+      "gpa": "3.90",
+      "gpa_credit": "3.90",
+      "credit": "1.0",
       "raw_score": "良好（仅当原始 cj 为非数值等级时附带，score 自动取 bfzcj）"
     }
   ],
@@ -304,8 +304,8 @@ python adapters/jw.py --cookies .cache/jw-cookies.json --out <repo-external-tmp>
 
 - `POST /api/sync/jw`：调用 `adapters/jw.py`，写入：
   - `tasks` → `store.upsert_many` + `store.prune_completed`（`prune_completed` 仅清理 `type IN ('homework', 'notice')` 的已完成过期条目，`exam` 历史永久保留）；
-  - `scores` → `store.replace_scores('jw', ...)`（`/api/grades` 可见）；
+  - `scores` → `store.replace_scores('jw', ...)`（入库 `gpa`/`gpa_credit`/`credit`，`/api/grades` 带出；前端课程成绩页展示单科绩点/学分绩点/学分及顶部加权平均绩点）；
   - `timetable` → 非空时调用 `store.replace_timetable(...)`（`/api/timetable` 可见；空列表不覆盖已有课表）；
-  - `calendar` → `store.set_calendar(...)` 写入 `meta` 表（`calendar_start`/`calendar_end`/`calendar_weeks`）。
+  - `calendar` → `store.set_calendar(...)` 写入 `meta` 表（`calendar_start`/`calendar_end`/`calendar_weeks`），课表页打开时自动读取 `/api/calendar` 定位当前周（支持「学期设置」手动覆盖与「用校历」一键恢复，超范围显示「未开学」/「学期已结束」）。
 - `GET /api/calendar`：返回 `{"start": "2026-09-14", "end": "2027-01-22", "weeks": 19, "current_week": 14}`（`current_week` 以开学周的周一为第 1 周首日按当天计算；未同步时各字段返回 `null`）。
 - 登录失效或遇验证码时，适配器向 `stderr` 输出 `NEEDS_REAUTH` 并以退出码 `2` 结束，服务端统一映射为 HTTP `401`。

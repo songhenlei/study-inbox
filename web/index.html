@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=20261215n">
-  <link rel="stylesheet" href="timetable.css?v=20261215n">
-  <script src="app.js?v=20261215n" defer></script>
-  <script src="timetable.js?v=20261215n" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261215p">
+  <link rel="stylesheet" href="timetable.css?v=20261215p">
+  <script src="app.js?v=20261215p" defer></script>
+  <script src="timetable.js?v=20261215p" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -286,6 +286,7 @@
           </button>
         </div>
         <button type="button" id="tt-today">回到本周</button>
+        <span id="tt-cal-badge" class="tt-cal-badge" hidden></span>
         <div id="tt-summary" aria-live="polite"></div>
       </div>
       <div id="tt-view"></div>
@@ -331,12 +332,16 @@
     </div>
     <form id="tt-config-form">
       <label class="tt-field">第一周的周一<input type="date" id="tt-start-date" required></label>
+      <label class="tt-field">学期总周数<input type="number" id="tt-weeks" min="1" max="53" placeholder="19"></label>
       <label class="tt-field">每节时长（分钟）<input type="number" id="tt-duration" min="1" max="180" required></label>
       <h3>上课时间</h3>
       <div id="tt-times"></div>
-      <p class="tt-note">用于定位本周和当前节次，设置保存在本浏览器。</p>
+      <p class="tt-note" id="tt-config-note">用于定位本周和当前节次，设置保存在本浏览器。</p>
       <p class="tt-error" role="alert" hidden></p>
-      <button type="submit" class="primary">保存设置</button>
+      <div class="tt-config-actions">
+        <button type="button" class="secondary" id="tt-use-calendar" hidden>用校历</button>
+        <button type="submit" class="primary">保存设置</button>
+      </div>
     </form>
   </dialog>
 

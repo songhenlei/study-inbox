@@ -242,16 +242,10 @@ def parse_scores(items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
             "score": score,
             "max_score": "100",
             "class_avg": None,
+            "gpa": _clean(item.get("jd")) or None,
+            "gpa_credit": _clean(item.get("xfjd")) or None,
+            "credit": _clean(item.get("xf")) or None,
         }
-        jd = _clean(item.get("jd"))
-        xfjd = _clean(item.get("xfjd"))
-        xf = _clean(item.get("xf"))
-        if jd:
-            row["jd"] = jd
-        if xfjd:
-            row["xfjd"] = xfjd
-        if xf:
-            row["xf"] = xf
         if raw_cj and raw_cj != score:
             row["raw_score"] = raw_cj
         out.append(row)

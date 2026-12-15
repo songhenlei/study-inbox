@@ -20,7 +20,7 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 HOST = '127.0.0.1'
 API = f'http://{HOST}:8796'
-WEB = f'http://{HOST}:8797/web/'
+WEB = f'{API}/web/'
 
 
 def copy_project(target):
@@ -76,6 +76,7 @@ def check_empty(page):
     expect(empty).to_contain_text('还没有作业或考试')
     login = page.locator('#login-banner')
     expect(login.locator('.platform-row button')).to_have_text(['登录'] * 4)
+    expect(login).to_contain_text('教务')
     expect(login).to_contain_text('自动同步')
     print('首页', empty.inner_text().splitlines(), login.inner_text().splitlines())
     empty.get_by_role('button', name='连接平台').click()
