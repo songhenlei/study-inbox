@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=20261215p">
-  <link rel="stylesheet" href="timetable.css?v=20261215p">
-  <script src="app.js?v=20261215p" defer></script>
-  <script src="timetable.js?v=20261215p" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261215q">
+  <link rel="stylesheet" href="timetable.css?v=20261215q">
+  <script src="app.js?v=20261215q" defer></script>
+  <script src="timetable.js?v=20261215q" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -48,6 +48,9 @@
     </symbol>
     <symbol id="icon-upload" viewBox="0 0 24 24">
       <path d="M12 15V3m-5 5 5-5 5 5M4 14v4a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4"/>
+    </symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24">
+      <path d="M12 4v16M4 12h16"/>
     </symbol>
     <symbol id="icon-chevron" viewBox="0 0 24 24">
       <path d="m9 5 7 7-7 7"/>
@@ -203,8 +206,11 @@
         <button type="button" id="tt-settings" aria-label="学期设置">
           <svg class="nav-icon" aria-hidden="true"><use href="#icon-sliders"/></svg><span>学期设置</span>
         </button>
-        <button type="button" class="primary" data-tt-import>
+        <button type="button" data-tt-import>
           <svg class="nav-icon" aria-hidden="true"><use href="#icon-upload"/></svg>导入课表
+        </button>
+        <button type="button" class="primary" id="tt-add">
+          <svg class="nav-icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加课程
         </button>
       </div>
     </div>
@@ -351,6 +357,41 @@
       <button class="text-button" type="button" data-tt-close>关闭</button>
     </div>
     <div id="tt-detail-content"></div>
+    <p class="tt-error" role="alert" hidden></p>
+    <div class="tt-detail-actions">
+      <button type="button" id="tt-delete">删除</button>
+      <button type="button" id="tt-edit" class="primary">编辑</button>
+    </div>
+  </dialog>
+
+  <dialog class="tt-dialog" id="tt-editor" aria-labelledby="tt-editor-title">
+    <div class="dialog-heading">
+      <h2 id="tt-editor-title">添加课程</h2>
+      <button class="text-button" type="button" data-tt-close>取消</button>
+    </div>
+    <form id="tt-entry-form">
+      <div class="tt-entry-group">
+        <label>课程名<input name="name" placeholder="必填" maxlength="256" required autofocus></label>
+      </div>
+      <div class="tt-entry-group">
+        <div class="tt-periods">
+          <label>星期<select name="day" required></select></label>
+          <label>起始节<select name="start" required></select></label>
+          <label>结束节<select name="end" required></select></label>
+        </div>
+        <label>周次<input name="weeks" value="1-18周" maxlength="256" required aria-describedby="tt-week-hint"></label>
+      </div>
+      <p class="tt-note" id="tt-week-hint">单双周可填 1-16周(单)，分段上课可填 3-14周,18周。</p>
+      <div class="tt-entry-group">
+        <label>教室<input name="room" placeholder="选填" maxlength="256"></label>
+        <label>教师<input name="teacher" placeholder="选填" maxlength="256"></label>
+        <label>课程代码<input name="kch" placeholder="选填" maxlength="256"></label>
+        <label>学分<input name="credit" placeholder="选填" inputmode="decimal" maxlength="256"></label>
+      </div>
+      <p class="tt-note" id="tt-edit-note" hidden></p>
+      <p class="tt-error" role="alert" hidden></p>
+      <button type="submit" class="primary">保存</button>
+    </form>
   </dialog>
 
   <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="false"></div>

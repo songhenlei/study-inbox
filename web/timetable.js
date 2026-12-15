@@ -198,6 +198,13 @@ const timetable = (() => {
     return weeks.reduce((best, n) => Math.abs(n - from) < Math.abs(best - from) ? n : best);
   }
 
+  const detail = $("#tt-detail");
+  const editor = $("#tt-editor");
+  const entryForm = $("#tt-entry-form");
+  const fields = entryForm.elements;
+  const sources = { manual: "人工", jw: "教务", import: "导入" };
+  let editingId = null;
+
   function showDetail(row) {
     const title = element("div", "", "tt-detail-title");
     addCourseTile(title, row.name);
@@ -207,11 +214,91 @@ const timetable = (() => {
     const list = element("dl");
     const time = term.times[row.start - 1] + " – " + endTime(row.end);
     for (const [key, value] of [
-      ["教师", row.teacher], ["场地", row.room], ["周次", row.weeks],
-      ["节次", days[row.day - 1] + " · " + periodText(row)], ["时间", time]
+      ["课程代码", row.kch], ["学分", row.credit], ["教师", row.teacher], ["教室", row.room],
+      ["周次", row.weeks], ["节次", days[row.day - 1] + " · " + periodText(row)],
+      ["时间", time], ["来源", sources[row.source] || row.source]
     ]) list.append(element("dt", key), element("dd", value || "未注明"));
     $("#tt-detail-content").replaceChildren(title, list);
-    $("#tt-detail").showModal();
+    detail.querySelector(".tt-detail-actions").hidden = !Number.isSafeInteger(row.id);
+    setError(detail);
+    $("#tt-edit").onclick = () => {
+      detail.close();
+      showEditor(row);
+    };
+    $("#tt-delete").onclick = () => {
+      const note = row.source === "manual" ? "" : "重新同步或导入时会跳过这条记录。";
+      if (confirm("删除「" + row.name + "」" + days[row.day - 1] + periodText(row) + "（" + row.weeks + "）？" + note)) {
+        changeEntry(detail, "DELETE", row.id);
+      }
+    };
+    detail.showModal();
+  }
+
+  days.forEach((name, i) => fields.day.add(new Option(name, i + 1)));
+  for (let i = 1; i <= defaults.length; i++) {
+    for (const select of [fields.start, fields.end]) select.add(new Option("第 " + i + " 节", i));
+  }
+  fields.start.onchange = () => {
+    if (Number(fields.end.value) < Number(fields.start.value)) fields.end.value = fields.start.value;
+  };
+
+  function showEditor(row) {
+    editingId = row?.id ?? null;
+    $("#tt-editor-title").textContent = row ? "编辑课程" : "添加课程";
+    entryForm.reset();
+    const values = row || { day: selectedDay || dayOfWeek(new Date()), start: 1, end: 2 };
+    for (const input of fields) {
+      if (input.name && input.name in values) input.value = values[input.name] ?? "";
+    }
+    const note = $("#tt-edit-note");
+    note.hidden = !row || row.source === "manual";
+    note.textContent = row?.source === "import"
+      ? "再次导入课表会覆盖本次修改。" : "下次教务同步会覆盖本次修改。";
+    setError(entryForm);
+    editor.showModal();
+  }
+
+  $("#tt-add").onclick = () => showEditor();
+  entryForm.onsubmit = (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(entryForm));
+    for (const key of ["day", "start", "end"]) data[key] = Number(data[key]);
+    if (!data.name.trim()) return setError(entryForm, "请填写课程名。");
+    if (data.end < data.start) return setError(entryForm, "结束节不能早于起始节。");
+    changeEntry(editor, editingId === null ? "POST" : "PATCH", editingId, data);
+  };
+
+  async function changeEntry(dialog, method, id, data) {
+    if (dialog.hasAttribute("aria-busy")) return;
+    const controls = dialog.querySelectorAll("input, select, button");
+    setError(dialog);
+    dialog.setAttribute("aria-busy", "true");
+    dialog.oncancel = event => event.preventDefault();
+    for (const control of controls) control.disabled = true;
+    try {
+      const options = { method, signal: AbortSignal.timeout(10000) };
+      if (data) {
+        options.headers = { "Content-Type": "application/json" };
+        options.body = JSON.stringify(data);
+      }
+      const response = await fetch(method === "POST" ? url : url + "/" + id, options);
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        setError(dialog, typeof result?.detail === "string" ? result.detail : "操作失败，请稍后重试。");
+        return;
+      }
+      if (data) selectedDay = data.day;
+      await open({ afterChange: true });
+      dialog.close();
+      const message = { POST: "已添加课程", PATCH: "已更新课程", DELETE: "已删除课程" };
+      showToast(message[method], { type: "success" });
+    } catch {
+      setError(dialog, "未收到操作结果，请重新读取课表后确认。");
+    } finally {
+      dialog.removeAttribute("aria-busy");
+      dialog.oncancel = null;
+      for (const control of controls) control.disabled = false;
+    }
   }
 
   function courseButton(row, period) {
@@ -315,10 +402,13 @@ const timetable = (() => {
   function weekRows() {
     const rows = [];
     for (const entry of entries) {
-      const sessions = [entry, ...(entry.alternates || [])].filter(s => s.week_numbers.includes(week));
-      if (!sessions.length) continue;
-      const teacher = [...new Set(sessions.map(s => s.teacher).filter(Boolean))].join("、");
-      rows.push({ ...entry, teacher, weeks: sessions.map(s => s.weeks).join("，") });
+      if (entry.week_numbers.includes(week)) rows.push(entry);
+      // 分周换教师时只操作当前排课，不能沿用第一段的 id。
+      (entry.alternates || []).forEach((session, i) => {
+        if (session.week_numbers.includes(week)) {
+          rows.push({ ...entry, ...session, id: entry.alternate_ids?.[i] });
+        }
+      });
     }
     return rows;
   }
@@ -369,7 +459,7 @@ const timetable = (() => {
     renderCalendarBadge(realWeek);
     $(".tt-toolbar").hidden = !entries.length;
     if (!entries.length) {
-      view.replaceChildren(empty("还没有课表", "上传教务系统导出的 PDF，或粘贴课程文本。"));
+      view.replaceChildren(empty("还没有课表", "可以在右上角添加课程，也可以导入课表 PDF 或粘贴课程文本。"));
       return;
     }
     const rows = weekRows();
@@ -408,7 +498,7 @@ const timetable = (() => {
     }
   }
 
-  async function open({ afterImport = false, promptImport = false } = {}) {
+  async function open({ afterImport = false, promptImport = false, afterChange = false } = {}) {
     const id = ++requestId;
     const firstLoad = !calendarLoaded;
     if (!entries || afterImport) {
@@ -422,7 +512,7 @@ const timetable = (() => {
       if (!Array.isArray(data)) throw new Error("课表格式异常");
     } catch {
       if (id !== requestId) return;
-      if (entries && !afterImport) {
+      if (entries && !afterImport && !afterChange) {
         render();
         showToast("课表刷新失败，保留上次读取的课程。", { type: "error" });
         return;
@@ -553,7 +643,7 @@ const timetable = (() => {
     $("#tt-import-date").value = term.start;
     $("#tt-filename").textContent = "选择课表 PDF";
     $("#tt-import-note").textContent = entries?.length
-      ? "导入成功后会替换现有的 " + entries.length + " 个上课时段。导入失败时保留原课表。"
+      ? "仅替换上次导入的课程，保留人工添加和教务同步的课程。已删除的排课会自动跳过。"
       : "请按校历核对开学日期。仅在本机解析和保存课程信息。";
     selectMode("file");
     modal.showModal();

@@ -27,6 +27,8 @@ def test_parse_timetable_and_jcs():
     kb_list = [
         {
             "kcmc": "高等数学A1",
+            "kch": "63712",
+            "xf": "6.0",
             "xqj": "1",
             "jcs": "3-5",
             "zcd": "3-18周",
@@ -54,6 +56,8 @@ def test_parse_timetable_and_jcs():
         "weeks": "3-18周",
         "room": "3-N301",
         "teacher": "林加云",
+        "kch": "63712",
+        "credit": "6.0",
     }
     assert rows[1]["day"] == 4
     assert rows[1]["start"] == 6 and rows[1]["end"] == 6
