@@ -80,11 +80,35 @@ class Store:
             db.execute('CREATE TABLE IF NOT EXISTS tasks (' + ', '.join(f'{k} TEXT' + (' PRIMARY KEY' if k == 'id' else '') for k in FIELDS) + ')')
             db.execute('CREATE TABLE IF NOT EXISTS ignored (kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT, PRIMARY KEY (kind, ref))')
             db.execute('CREATE TABLE IF NOT EXISTS course_scores (source TEXT NOT NULL, course TEXT NOT NULL, score TEXT, max_score TEXT, class_avg TEXT, attendance TEXT, updated_at TEXT, PRIMARY KEY (source, course))')
+            db.execute('''CREATE TABLE IF NOT EXISTS timetable (
+                day INTEGER NOT NULL CHECK(day BETWEEN 1 AND 7),
+                start INTEGER NOT NULL, end INTEGER NOT NULL,
+                name TEXT NOT NULL, weeks TEXT NOT NULL, room TEXT NOT NULL,
+                teacher TEXT NOT NULL, updated_at TEXT NOT NULL,
+                CHECK(1 <= start AND start <= end AND end <= 12)
+            )''')
 
     def connect(self):
         db = sqlite3.connect(self.path)
         db.row_factory = sqlite3.Row
         return db
+
+    def list_timetable(self) -> list[dict]:
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                'SELECT day, start, end, name, weeks, room, teacher, updated_at '
+                'FROM timetable ORDER BY day, start, end, rowid'
+            )]
+
+    def replace_timetable(self, rows: list[dict]) -> None:
+        stamp = now()
+        with self.connect() as db:
+            db.execute('DELETE FROM timetable')
+            db.executemany(
+                'INSERT INTO timetable (day, start, end, name, weeks, room, teacher, updated_at) '
+                'VALUES (:day, :start, :end, :name, :weeks, :room, :teacher, :updated_at)',
+                (dict(row, updated_at=stamp) for row in rows),
+            )
 
     def upsert(self, data):
         return self.upsert_many([data])[0]

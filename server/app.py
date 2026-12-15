@@ -5,14 +5,18 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
+from email import policy
+from email.parser import BytesParser
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlparse
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import AfterValidator, BaseModel
 from core.paste import parse
 from core.store import FIELDS, Store, normalize_due
+from core.timetable import parse_json, parse_pdf, timetable_entries
 from adapters.registry import ADAPTERS, describe as describe_adapters
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -61,6 +65,59 @@ def tasks():
 def grades(response: Response):
     response.headers['Cache-Control'] = 'no-store'
     return store.list_scores()
+
+
+@app.get('/api/timetable')
+def timetable(response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    return timetable_entries(store.list_timetable())
+
+
+@app.delete('/api/timetable')
+def clear_timetable():
+    store.replace_timetable([])
+    return {'count': 0}
+
+
+def _import_timetable(content_type: str, body: bytes):
+    media_type = content_type.partition(';')[0].strip().lower()
+    try:
+        if media_type == 'multipart/form-data':
+            # 只接收单个文件，用标准库解析 MIME 边界，不将原始文件写入磁盘。
+            headers = f'Content-Type: {content_type}\r\n\r\n'.encode('latin-1')
+            message = BytesParser(policy=policy.default).parsebytes(headers + body)
+            files = [part for part in message.iter_parts() if part.get_filename() is not None]
+            if message.defects or len(files) != 1:
+                raise ValueError('请上传一份课表 PDF')
+            rows = parse_pdf(files[0].get_payload(decode=True) or b'')
+        elif media_type == 'application/json':
+            rows = parse_json(json.loads(body))
+        else:
+            raise HTTPException(415, '请上传 PDF 或以 JSON 提交课表文本')
+        if not 1 <= len(rows) <= 1000:
+            raise ValueError('请提供 1–1000 条课表记录')
+        count = len(timetable_entries(rows))
+        store.replace_timetable(rows)
+    except (json.JSONDecodeError, UnicodeError, RecursionError):
+        raise HTTPException(422, '课表 JSON 格式有误') from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, '课表导入失败，请稍后重试') from None
+    return {'count': count}
+
+
+@app.post('/api/timetable/import')
+async def import_timetable(request: Request):
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 10 * 1024 * 1024:
+            raise HTTPException(413, '导入内容过大，请使用小于 10 MB 的课表')
+        body.extend(chunk)
+    return await run_in_threadpool(_import_timetable, request.headers.get('content-type', ''), bytes(body))
+
 
 @app.post('/api/tasks', status_code=201)
 def create(task: TaskInput):

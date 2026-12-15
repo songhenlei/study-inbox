@@ -1034,6 +1034,7 @@ function renderTasks(allIn) {
   const fromSkeleton = !!inbox.querySelector(".skeleton-list");
   const now = Date.now();
   updateTabCounts(allIn);
+  if (currentTab === "timetable") return;
   if (currentTab === "ignored") { renderIgnoredPanel(); return; }
   if (currentTab === "grades") { renderGradesPanel(); return; }
   if (currentTab === "settings") { renderSettingsPanel(); return; }
@@ -1511,7 +1512,12 @@ function setTab(tab) {
   const label = document.querySelector(".side-item.is-active .tab-label");
   document.querySelector("#tab-title").textContent = label.textContent;
   document.body.classList.toggle("tab-course", tab === "course");
-  document.querySelector(".toolbar-wrap").hidden = tab === "ignored" || tab === "settings" || tab === "grades";
+  const isTimetable = tab === "timetable";
+  document.body.classList.toggle("tab-timetable", isTimetable);
+  inbox.hidden = isTimetable;
+  document.querySelector("#tt-page").hidden = !isTimetable;
+  document.querySelector(".toolbar-wrap").hidden = ["ignored", "settings", "grades", "timetable"].includes(tab);
+  if (isTimetable) timetable.open();
   if (tab === "course") {
     currentView = "course";
   } else if (currentView === "course") {
