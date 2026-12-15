@@ -78,12 +78,18 @@ def _score_fields(row) -> dict | None:
         return None
     if score is None or float(score) <= 0:
         return None
+    gpa_raw = row.get('gpa') if row.get('gpa') is not None else row.get('jd')
+    gpa_credit_raw = row.get('gpa_credit') if row.get('gpa_credit') is not None else row.get('xfjd')
+    credit_raw = row.get('credit') if row.get('credit') is not None else row.get('xf')
     return {
         'course': course,
         'score': score,
         'max_score': _score_text(row.get('max_score')),
         'class_avg': _score_text(row.get('class_avg')),
         'attendance': _score_text(row.get('attendance'), percent=True),
+        'gpa': _score_text(gpa_raw),
+        'gpa_credit': _score_text(gpa_credit_raw),
+        'credit': _score_text(credit_raw),
     }
 
 
@@ -96,7 +102,11 @@ class Store:
             if 'due_date_hint' not in {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}:
                 db.execute('ALTER TABLE tasks ADD COLUMN due_date_hint TEXT')
             db.execute('CREATE TABLE IF NOT EXISTS ignored (kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT, PRIMARY KEY (kind, ref))')
-            db.execute('CREATE TABLE IF NOT EXISTS course_scores (source TEXT NOT NULL, course TEXT NOT NULL, score TEXT, max_score TEXT, class_avg TEXT, attendance TEXT, updated_at TEXT, PRIMARY KEY (source, course))')
+            db.execute('CREATE TABLE IF NOT EXISTS course_scores (source TEXT NOT NULL, course TEXT NOT NULL, score TEXT, max_score TEXT, class_avg TEXT, attendance TEXT, gpa TEXT, gpa_credit TEXT, credit TEXT, updated_at TEXT, PRIMARY KEY (source, course))')
+            score_cols = {r['name'] for r in db.execute('PRAGMA table_info(course_scores)')}
+            for col in ('gpa', 'gpa_credit', 'credit'):
+                if col not in score_cols:
+                    db.execute(f'ALTER TABLE course_scores ADD COLUMN {col} TEXT')
             db.execute('''CREATE TABLE IF NOT EXISTS timetable (
                 day INTEGER NOT NULL CHECK(day BETWEEN 1 AND 7),
                 start INTEGER NOT NULL, end INTEGER NOT NULL,
@@ -279,15 +289,15 @@ class Store:
                 db.execute('DELETE FROM course_scores WHERE source = ?', (source,))
             db.executemany(
                 'INSERT OR REPLACE INTO course_scores '
-                '(source, course, score, max_score, class_avg, attendance, updated_at) '
-                'VALUES (:source, :course, :score, :max_score, :class_avg, :attendance, :updated_at)',
+                '(source, course, score, max_score, class_avg, attendance, gpa, gpa_credit, credit, updated_at) '
+                'VALUES (:source, :course, :score, :max_score, :class_avg, :attendance, :gpa, :gpa_credit, :credit, :updated_at)',
                 valid,
             )
 
     def list_scores(self) -> list[dict]:
         with self.connect() as db:
             rows = db.execute(
-                'SELECT source, course, score, max_score, class_avg, attendance, updated_at '
+                'SELECT source, course, score, max_score, class_avg, attendance, gpa, gpa_credit, credit, updated_at '
                 'FROM course_scores ORDER BY course, source'
             )
             # 旧库可能已写入未经校验的字段，同样只返回成绩白名单。

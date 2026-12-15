@@ -84,7 +84,8 @@ def test_grades_api_without_tasks(api, db):
     grade, = grades.json()
     assert grade.pop('updated_at')
     assert grade == dict(source='yuketang', course='高数', score='91.5',
-                         max_score=None, class_avg='72', attendance=None)
+                         max_score=None, class_avg='72', attendance=None,
+                         gpa=None, gpa_credit=None, credit=None)
     assert 'private' not in response.text + grades.text
 
 
@@ -99,7 +100,21 @@ def test_grades_do_not_echo_legacy_metadata(api, db):
     grade, = response.json()
     assert grade['score'] == '82'
     assert grade['class_avg'] is grade['attendance'] is None
+    assert grade['gpa'] is grade['gpa_credit'] is grade['credit'] is None
     assert 'private' not in response.text
+
+
+def test_grades_store_and_api_include_gpa_fields(api, db):
+    client, _ = api
+    db.replace_scores('jw', [
+        {'course': '军事技能', 'score': '85', 'max_score': '100', 'gpa': '3.50', 'gpa_credit': '7.00', 'credit': '2.0'},
+        {'course': '旧格式课', 'score': '89', 'max_score': '100', 'jd': '3.90', 'xfjd': '3.90', 'xf': '1.0'},
+        {'course': '脏绩点课', 'score': '70', 'gpa': 'bad', 'gpa_credit': {'x': 1}, 'credit': 'NaN'},
+    ])
+    rows = {r['course']: r for r in client.get('/api/grades').json()}
+    assert (rows['军事技能']['gpa'], rows['军事技能']['gpa_credit'], rows['军事技能']['credit']) == ('3.50', '7.00', '2.0')
+    assert (rows['旧格式课']['gpa'], rows['旧格式课']['gpa_credit'], rows['旧格式课']['credit']) == ('3.90', '3.90', '1.0')
+    assert (rows['脏绩点课']['gpa'], rows['脏绩点课']['gpa_credit'], rows['脏绩点课']['credit']) == (None, None, None)
 
 
 TASK = dict(source='yuketang', title='Quiz', type='exam', status='todo',

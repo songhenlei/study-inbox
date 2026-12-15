@@ -965,6 +965,46 @@ function triggerInboxFadeIn() {
 let gradesCache = [];
 let gradesRequest = 0;
 
+function formatMetric(value, decimals = 1) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return String(value);
+  return Number.isInteger(num) ? num.toFixed(decimals) : String(Number(num.toFixed(2)));
+}
+
+function summarizeGpa(rows) {
+  const withGpa = rows.filter((g) => g.gpa !== null && g.gpa !== undefined && g.gpa !== "" && Number.isFinite(Number(g.gpa)));
+  if (!withGpa.length) return null;
+  let weightedNum = 0;
+  let totalCredit = 0;
+  let weightedCount = 0;
+  let simpleSum = 0;
+  for (const g of withGpa) {
+    const gpa = Number(g.gpa);
+    simpleSum += gpa;
+    const credit = g.credit !== null && g.credit !== undefined && g.credit !== "" ? Number(g.credit) : NaN;
+    if (Number.isFinite(credit) && credit > 0) {
+      const gpaCredit = g.gpa_credit !== null && g.gpa_credit !== undefined && g.gpa_credit !== "" ? Number(g.gpa_credit) : NaN;
+      weightedNum += Number.isFinite(gpaCredit) ? gpaCredit : gpa * credit;
+      totalCredit += credit;
+      weightedCount += 1;
+    }
+  }
+  if (totalCredit > 0) {
+    return {
+      value: weightedNum / totalCredit,
+      weighted: true,
+      count: weightedCount,
+      totalCredit
+    };
+  }
+  return {
+    value: simpleSum / withGpa.length,
+    weighted: false,
+    count: withGpa.length,
+    totalCredit: 0
+  };
+}
+
 function renderGradesPanel() {
   if (!gradesCache.length) {
     const hasConnected = connected().length > 0;
@@ -990,6 +1030,26 @@ function renderGradesPanel() {
     inbox.replaceChildren(panel);
     return;
   }
+  const nodes = [];
+  const gpaSummary = summarizeGpa(gradesCache);
+  if (gpaSummary) {
+    const summaryCard = element("section", "", "card grade-summary");
+    summaryCard.setAttribute("aria-label", "平均绩点统计");
+    const left = element("div", "", "grade-summary-body");
+    left.append(
+      element("span", gpaSummary.weighted ? "加权平均绩点" : "平均绩点", "grade-summary-label"),
+      element(
+        "span",
+        gpaSummary.weighted
+          ? `共 ${gpaSummary.count} 门计绩点课程 · 总学分 ${formatMetric(gpaSummary.totalCredit, 1)}`
+          : `共 ${gpaSummary.count} 门计绩点课程（简单平均）`,
+        "grade-summary-meta"
+      )
+    );
+    const val = element("div", gpaSummary.value.toFixed(2), "grade-summary-value");
+    summaryCard.append(left, val);
+    nodes.push(summaryCard);
+  }
   const list = element("div", "", "card-list");
   for (const g of gradesCache) {
     const card = element("article", "", "card grade-card");
@@ -999,10 +1059,18 @@ function renderGradesPanel() {
     const title = element("h3", g.course);
     const meta = element("div", "", "card-meta");
     const max = Number(g.max_score);
-    meta.append(
-      element("span", `成绩 ${g.score}${max > 0 ? " / " + g.max_score : ""}`),
-      element("span", g.class_avg ? `班级平均 ${g.class_avg}` : "班级平均 —")
-    );
+    meta.append(element("span", `成绩 ${g.score}${max > 0 ? " / " + g.max_score : ""}`));
+    const hasGpa = g.gpa !== null && g.gpa !== undefined && g.gpa !== "" && Number.isFinite(Number(g.gpa));
+    const hasGpaCredit = g.gpa_credit !== null && g.gpa_credit !== undefined && g.gpa_credit !== "" && Number.isFinite(Number(g.gpa_credit));
+    const hasCredit = g.credit !== null && g.credit !== undefined && g.credit !== "" && Number.isFinite(Number(g.credit));
+    if (hasGpa) meta.append(element("span", `绩点 ${formatMetric(g.gpa, 1)}`));
+    if (hasGpaCredit) meta.append(element("span", `学分绩点 ${formatMetric(g.gpa_credit, 1)}`));
+    if (hasCredit) meta.append(element("span", `学分 ${formatMetric(g.credit, 1)}`));
+    if (g.class_avg) {
+      meta.append(element("span", `班级平均 ${g.class_avg}`));
+    } else if (!hasGpa) {
+      meta.append(element("span", "班级平均 —"));
+    }
     body.append(head, title, meta);
     const score = element("div", "", "grade-score");
     score.textContent = Number(g.score).toFixed(1);
@@ -1011,7 +1079,8 @@ function renderGradesPanel() {
     card.append(content);
     list.append(card);
   }
-  inbox.replaceChildren(list);
+  nodes.push(list);
+  inbox.replaceChildren(...nodes);
 }
 
 async function refreshGradesCount() {
