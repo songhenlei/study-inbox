@@ -545,7 +545,7 @@ function emptyStateConfig(filter, hasAnyTasks, view) {
     if (hasAnyTasks) {
       return {
         title: "未交任务已清空",
-        detail: `${coursePrefix}当前所有任务都已完成，可切到「全部」或开启「显示已完成」回顾记录。`,
+        detail: `${coursePrefix}可切到「全部」查看已完成和待确认的事务。`,
         actionLabel: "查看全部事务",
         actionAttr: "resetFilter"
       };
@@ -1749,9 +1749,14 @@ draftForm.addEventListener("submit", async (event) => {
   pasteText.readOnly = true;
   setMessage("");
   try {
-    await request(api + "/api/tasks", { ...draft, title, due_at });
+    // 有截止时间的手动任务在确认后进入「未交」，无日期的仍留在「待确认」。
+    const task = { ...draft, title, due_at, status: due_at ? "todo" : draft.status };
+    await request(api + "/api/tasks", task);
     if (session === importSession) {
       dialog.close();
+      setTab(task.type === "exam" ? "exam" : "homework");
+      if (!due_at) currentFilter = "unconfirmed";
+      else if (!filterTasks([task], Date.now()).length) currentFilter = "unsubmitted";
       showToast(`已添加「${title}」`, { type: "success", duration: 2500 });
     }
     await loadTasks().catch(showLoadFailure);

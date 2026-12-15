@@ -380,7 +380,7 @@ const timetable = (() => {
     } else {
       const text = textInput.value.trim();
       const weekday = $("#tt-default-day");
-      if (!weekday.value && !/^(?:[\[{]|(?:周|星期|礼拜)[一二三四五六日天1-7])/.test(text.normalize("NFKC"))) {
+      if (!weekday.value && !/^(?:[\[{]|(?:周|星期|礼拜)\s*[一二三四五六日天1-7])/.test(text.normalize("NFKC"))) {
         setError(form, "这段文字没有标明星期，请选择上课日。");
         weekday.focus();
         return;
