@@ -34,7 +34,11 @@ TAGS = re.compile(r"<[^>]+>")
 def _get(url: str, jar: dict) -> str | None:
     try:
         r = requests.get(
-            url, cookies=jar, headers={"User-Agent": UA, "Referer": BASE + "/"}, timeout=25
+            url,
+            cookies=jar,
+            headers={"User-Agent": UA, "Referer": BASE + "/"},
+            proxies={"http": "", "https": ""},
+            timeout=15,
         )
         return r.text if r.status_code == 200 and "/login" not in r.url else None
     except requests.RequestException:
@@ -62,7 +66,8 @@ def list_groups(cookies: list[dict]) -> list[dict]:
         f"{BASE}/group/joined?_={int(time.time() * 1000)}&page=1",
         cookies=jar,
         headers={"User-Agent": UA, "Referer": f"{BASE}/dashboard/mygroup"},
-        timeout=25,
+        proxies={"http": "", "https": ""},
+        timeout=15,
     )
     if r.status_code != 200 or "/login" in r.url:
         raise RuntimeError("NEEDS_REAUTH")
@@ -130,6 +135,66 @@ def _clean_status(raw: str) -> str:
     return (raw or "").replace("【", "").replace("】", "").strip()
 
 
+def _abs_url(href: str) -> str:
+    text = (href or "").strip()
+    if not text:
+        return ""
+    if text.startswith(("http://", "https://")):
+        return text
+    return BASE + (text if text.startswith("/") else "/" + text)
+
+
+def parse_homework_submission(detail_html: str | None) -> tuple[str, str | None]:
+    """从作业详情页 HTML 判定本人提交状态（done/todo/unknown），不保留任何正文内容。
+
+    依据（2026-12-15 实测 yooc.me 服务端渲染 HTML）：
+    1. 编辑表单出现 `value="重新提交"` / `修改提交` 按钮 → done；
+    2. `<textarea name="content">`（或 `class="wygiwys"`）回填正文长度 > 0 → done；为空 → todo；
+    3. 页面包含 `no-work` 或提交按钮 `value="提交"/"提交作业"` 或 `未提交` → todo；
+    4. 页面缺失或无法识别（如测试 stub / 抓取失败）→ unknown。
+    """
+    if not detail_html:
+        return "unknown", None
+
+    due_match = DUE.search(detail_html)
+    due_iso = (
+        _iso(f"{due_match.group(1)}.{due_match.group(2)}.{due_match.group(3)} {due_match.group(4)}:{due_match.group(5)}")
+        if due_match
+        else None
+    )
+
+    if re.search(
+        r'class="submit-hw"[^>]*value=["\'](?:重新提交|修改提交|再次提交)["\']'
+        r'|value=["\'](?:重新提交|修改提交|再次提交)["\'][^>]*class="submit-hw"',
+        detail_html,
+        re.I,
+    ):
+        return "done", due_iso
+
+    ta_match = re.search(
+        r'<textarea\b[^>]*(?:name=["\']content["\']|class=["\'][^"\']*wygiwys[^"\']*["\'])[^>]*>(.*?)</textarea>',
+        detail_html,
+        re.S | re.I,
+    )
+    if ta_match:
+        plain = _clean(html_lib.unescape(ta_match.group(1)))
+        return ("done" if plain else "todo"), due_iso
+
+    if (
+        "no-work" in detail_html
+        or re.search(
+            r'class="submit-hw"[^>]*value=["\'](?:提交|提交作业)["\']'
+            r'|value=["\'](?:提交|提交作业)["\'][^>]*class="submit-hw"',
+            detail_html,
+            re.I,
+        )
+        or "未提交" in detail_html
+    ):
+        return "todo", due_iso
+
+    return "unknown", due_iso
+
+
 def sync(cookies: list[dict]) -> list[dict]:
     jar = {c["name"]: c["value"] for c in cookies}
     groups = list_groups(cookies)
@@ -144,14 +209,38 @@ def sync(cookies: list[dict]) -> list[dict]:
     with ThreadPoolExecutor(max_workers=6) as pool:
         pages = list(pool.map(load, groups))
 
-    items: list[dict] = []
+    parsed_groups = []
+    detail_urls: list[str] = []
     for group, hw_page, ex_page in pages:
+        hws = parse_homeworks(hw_page)
+        parsed_groups.append((group, hw_page, ex_page, hws))
+        for row in hws:
+            full_url = _abs_url(row.get("href") or "")
+            if full_url:
+                detail_urls.append(full_url)
+
+    # 并发抓取作业详情页，仅用于判定个人提交状态（通常仅 2–5 条，耗时 <1s）
+    detail_by_url: dict[str, str | None] = {}
+    if detail_urls:
+        unique_urls = list(dict.fromkeys(detail_urls))
+        with ThreadPoolExecutor(max_workers=min(6, len(unique_urls))) as pool:
+            fetched = list(pool.map(lambda u: _get(u, jar), unique_urls))
+        detail_by_url = dict(zip(unique_urls, fetched))
+
+    items: list[dict] = []
+    for group, hw_page, ex_page, homeworks in parsed_groups:
         gid = group["id"]
         gname = _group_name(hw_page or ex_page, group["name"])
-        homeworks = parse_homeworks(hw_page)
         for row in homeworks:
             m = DUE.search(row["flow"])
             wid = re.search(r"/homework/(\d+)", row["href"])
+            full_url = _abs_url(row.get("href") or "")
+            sub_status, detail_due = parse_homework_submission(detail_by_url.get(full_url))
+            list_due = (
+                _iso(f"{m.group(1)}.{m.group(2)}.{m.group(3)} {m.group(4)}:{m.group(5)}")
+                if m
+                else None
+            )
             items.append(
                 {
                     "source": "yiban",
@@ -159,11 +248,8 @@ def sync(cookies: list[dict]) -> list[dict]:
                     "type": "homework",
                     "title": row["title"],
                     "course": gname,
-                    "due_at": _iso(f"{m.group(1)}.{m.group(2)}.{m.group(3)} {m.group(4)}:{m.group(5)}")
-                    if m
-                    else None,
-                    # 列表反映活动而非个人提交状态。不读取作业正文来推测。
-                    "status": "unknown",
+                    "due_at": list_due or detail_due,
+                    "status": sub_status,
                     "url": row["href"] or f"{BASE}/group/{gid}/homeworks",
                     "url_kind": "detail" if row["href"] else "course",
                     "source_state": "ok",

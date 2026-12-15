@@ -87,3 +87,17 @@ GET https://www.yooc.me/group/{gid}/exams
 
 `adapters/yiban.py`：`list_groups()` + `parse_homeworks()` + `parse_exams()`。
 实测 1 个课群 → 22 条（2 作业 + 20 考试），全量约 45 秒。
+
+
+---
+
+## 7. 个人作业提交状态判定（2026-12-15 复修）
+
+列表页 `/group/{gid}/homeworks` 中的 `.status`（`【进行中】`/`【已结束】`）仅反映活动状态，不反映个人是否提交。现已恢复并发只读抓取详情页 `/group/{gid}/homework/{hid}/detail`（纯 `requests` 直连，绕过异常本地代理，3 条详情总耗时 ~3.4 秒）：
+
+| 详情页 HTML 实测证据 | 映射状态 | 说明 |
+|---|---|---|
+| 存在 `<input class="submit-hw" value="重新提交">`（或 `修改提交`） | `done` | 平台仅对已提交作业展示「重新提交」按钮 |
+| `<textarea name="content">`（`class="wygiwys"`）回填纯文本长度 > 0 | `done` | 实测两项心理报告分别为 2937 字、3252 字；**绝不保存或输出正文内容** |
+| `<textarea>` 为空，或页面含 `no-work` / `未提交` / `value="提交作业"` | `todo` | 实测应聘作业（`290898`）无编辑框、含 `correcting no-work`，并从详情页补齐 `due_at` |
+| 详情页抓取失败或结构不可识别 | `unknown` | 保守回退 |
