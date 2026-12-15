@@ -283,7 +283,7 @@ def sync_platform(platform: str):
     ]
     cookies = next((p for p in candidates if str(p) and p.is_file()), None)
     if cookies is None:
-        raise HTTPException(400, f'{cfg["label"]} 未登录：缺少本地 cookie 文件')
+        raise HTTPException(400, f'{cfg["label"]}尚未连接，请点击该平台的「登录」，登录成功后会自动同步。')
     tmp = ROOT / '.cache' / 'tmp'
     env = os.environ.copy()
     env['TMP'] = env['TEMP'] = str(tmp)

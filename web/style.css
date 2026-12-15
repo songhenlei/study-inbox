@@ -111,6 +111,16 @@ h3 { font-size: var(--f17); font-weight: 600; }
   color: var(--label-secondary);
   overflow-wrap: anywhere;
 }
+#login-banner > p {
+  padding: 0 4px 10px;
+  color: #555b68;
+  font-size: var(--f14);
+}
+#login-banner:focus {
+  outline: 2px solid var(--blue);
+  outline-offset: 6px;
+  border-radius: var(--radius-btn);
+}
 #login-banner details {
   display: block;
 }
@@ -142,7 +152,7 @@ h3 { font-size: var(--f17); font-weight: 600; }
   transform: rotate(45deg);
 }
 #login-banner details[open] .platform-row:first-of-type,
-#login-banner > .platform-row:first-child {
+#login-banner > .platform-row:first-of-type {
   border-top-left-radius: 20px;
   border-top-right-radius: 20px;
 }
@@ -887,6 +897,37 @@ textarea, input {
 }
 textarea { resize: vertical; }
 #import-message { margin-top: 12px; font-size: var(--f13); color: var(--red); }
+#draft-preview {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  gap: 12px;
+}
+#draft-preview label {
+  display: grid;
+  gap: 5px;
+  color: #555b68;
+  min-width: 0;
+}
+#draft-preview input, #draft-preview select {
+  height: 44px;
+  font: 400 var(--f15)/1.4 var(--font-sans);
+}
+#draft-preview select {
+  border: 0;
+  padding: 0 8px;
+  border-radius: var(--radius-btn);
+  color: var(--label);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+#draft-preview label:first-child, #draft-preview label:last-of-type, #draft-hint {
+  grid-column: 1 / -1;
+}
+#draft-hint {
+  color: #555b68;
+  font-size: var(--f13);
+}
+#draft-form > button { justify-self: stretch; }
 
 /* Motion */
 .inbox-fade-in { animation: inboxFadeIn 180ms ease-out; }
@@ -908,6 +949,10 @@ textarea { resize: vertical; }
 /* Mobile 375×812 */
 @media (max-width: 35rem) {
   .shell { width: min(100% - 32px, 920px); }
+  #import-dialog { padding: 16px; }
+  #inbox .state-panel { padding: 20px 16px; }
+  .state-actions { gap: 6px; }
+  .state-actions button { padding-inline: 10px; font-size: var(--f14); }
   .page-header { padding-top: 14px; }
   .header-layout {
     padding-block: 4px 14px;
