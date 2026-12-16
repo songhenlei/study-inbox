@@ -413,7 +413,7 @@ class IgnoreInput(BaseModel):
 
 @app.post('/api/delete')
 def delete_item(body: IgnoreInput):
-    """彻底删除单条任务或整门课程，并写入屏蔽键防止同步复活。"""
+    """彻底删除单条任务或整门课程：删除数据行、移除已忽略条目并写入永久屏蔽。"""
     if body.task_id:
         removed = store.delete_task(body.task_id)
         return {'deleted': True, 'removed': removed}

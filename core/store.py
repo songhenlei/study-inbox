@@ -238,6 +238,7 @@ class Store:
             if 'due_date_hint' not in {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}:
                 db.execute('ALTER TABLE tasks ADD COLUMN due_date_hint TEXT')
             db.execute('CREATE TABLE IF NOT EXISTS ignored (kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT, PRIMARY KEY (kind, ref))')
+            db.execute('CREATE TABLE IF NOT EXISTS deleted (kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT, PRIMARY KEY (kind, ref))')
             db.execute('CREATE TABLE IF NOT EXISTS course_scores (source TEXT NOT NULL, course TEXT NOT NULL, score TEXT, max_score TEXT, class_avg TEXT, attendance TEXT, gpa TEXT, gpa_credit TEXT, credit TEXT, updated_at TEXT, PRIMARY KEY (source, course))')
             score_cols = {r['name'] for r in db.execute('PRAGMA table_info(course_scores)')}
             for col in ('gpa', 'gpa_credit', 'credit'):
@@ -278,16 +279,6 @@ class Store:
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (source, course_id)
             )''')
-            # 迁移：清理旧库中已被忽略（屏蔽）的任务行与网课行，只保留 ignored 中的最小屏蔽键防止同步复活。
-            db.execute("DELETE FROM tasks WHERE id IN (SELECT ref FROM ignored WHERE kind = 'task')")
-            db.execute(
-                "DELETE FROM tasks WHERE (source || '|' || COALESCE(course, '')) "
-                "IN (SELECT ref FROM ignored WHERE kind = 'course')"
-            )
-            db.execute(
-                "DELETE FROM online_courses WHERE (source || '|' || name) "
-                "IN (SELECT ref FROM ignored WHERE kind = 'course')"
-            )
 
     def connect(self):
         db = sqlite3.connect(self.path)
@@ -452,12 +443,12 @@ class Store:
         written: list[dict] = []
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            blocked = {(r['kind'], r['ref']) for r in db.execute('SELECT kind, ref FROM ignored')}
+            # 仅跳过「彻底删除」表中的永久屏蔽项；「已忽略」条目照常入库以便展示标题和随时恢复。
+            permanently_deleted = {(r['kind'], r['ref']) for r in db.execute('SELECT kind, ref FROM deleted')}
             for task in tasks:
-                # 已删除（屏蔽）的任务或课程不再写入 tasks，防止同步/导入复活。
-                if ('task', task['id']) in blocked or (
+                if ('task', task['id']) in permanently_deleted or (
                     'course', f"{task['source']}|{task.get('course') or ''}"
-                ) in blocked:
+                ) in permanently_deleted:
                     continue
                 previous = db.execute('SELECT * FROM tasks WHERE id = ?', (task['id'],)).fetchone()
                 if previous:
@@ -491,39 +482,38 @@ class Store:
             return cur.rowcount
 
     def delete_task(self, task_id: str) -> int:
-        """彻底删除单条任务并写入屏蔽键，防止下次同步复活。"""
+        """彻底删除单条任务：删 tasks 行、移除 ignored 记录、写入 deleted 永久屏蔽键。"""
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             cur = db.execute('DELETE FROM tasks WHERE id = ?', (task_id,))
+            db.execute("DELETE FROM ignored WHERE kind = 'task' AND ref = ?", (task_id,))
             db.execute(
-                "INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES ('task', ?, ?)",
+                "INSERT OR IGNORE INTO deleted (kind, ref, created_at) VALUES ('task', ?, ?)",
                 (task_id, now()),
             )
             return cur.rowcount
 
     def delete_course(self, source: str, course: str) -> dict[str, int]:
-        """彻底删除整门课的全部任务与网课记录并写入课程屏蔽键，防止下次同步复活。"""
+        """彻底删除整门课：删 tasks/online_courses 行、移除 ignored 记录、写入 deleted 永久屏蔽键。"""
         ref = f'{source}|{course}'
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             t_cur = db.execute('DELETE FROM tasks WHERE source = ? AND course = ?', (source, course))
             oc_cur = db.execute('DELETE FROM online_courses WHERE source = ? AND name = ?', (source, course))
+            db.execute("DELETE FROM ignored WHERE kind = 'course' AND ref = ?", (ref,))
             db.execute(
-                "INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES ('course', ?, ?)",
+                "INSERT OR IGNORE INTO deleted (kind, ref, created_at) VALUES ('course', ?, ?)",
                 (ref, now()),
             )
             return {'tasks_deleted': t_cur.rowcount, 'online_courses_deleted': oc_cur.rowcount}
 
-    def ignore(self, kind: str, ref: str) -> None:
-        """忽略等同于彻底删除：清掉对应行并仅保留屏蔽键。"""
+    def deleted(self) -> set[tuple[str, str]]:
         with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            if kind == 'task':
-                db.execute('DELETE FROM tasks WHERE id = ?', (ref,))
-            elif kind == 'course' and '|' in ref:
-                source, course = ref.split('|', 1)
-                db.execute('DELETE FROM tasks WHERE source = ? AND course = ?', (source, course))
-                db.execute('DELETE FROM online_courses WHERE source = ? AND name = ?', (source, course))
+            return {(row['kind'], row['ref']) for row in db.execute('SELECT kind, ref FROM deleted')}
+
+    def ignore(self, kind: str, ref: str) -> None:
+        """可撤销隐藏：仅记录在 ignored 表，保留原任务/网课行以便展示标题与随时恢复。"""
+        with self.connect() as db:
             db.execute(
                 'INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES (?, ?, ?)',
                 (kind, ref, now()),
@@ -540,7 +530,21 @@ class Store:
 
     def ignored_list(self) -> list[dict]:
         with self.connect() as db:
-            return [dict(row) for row in db.execute('SELECT kind, ref, created_at FROM ignored ORDER BY created_at DESC')]
+            rows = [dict(row) for row in db.execute('SELECT kind, ref, created_at FROM ignored ORDER BY created_at DESC')]
+            task_refs = [r['ref'] for r in rows if r['kind'] == 'task']
+            titles: dict[str, tuple[str | None, str | None]] = {}
+            if task_refs:
+                placeholders = ','.join('?' for _ in task_refs)
+                for tr in db.execute(f'SELECT id, title, course FROM tasks WHERE id IN ({placeholders})', task_refs):
+                    titles[tr['id']] = (tr['title'], tr['course'])
+            for r in rows:
+                if r['kind'] == 'task' and r['ref'] in titles:
+                    title, course = titles[r['ref']]
+                    if title:
+                        r['title'] = title
+                    if course:
+                        r['course'] = course
+            return rows
 
     def replace_scores(self, source: str, rows: list[dict], *, complete: bool = True) -> None:
         """完整快照只替换本平台。缺行或坏行时仅更新有效成绩，同名以最后一条有效值为准。"""
@@ -588,10 +592,10 @@ class Store:
             return []
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            blocked_courses = {
-                r['ref'] for r in db.execute("SELECT ref FROM ignored WHERE kind = 'course'")
+            deleted_courses = {
+                r['ref'] for r in db.execute("SELECT ref FROM deleted WHERE kind = 'course'")
             }
-            valid = [c for c in valid if f"{source}|{c['name']}" not in blocked_courses]
+            valid = [c for c in valid if f"{source}|{c['name']}" not in deleted_courses]
             if complete:
                 db.execute('DELETE FROM online_courses WHERE source = ?', (source,))
             db.executemany(
@@ -605,14 +609,14 @@ class Store:
         return valid
 
     def list_online_courses(self) -> tuple[list[dict], str | None]:
-        """返回未忽略且含视频/章节测验的网课列表与最近更新时间。"""
-        ignored = self.ignored()
+        """返回未忽略且未删除、含视频/章节测验的网课列表与最近更新时间。"""
+        hidden = self.ignored() | self.deleted()
         courses: list[dict] = []
         latest: str | None = None
         with self.connect() as db:
             rows = db.execute('SELECT source, course_id, name, data, updated_at FROM online_courses').fetchall()
         for row in rows:
-            if ('course', f"{row['source']}|{row['name']}") in ignored:
+            if ('course', f"{row['source']}|{row['name']}") in hidden:
                 continue
             try:
                 parsed = json.loads(row['data'])
@@ -636,15 +640,15 @@ class Store:
         return courses, latest
 
     def list(self):
-        ignored = self.ignored()
+        hidden = self.ignored() | self.deleted()
         with self.connect() as db:
             rows = [dict(row) for row in db.execute('SELECT * FROM tasks ORDER BY due_at IS NULL, due_at ASC, id ASC')]
-        if not ignored:
+        if not hidden:
             return rows
         return [
             t for t in rows
-            if ('task', t['id']) not in ignored
-            and ('course', f"{t['source']}|{t['course']}") not in ignored
+            if ('task', t['id']) not in hidden
+            and ('course', f"{t['source']}|{t['course']}") not in hidden
         ]
 
     def patch(self, task_id, updates):
