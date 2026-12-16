@@ -256,7 +256,7 @@ let out = "";
 vm.runInNewContext(script, { console: { log: (s) => { out = s; } }, Date, Number, String });
 process.stdout.write(out);
 """
-    proc = subprocess.run(["node", "-e", node_code, str(ROOT / "web" / "app.js")], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", "-e", node_code, str(ROOT / "web" / "app.js")], capture_output=True, text=True, encoding="utf-8", check=True)
     res = json.loads(proc.stdout)
     st = res["states"]
     assert st["ex-nodate"]["phase"] == "upcoming" and st["ex-nodate"]["label"] == "待考" and st["ex-nodate"]["timeText"] == "时间未公布"
