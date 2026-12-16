@@ -124,6 +124,8 @@ let allTasks = [];
 let lastRenderKey = "";
 let demoMode = false;
 let serverDemo = false;
+let serverNative = false;
+let nativePortals = new Map();
 const pendingTasks = new Set();
 const taskError = document.querySelector("#task-error");
 const networkError = document.querySelector("#network-error");
@@ -577,7 +579,10 @@ function makeCard(task, now, hideCourse = false) {
   body.append(meta);
 
   const controls = element("div", "", "card-actions");
-  if (task.source !== "manual" || task.url) {
+  if (serverNative) {
+    const portal = platformPortal(task.source, null, "card-action card-open-link");
+    if (portal) controls.append(portal);
+  } else if (task.source !== "manual" || task.url) {
     const kind = Object.hasOwn(actions, task.url_kind) ? task.url_kind : "none";
     const url = httpUrl(task.url);
     // 入口级别应与真实落点一致；考试只允许通知或课程级入口。
@@ -940,6 +945,11 @@ function filterOnlineCourses(courses) {
 }
 
 async function openExternalUrl(platform, url) {
+  if (serverNative) {
+    const portal = platformPortal(platform);
+    if (portal) portal.click();
+    return;
+  }
   const safeUrl = httpUrl(url);
   if (!safeUrl) return;
   if (serverDemo) {
@@ -1592,7 +1602,55 @@ function settingsStatus(item) {
   return "已登录。点「全部同步」可以马上拉取一次。";
 }
 
+function platformPortal(source, label, cls = "text-button") {
+  const item = nativePortals.get(source);
+  if (serverDemo || !item) return null;
+  const link = element("a", label ?? `打开${item.label}首页`, cls);
+  link.href = item.url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
+async function loadNativePortals() {
+  if (!serverNative || serverDemo || isRemoteViewer) return;
+  try {
+    const values = await (await request(api + "/api/platform-links")).json();
+    // Never trust destinations from task metadata, including an imported URL.
+    nativePortals = new Map(values.filter(item => {
+      try {
+        const url = new URL(item.url);
+        return Object.hasOwn(sources, item.source) && url.protocol === "https:"
+          && url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
+      } catch { return false; }
+    }).map(item => [item.source, item]));
+    renderTasks(allTasks);
+  } catch {
+    nativePortals = new Map();
+  }
+}
+
 function renderSettingsPanel() {
+  if (serverNative) {
+    const wrap = element("div", "", "settings-panel");
+    wrap.append(element("h2", "学习平台入口", "group-heading"));
+    wrap.append(element("p", serverDemo
+      ? "演示模式不连接学习平台。"
+      : "独立 Rust 版只提供平台官网入口，不会替你登录或同步。同步仍需启动兼容版。",
+    "settings-lead"));
+    const list = element("ul", "", "card-list");
+    for (const [source] of nativePortals) {
+      const link = platformPortal(source);
+      if (link) {
+        const item = element("li", "", "platform-row");
+        item.append(link);
+        list.append(item);
+      }
+    }
+    wrap.append(list);
+    inbox.replaceChildren(wrap);
+    return;
+  }
   if (!adapters.length) {
     const panel = statePanel("还没读到平台", "请确认本地服务已启动，然后重试。", "empty");
     const button = element("button", "重试", "primary");
@@ -1671,6 +1729,8 @@ function renderTasks(allIn) {
     connected().length,
     demoMode,
     serverDemo,
+    serverNative,
+    nativePortals.size,
     getBounds(now).tomorrow,
     tasks.map((task) => [task.id, task.status, task.start_at, task.due_at, task.due_date_hint,
       task.type === "exam" ? examLifecycle(task, now) : countdown(timestamp(task.due_at), now),
@@ -1867,6 +1927,10 @@ function renderConnections() {
 }
 
 async function focusPlatforms() {
+  if (serverNative) {
+    setTab("settings");
+    return;
+  }
   if (loginBanner.hidden) await checkConnection();
   if (loginBanner.hidden) return;
   loginBanner.focus({ preventScroll: true });
@@ -2158,7 +2222,12 @@ async function loadTasks() {
     // 首屏优先拉取核心 /api/tasks 并立刻渲染，再异步补齐侧栏角标计数，减少首屏请求争抢。
     const response = await request(api + "/api/tasks");
     serverDemo = response.headers.get("X-Study-Inbox-Demo") === "1";
-    if (batchPanel) batchPanel.hidden = response.headers.get("X-Study-Inbox-Native") !== "1" || isRemoteViewer;
+    const native = !api && !isFilePreview && !isRemoteViewer && response.headers.get("X-Study-Inbox-Native") === "1";
+    const portalLoadNeeded = native && !serverNative;
+    serverNative = native;
+    if (!serverNative || serverDemo) nativePortals = new Map();
+    if (batchPanel) batchPanel.hidden = !serverNative || isRemoteViewer;
+    if (portalLoadNeeded) void loadNativePortals();
     const tasks = await taskList(response);
     allTasks = tasks;
     demoMode = false;

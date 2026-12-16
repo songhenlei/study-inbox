@@ -3,12 +3,14 @@
 #[cfg(test)]
 mod adapter_state;
 mod courses;
+mod db_backup;
 mod events;
 mod import_export;
 mod local_write;
 mod pdf_import;
 mod schema;
 mod proxy;
+mod portals;
 mod store;
 mod timetable;
 mod task_batch;
@@ -86,9 +88,26 @@ fn open_browser(port: u16) {
     eprintln!("Open {url}");
 }
 
+fn db_path(root: &Path) -> Result<(PathBuf, bool)> {
+    match env::var_os("STUDY_INBOX_DB").filter(|s| !s.is_empty()) {
+        Some(path) => Ok((std::path::absolute(path)?, true)),
+        None => Ok((root.join("server/tasks.sqlite3"), false)),
+    }
+}
+
 fn main() -> Result<()> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--parse-timetable-pdf")) {
         return pdf_import::run_pdf_worker();
+    }
+    let mut raw = env::args_os().skip(1);
+    if raw.next().as_deref() == Some(std::ffi::OsStr::new("--backup-db")) {
+        let output = raw.next().filter(|name| !name.is_empty()).ok_or("用法：--backup-db 备份文件")?;
+        if raw.next().is_some() {
+            return Err("备份命令不接受其他启动参数".into());
+        }
+        let (source, _) = db_path(&project_root()?)?;
+        db_backup::export(&source, Path::new(&output))?;
+        return Ok(());
     }
     let mut args = env::args().skip(1);
     let mut port_flag = None;
@@ -117,11 +136,7 @@ fn main() -> Result<()> {
     }
     let root = project_root()?;
     let web = root.join("web").canonicalize()?;
-    let db_override = env::var_os("STUDY_INBOX_DB").filter(|s| !s.is_empty());
-    let mut db = db_override.clone()
-        .map(std::path::absolute)
-        .transpose()?
-        .unwrap_or_else(|| root.join("server/tasks.sqlite3"));
+    let (mut db, db_override) = db_path(&root)?;
     let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
         Ok(l) => l,
         Err(e) if e.kind() == io::ErrorKind::AddrInUse
@@ -137,7 +152,7 @@ fn main() -> Result<()> {
         db = dir.path().join("demo.sqlite3");
         schema::seed_demo(&db)?;
     } else if native {
-        if db_override.is_none() {
+        if !db_override {
             fs::create_dir_all(root.join("server"))?;
         }
         schema::init(&db)?;
@@ -314,6 +329,8 @@ impl Gateway {
                     .unwrap_or_else(|| error(404, "Not Found")),
                 Err(reply) => reply,
             }
+        } else if self.native && req.method() == &Method::Get && path == "/api/platform-links" {
+            json(portals::list(self.demo).to_string().into_bytes())
         } else if self.native && req.method() == &Method::Get && path == "/api/adapters" {
             json(b"[]".to_vec())
         } else if self.native && api &&

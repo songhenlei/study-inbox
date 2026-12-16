@@ -140,6 +140,31 @@ def run(browser, api, download_dir):
         assert not page_errors, page_errors
 
 
+def check_portals(browser, api):
+    with browser.new_context(service_workers="block") as context:
+        origin = f"http://127.0.0.1:{api.port}"
+        blocked = add_allowed_routes(context, origin)
+        page = context.new_page()
+        api.json("POST", "/api/import/tasks-json", body={"mode": "apply", "tasks": [{
+            "source": "jw", "native_id": "portal-exam", "title": "本地考试事项",
+            "type": "exam", "due_date_hint": "2099-12-01",
+            "url": "https://example.invalid/not-used",
+        }]})
+        page.goto(origin + "/web/")
+        page.locator('.side-item[data-tab="settings"]').click()
+        expect(page.get_by_role("heading", name="学习平台入口")).to_be_visible()
+        portal = page.get_by_role("link", name="打开学校教务首页")
+        expect(portal).to_have_attribute("href", "https://jwglxt.zstu.edu.cn/")
+        expect(portal).to_have_attribute("rel", "noopener noreferrer")
+        assert len(page.locator(".settings-panel a").all()) == 5
+        page.locator('.side-item[data-tab="exam"]').click()
+        expect(page.get_by_role("heading", name="本地考试事项")).to_be_visible()
+        expect(page.get_by_role("link", name="打开学校教务首页")).to_have_attribute(
+            "href", "https://jwglxt.zstu.edu.cn/"
+        )
+        assert not blocked, blocked
+
+
 def main():
     if not __debug__:
         raise SystemExit("Run without -O to retain assertions")
@@ -162,10 +187,12 @@ def main():
         try:
             with launch(binary, stage, scratch, scratch / "existing-profile.sqlite3", "--demo") as api:
                 run(browser, api, scratch)
+            with launch(binary, stage, scratch, scratch / "portal-profile.sqlite3", "--native") as api:
+                check_portals(browser, api)
         finally:
             browser.close()
     print("PASS Chromium: synthetic banner, paste date-only, reject then confirm deadline change, "
-          "one task, ICS download, batch preview/apply, no persistent demo cache or nonlocal requests")
+          "one task, ICS download, batch preview/apply, public portal links, no persistent demo cache or nonlocal requests")
 
 
 if __name__ == "__main__":

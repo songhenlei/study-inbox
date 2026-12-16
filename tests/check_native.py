@@ -350,11 +350,48 @@ def make_sentinel(api, id):
     })
 
 
+def check_old_db_backup(binary, root, scratch):
+    legacy = scratch / "old WAL 数据.sqlite3"
+    snapshot = scratch / "backup 数据.sqlite3"
+    with closing(sqlite3.connect(legacy)) as conn:
+        conn.executescript("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE tasks (id TEXT PRIMARY KEY, source TEXT, native_id TEXT,
+                type TEXT, title TEXT, course TEXT, start_at TEXT, due_at TEXT, status TEXT,
+                url TEXT, url_kind TEXT, source_state TEXT, last_synced_at TEXT, confirmed_at TEXT,
+                created_at TEXT, updated_at TEXT);
+            INSERT INTO tasks (id,source,type,title,status,created_at,updated_at)
+                VALUES ('old-manual','manual','homework','早期版本作业','done','stamp','stamp');
+            BEGIN IMMEDIATE;
+            INSERT INTO tasks (id,title) VALUES ('uncommitted','未提交事务');
+        """)
+        env = os.environ.copy()
+        env.update(STUDY_INBOX_DB=str(legacy), PATH=str(scratch / "empty-path"))
+        args = [str(binary), "--backup-db", str(snapshot)]
+        subprocess.run(args, cwd=root, env=env, timeout=8, check=True)
+        before = snapshot.read_bytes()
+        duplicate = subprocess.run(args, cwd=root, env=env, timeout=8, capture_output=True)
+        assert duplicate.returncode != 0 and snapshot.read_bytes() == before
+        conn.rollback()
+    with closing(sqlite3.connect(snapshot)) as copied:
+        assert copied.execute("SELECT id FROM tasks").fetchall() == [("old-manual",)]
+        assert not any(row[1] == "due_date_hint" for row in copied.execute("PRAGMA table_info(tasks)"))
+    with launch(binary, root, scratch, snapshot, "--native") as migrated:
+        task, = migrated.json("GET", "/api/tasks")
+        assert task["id"] == "old-manual" and task["status"] == "done" and task["title"] == "早期版本作业"
+        assert task["due_date_hint"] is None
+    with closing(sqlite3.connect(legacy)) as original:
+        assert not any(row[1] == "due_date_hint" for row in original.execute("PRAGMA table_info(tasks)"))
+        assert original.execute("SELECT id,status FROM tasks").fetchall() == [("old-manual","done")]
+
+
 def check_demo(binary, root, scratch, db, normal):
     # Keep native and demo alive together and point both at the normal sentinel
     # through the environment. Demo must ignore that path when selecting its DB.
     with launch(binary, root, scratch, db, "--demo") as demo:
         assert demo.json("GET", "/api/adapters") == []
+        assert demo.json("GET", "/api/platform-links") == []
         fixture_rows = demo.json("GET", "/api/tasks")
         assert len(fixture_rows) == 4, fixture_rows
         assert all(r["url"] is None and r["last_synced_at"] is None for r in fixture_rows)
@@ -394,6 +431,7 @@ def main():
         root = standalone
         db = scratch / "native.sqlite3"
         with launch(binary, root, scratch, db, "--native") as normal:
+            assert len(normal.json("GET", "/api/platform-links")) == 5
             check_batch(normal)
             deleted = check_core(normal)
             check_timetable(normal, not args.skip_timetable_import)
@@ -406,9 +444,10 @@ def main():
             reopened.request("POST", "/api/tasks", status=409, body=deleted)
         with closing(sqlite3.connect(db)) as conn:
             assert conn.execute("SELECT id FROM tasks").fetchall() == [("normal-only-sentinel",)]
+        check_old_db_backup(binary, root, scratch)
     coverage = "timetable CRUD" if args.skip_timetable_import else "timetable CRUD+JSON/text/PDF import"
     print(f"PASS native binary on loopback: health, web, reads, ETag, SSE, paste, batch preview/apply, "
-          f"deadline conflict, ICS, task edits, delete/ignore, {coverage}, demo isolation and restart")
+          f"deadline conflict, ICS, task edits, delete/ignore, {coverage}, demo isolation, old DB backup/migration and restart")
 
 
 if __name__ == "__main__":
