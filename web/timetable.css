@@ -12,6 +12,7 @@
 }
 #tt-actions button:not(.primary) { color: #454853; background: var(--surface); }
 #tt-actions button:not(.primary):hover { color: var(--blue-hover); }
+#tt-actions button.is-active:not(.primary) { color: #fff; background: var(--blue); }
 .tab-timetable .shell { width: min(100% - 64px, 1280px); }
 #tt-page { padding-top: 4px; }
 @media (min-width: 900px) {
@@ -201,6 +202,47 @@ button.tt-course {
 .tt-grid .tt-course {
   margin: 3px 4px;
   container-type: inline-size;
+}
+#tt-view.tt-edit-mode .tt-course { cursor: grab; outline: 1px dashed color-mix(in srgb, var(--course-color) 55%, white); outline-offset: -2px; }
+#tt-view.tt-edit-mode .tt-course.is-dragging { cursor: grabbing; opacity: 0.45; }
+#tt-view.tt-edit-mode .tt-course.is-resizing { cursor: ns-resize; }
+.tt-column.tt-drop-target { box-shadow: inset 0 0 0 2px var(--blue); background: #eef6ff; }
+.tt-copy-btn {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 2;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--blue-hover);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.tt-copy-btn:hover { background: #fff; }
+.tt-resize-handle {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  z-index: 2;
+  width: 30px;
+  height: 9px;
+  margin-left: -15px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--course-color) 30%, white);
+  cursor: ns-resize;
+}
+.tt-resize-handle::after {
+  content: "";
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  top: 4px;
+  height: 1px;
+  background: var(--course-color);
+  opacity: 0.55;
 }
 button.tt-course:hover:not(:disabled) {
   background: color-mix(in srgb, var(--course-color) 17%, white);

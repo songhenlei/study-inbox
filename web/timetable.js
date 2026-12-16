@@ -71,6 +71,9 @@ const timetable = (() => {
   let week, selectedDay, entries;
   let requestId = 0;
   let lastClock = "";
+  let editMode = false;
+  let dragState = null;
+  let entryBusy = false;
 
   function isManualTerm() {
     return Boolean(storedTerm && storedTerm.manual);
@@ -259,6 +262,18 @@ const timetable = (() => {
   }
 
   $("#tt-add").onclick = () => showEditor();
+  $("#tt-edit-mode").onclick = () => {
+    editMode = !editMode;
+    render();
+    if (editMode) {
+      showToast(
+        compact.matches
+          ? "编辑模式：手机端点「复制」新增课程；拖动和拉伸在电脑端可用。"
+          : "编辑模式：拖动课程移动，拖底部把手改时长（每节 " + term.duration + " 分钟），点「复制」新增同款",
+        { duration: 4000 }
+      );
+    }
+  };
   entryForm.onsubmit = (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(entryForm));
@@ -301,6 +316,160 @@ const timetable = (() => {
     }
   }
 
+  function periodAtY(day, clientY) {
+    const column = view.querySelector('.tt-column[data-day="' + day + '"]');
+    if (!column) return null;
+    const slots = column.querySelectorAll(".tt-slot");
+    if (slots.length < 2) return null;
+    const first = slots[0].getBoundingClientRect();
+    const second = slots[1].getBoundingClientRect();
+    const height = second.top - first.top;
+    if (!(height > 0)) return null;
+    const index = Math.floor((clientY - first.top) / height) + 1;
+    return Math.max(1, Math.min(12, index));
+  }
+
+  async function commitEntry(method, id, data, message) {
+    try {
+      const response = await fetch(method === "POST" ? url : url + "/" + id, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        showToast(typeof result?.detail === "string" ? result.detail : "课表更新失败，请稍后重试。", { type: "error" });
+        return false;
+      }
+      await open({ afterChange: true });
+      if (message) showToast(message, { type: "success" });
+      return true;
+    } catch {
+      showToast("课表更新失败，请检查本机服务后重试。", { type: "error" });
+      return false;
+    }
+  }
+
+  async function duplicateCourse(row) {
+    if (entryBusy || !Number.isSafeInteger(row.id)) return;
+    entryBusy = true;
+    const day = row.day === 7 ? 1 : row.day + 1;
+    try {
+      const payload = {
+        day, start: row.start, end: row.end, name: row.name,
+        weeks: row.weeks, room: row.room || "", teacher: row.teacher || "",
+      };
+      if (row.kch) payload.kch = row.kch;
+      if (row.credit) payload.credit = row.credit;
+      await commitEntry("POST", null, payload, "已复制到" + days[day - 1] + "，可拖动调整");
+    } finally {
+      entryBusy = false;
+    }
+  }
+
+  function startCourseDrag(event, row, button) {
+    if (!editMode || compact.matches || entryBusy || !Number.isSafeInteger(row.id)) {
+      event.preventDefault();
+      return;
+    }
+    const pointed = periodAtY(row.day, event.clientY);
+    dragState = {
+      id: row.id,
+      day: row.day,
+      start: row.start,
+      end: row.end,
+      grabOffset: pointed === null ? 0 : Math.max(0, Math.min(row.end - row.start, pointed - row.start)),
+    };
+    event.dataTransfer.effectAllowed = "move";
+    try { event.dataTransfer.setData("text/plain", String(row.id)); } catch { /* ignore */ }
+    button.classList.add("is-dragging");
+    view.classList.add("tt-dragging");
+  }
+
+  function endCourseDrag(button) {
+    dragState = null;
+    view.classList.remove("tt-dragging");
+    button.classList.remove("is-dragging");
+    for (const target of view.querySelectorAll(".tt-drop-target")) target.classList.remove("tt-drop-target");
+  }
+
+  function columnDragOver(event) {
+    if (!editMode || !dragState || compact.matches) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    event.currentTarget.classList.add("tt-drop-target");
+  }
+
+  function columnDragLeave(event) {
+    const column = event.currentTarget;
+    if (!event.relatedTarget || !column.contains(event.relatedTarget)) {
+      column.classList.remove("tt-drop-target");
+    }
+  }
+
+  async function columnDrop(event) {
+    if (!editMode || !dragState || compact.matches) return;
+    event.preventDefault();
+    const column = event.currentTarget;
+    column.classList.remove("tt-drop-target");
+    const state = dragState;
+    dragState = null;
+    view.classList.remove("tt-dragging");
+    const day = Number(column.dataset.day);
+    const pointed = periodAtY(day, event.clientY);
+    if (!day || !pointed || entryBusy) return;
+    const duration = state.end - state.start + 1;
+    const start = Math.max(1, Math.min(13 - duration, pointed - state.grabOffset));
+    if (day === state.day && start === state.start) return;
+    entryBusy = true;
+    try {
+      await commitEntry("PATCH", state.id, { day, start, end: start + duration - 1 }, "已移动课程");
+    } finally {
+      entryBusy = false;
+    }
+  }
+
+  function startResize(event, row, button) {
+    if (!editMode || compact.matches || entryBusy || !Number.isSafeInteger(row.id)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const column = button.closest(".tt-column");
+    const slots = column ? column.querySelectorAll(".tt-slot") : [];
+    if (slots.length < 2) return;
+    const first = slots[0].getBoundingClientRect();
+    const second = slots[1].getBoundingClientRect();
+    const height = second.top - first.top;
+    if (!(height > 0)) return;
+    const startY = event.clientY;
+    const originalEnd = row.end;
+    let nextEnd = originalEnd;
+    button.classList.add("is-resizing");
+    const move = (moveEvent) => {
+      const delta = Math.round((moveEvent.clientY - startY) / height);
+      nextEnd = Math.max(row.start, Math.min(12, originalEnd + delta));
+      button.style.gridRow = (row.start + 1) + " / span " + (nextEnd - row.start + 1);
+    };
+    const finish = async (endEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      button.classList.remove("is-resizing");
+      if (endEvent.type === "pointercancel") nextEnd = originalEnd;
+      if (nextEnd === originalEnd) return;
+      entryBusy = true;
+      try {
+        const ok = await commitEntry("PATCH", row.id, { end: nextEnd }, "已调整课时");
+        if (!ok) render();
+      } finally {
+        entryBusy = false;
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
+
   function courseButton(row, period) {
     const live = period >= row.start && period <= row.end;
     const button = element("button", "", "tt-course");
@@ -324,6 +493,48 @@ const timetable = (() => {
       button.append(name, room);
       if (row.teacher) button.append(teacher);
       button.style.gridRow = (row.start + 1) + " / span " + (row.end - row.start + 1);
+    }
+    if (editMode && Number.isSafeInteger(row.id)) {
+      const copy = element("span", "复制", "tt-copy-btn");
+      copy.setAttribute("role", "button");
+      copy.tabIndex = 0;
+      copy.title = "复制这门课到后一天同一节次，可再拖动调整";
+      copy.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        duplicateCourse(row);
+      });
+      copy.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        duplicateCourse(row);
+      });
+      copy.addEventListener("pointerdown", (event) => event.stopPropagation());
+      button.append(copy);
+      if (!compact.matches) {
+        button.draggable = true;
+        button.classList.add("tt-editable");
+        button.addEventListener("dragstart", (event) => startCourseDrag(event, row, button));
+        button.addEventListener("dragend", () => endCourseDrag(button));
+        const handle = element("span", "", "tt-resize-handle");
+        handle.setAttribute("role", "button");
+        handle.tabIndex = 0;
+        handle.title = "上下拖动调整结束节次（每节 " + term.duration + " 分钟）";
+        handle.setAttribute("aria-label", handle.title);
+        handle.addEventListener("pointerdown", (event) => startResize(event, row, button));
+        handle.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); });
+        handle.addEventListener("keydown", (event) => {
+          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+          event.preventDefault();
+          event.stopPropagation();
+          const next = Math.max(row.start, Math.min(12, row.end + (event.key === "ArrowDown" ? 1 : -1)));
+          if (next === row.end || entryBusy) return;
+          entryBusy = true;
+          commitEntry("PATCH", row.id, { end: next }, "已调整课时").finally(() => { entryBusy = false; });
+        });
+        button.append(handle);
+      }
     }
     return button;
   }
@@ -441,6 +652,14 @@ const timetable = (() => {
 
   function render() {
     if (!entries || currentTab !== "timetable") return;
+    const editButton = $("#tt-edit-mode");
+    if (editButton) {
+      editButton.classList.toggle("is-active", editMode);
+      editButton.setAttribute("aria-pressed", String(editMode));
+      const label = editButton.querySelector("span");
+      if (label) label.textContent = editMode ? "完成编辑" : "编辑课表";
+    }
+    view.classList.toggle("tt-edit-mode", editMode);
     const now = new Date();
     const limit = weekLimit();
     syncWeekPicker(limit);
@@ -490,7 +709,16 @@ const timetable = (() => {
       const today = isThisWeek && d === dayOfWeek(now);
       const daily = rows.filter(r => r.day === d);
       const label = dayLabel(shiftDate(monday, d - 1), today, daily.length > 0);
-      grid.append(compact.matches ? label : dayColumn(label, daily, today, period));
+      if (compact.matches) {
+        grid.append(label);
+        continue;
+      }
+      const column = dayColumn(label, daily, today, period);
+      column.dataset.day = String(d);
+      column.addEventListener("dragover", columnDragOver);
+      column.addEventListener("dragleave", columnDragLeave);
+      column.addEventListener("drop", columnDrop);
+      grid.append(column);
     }
     view.replaceChildren(grid);
     if (compact.matches) {
@@ -526,8 +754,6 @@ const timetable = (() => {
     calendarLoaded = true;
     entries = data;
     if (!week || afterImport || firstLoad) goToday();
-    setTabCount("timetable", entries.length);
-    $('[data-tab-count="timetable"]').hidden = false;
     if (afterImport && entries.length) {
       let rows = weekRows();
       if (!rows.length) {
