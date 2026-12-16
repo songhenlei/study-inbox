@@ -23,6 +23,11 @@ from time import monotonic
 
 import requests
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from core.store import pick_next_online_item
+
 BASE = "https://www.yuketang.cn"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141.0 Safari/537.36"
 HEADERS = {"User-Agent": UA, "Referer": f"{BASE}/v2/web/index", "Accept": "application/json"}
@@ -447,6 +452,170 @@ def _collect_activities(
     return [t for chunk in chunks for t in chunk]
 
 
+def _iter_chapter_leaves(chapter: dict) -> list[dict]:
+    """按顺序展开雨课堂单章下的全部叶子项。"""
+    out: list[dict] = []
+    for node in chapter.get("section_leaf_list") or []:
+        if not isinstance(node, dict):
+            continue
+        sub = node.get("leaf_list")
+        if isinstance(sub, list) and sub:
+            for child in sub:
+                if isinstance(child, dict):
+                    out.append(child)
+        else:
+            out.append(node)
+    return out
+
+
+def parse_online_course(
+    cid: str,
+    display: str,
+    chapter_data: dict | None,
+    schedule_data: dict | None = None,
+) -> dict | None:
+    """从雨课堂 /course/chapter + /course/schedule 提取视频与章节测验；无此类内容返回 None。"""
+    if not isinstance(chapter_data, dict):
+        return None
+    raw_chapters = chapter_data.get("course_chapter")
+    if not isinstance(raw_chapters, list) or not raw_chapters:
+        return None
+    schedules = {}
+    if isinstance(schedule_data, dict):
+        raw_sched = schedule_data.get("leaf_schedules")
+        if isinstance(raw_sched, dict):
+            schedules = raw_sched
+
+    chapters_out: list[dict] = []
+    items_total = 0
+    items_done = 0
+    for idx, ch in enumerate(raw_chapters, 1):
+        if not isinstance(ch, dict):
+            continue
+        ch_title = str(ch.get("name") or "").strip() or f"第 {idx} 章"
+        ch_items: list[dict] = []
+        for leaf in _iter_chapter_leaves(ch):
+            leaf_type = leaf.get("leaf_type")
+            # leaf_type: 0=视频, 4/6=习题作业测验, 5=考试试卷; 8=课堂PPT/授课课件(忽略)
+            if leaf_type == 0:
+                kind = "video"
+            elif leaf_type in (4, 5, 6):
+                kind = "quiz"
+            else:
+                continue
+            leaf_id = _identifier(leaf.get("id"))
+            title = str(leaf.get("name") or "").strip() or ("视频" if kind == "video" else "章节测验")
+            sched_val = schedules.get(leaf_id) if leaf_id else None
+            if isinstance(sched_val, (int, float)):
+                status = "done" if sched_val >= 1 else "todo"
+            elif isinstance(sched_val, dict):
+                status = "done" if (sched_val.get("s") or 0) >= 1 else "todo"
+            elif leaf.get("is_finished") is True:
+                status = "done"
+            elif leaf.get("is_finished") is False:
+                status = "todo"
+            else:
+                status = "unknown"
+
+            # 视频可直达视频学习页；测验/试卷仅给课程主页（不自动开始考试）
+            if kind == "video" and leaf_id:
+                url = f"{BASE}/v2/web/xcloud/video-student/{cid}/{leaf_id}"
+            else:
+                url = _course_url(cid)
+
+            ch_items.append({"kind": kind, "title": title, "status": status, "url": url})
+            items_total += 1
+            if status == "done":
+                items_done += 1
+        if ch_items:
+            chapters_out.append({"no": idx, "title": ch_title, "items": ch_items})
+
+    if items_total == 0:
+        return None
+    return {
+        "source": "yuketang",
+        "course_id": str(cid),
+        "name": display,
+        "clazz_id": str(cid),
+        "enc": None,
+        "open_url": _course_url(cid),
+        "chapter_count": max(len(raw_chapters), len(chapters_out)),
+        "items_total": items_total,
+        "items_done": items_done,
+        "next": pick_next_online_item(chapters_out),
+        "chapters": chapters_out,
+    }
+
+
+def _collect_online_courses(
+    jar: dict,
+    classrooms: dict[str, str],
+    sku_by_cid: dict[str, str],
+    *,
+    session: requests.Session | None = None,
+) -> tuple[list[dict], bool]:
+    """并发拉取各课堂的 mooc chapter/schedule，只产出含视频或章节测验的课程。"""
+    if not classrooms or not sku_by_cid or SCORE_BUDGET <= 0:
+        return [], True
+    if session is None and not jar.get("sessionid"):
+        return [], False
+
+    budget = min(SCORE_BUDGET, 20)
+    deadline = monotonic() + budget
+    own_session = session is None
+    sess = requests.Session() if own_session else session
+    if own_session:
+        sess.cookies.update(jar)
+
+    def fetch_one(item: tuple[str, str]) -> tuple[dict | None, bool]:
+        cid, display = item
+        sku = sku_by_cid.get(cid)
+        if not sku:
+            return None, True
+        if monotonic() >= deadline:
+            return None, False
+        ch_resp = _get_sess(sess, f"/mooc-api/v1/lms/learn/course/chapter?cid={cid}&sign={sku}", cid, sku)
+        ch_data = _data(ch_resp)
+        raw_chapters = ch_data.get("course_chapter")
+        if not isinstance(raw_chapters, list) or not raw_chapters:
+            return None, True
+        has_media_or_quiz = any(
+            lf.get("leaf_type") in (0, 4, 5, 6)
+            for ch in raw_chapters
+            if isinstance(ch, dict)
+            for lf in _iter_chapter_leaves(ch)
+        )
+        if not has_media_or_quiz:
+            return None, True
+        sched_resp = (
+            _get_sess(sess, f"/mooc-api/v1/lms/learn/course/schedule?cid={cid}&sign={sku}", cid, sku)
+            if monotonic() < deadline
+            else None
+        )
+        return parse_online_course(cid, display, ch_data, _data(sched_resp)), True
+
+    out: list[dict] = []
+    complete = True
+    try:
+        items_list = [(cid, name) for cid, name in classrooms.items() if cid in sku_by_cid]
+        workers = min(MAX_WORKERS, max(1, len(items_list)))
+        if workers <= 1 or not own_session:
+            results = [fetch_one(it) for it in items_list]
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                results = list(ex.map(fetch_one, items_list))
+    finally:
+        if own_session:
+            sess.close()
+
+    for course_obj, ok in results:
+        if not ok:
+            complete = False
+        if course_obj is not None:
+            out.append(course_obj)
+    return out, complete
+
+
 def course_scores(jar: dict) -> list[dict]:
     """单独读取有正分的课程。同步时共用已取到的课程列表。"""
     return _collect_scores(jar, _classrooms(courses(jar)))[0]
@@ -511,7 +680,17 @@ def sync(cookies: list[dict], *, activity_session: requests.Session | None = Non
     # 4) 课堂作业/试卷/公告/未完成活动（并发、只读）
     items.extend(_collect_activities(jar, classrooms, sku_by_cid, now, session=activity_session))
 
-    result = {"tasks": items, "scores": scores}
+    # 5) 线上视频/章节测验（无此类内容的课堂自动排除）
+    online_courses, online_complete = _collect_online_courses(
+        jar, classrooms, sku_by_cid, session=activity_session
+    )
+
+    result = {
+        "tasks": items,
+        "scores": scores,
+        "online_courses": online_courses,
+        "online_courses_complete": online_complete,
+    }
     if not complete or rows is None or len(rows) != len(classrooms):
         result["scores_complete"] = False
     return result

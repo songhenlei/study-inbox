@@ -283,6 +283,10 @@ let showDone = false;
 let unconfirmedExpanded = false;
 let laterExpanded = false;
 const expandedCourseDone = new Set();
+const expandedOnlineCourses = new Set();
+let onlineCoursesCache = [];
+let onlineCoursesRequest = 0;
+let onlineCoursesLoaded = false;
 let draft = null;
 let busy = false;
 let syncing = false;
@@ -774,78 +778,274 @@ function renderTimeView(filtered, now) {
   inbox.replaceChildren(fragment);
 }
 
-function renderCourseOverview(all, now) {
-  const map = new Map();
-  for (const task of all) {
-    if (task.type !== "homework" && task.type !== "exam" && task.type !== "course") continue;
-    if (isClosedAndExpired(task, now)) continue;
-    const name = (task.course || "未分课程").trim();
-    let group = map.get(name);
-    if (!group) {
-      group = { name, displayName: normalizeCourse(task.course), source: task.source, total: 0, done: 0, exams: 0, nextDue: Infinity, lastDue: -Infinity };
-      map.set(name, group);
-    }
-    group.total++;
-    if (task.status === "done") group.done++;
-    if (task.type === "exam") group.exams++;
-    const due = timestamp(task.due_at);
-    if (Number.isFinite(due)) {
-      if (due > group.lastDue) group.lastDue = due;
-      if (task.status !== "done" && due >= now && due < group.nextDue) group.nextDue = due;
-    }
-  }
-  const fragment = document.createDocumentFragment();
-  const courses = Array.from(map.values()).sort((a, b) => (a.nextDue - b.nextDue) || (b.lastDue - a.lastDue));
-  if (!courses.length) {
-    inbox.replaceChildren(emptyTaskPanel(false));
+function formatOnlineNextLabel(next) {
+  if (!next) return "";
+  const kindLabel = next.kind === "quiz" ? "章节测验" : "视频";
+  const chapPart = next.chapter_no ? `第 ${next.chapter_no} 章` : "章节";
+  const secPart = next.section_no ? ` (${next.section_no})` : "";
+  const titlePart = next.title || next.section_title || kindLabel;
+  return `${chapPart}${secPart} · ${kindLabel} · ${titlePart}`;
+}
+
+function filterOnlineCourses(courses) {
+  if (!Array.isArray(courses)) return [];
+  return courses.filter((c) => {
+    if (!c || typeof c !== "object") return false;
+    const total = Number(c.items_total || 0);
+    if (total > 0) return true;
+    const chs = Array.isArray(c.chapters) ? c.chapters : [];
+    return chs.some((ch) =>
+      Array.isArray(ch?.items) && ch.items.some((it) => it && (it.kind === "video" || it.kind === "quiz"))
+    );
+  });
+}
+
+async function openExternalUrl(platform, url) {
+  const safeUrl = httpUrl(url);
+  if (!safeUrl) return;
+  if (serverDemo) {
+    showToast("演示模式不打开外部学习平台。", { duration: 2200 });
     return;
   }
-  for (const course of courses) {
-    const card = element("section", "", "course-card");
-    addCourseTile(card, course.displayName);
-    const head = element("div", "", "course-card-head");
-    head.append(
-      element("h3", course.displayName),
-      typeMarker("course"),
-      element("span", sources[course.source] || course.source, "source-name")
+  try {
+    const res = await fetch(api + "/api/open", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ platform, url: safeUrl }),
+    });
+    if (!res.ok) throw new Error("open failed");
+  } catch {
+    const opened = window.open(safeUrl, "_blank", "noopener,noreferrer");
+    if (!opened) showToast("没能打开页面，请检查浏览器是否拦截了弹窗。", { type: "error", duration: 3000 });
+  }
+}
+
+function renderOnlineCoursesPanel() {
+  const courses = filterOnlineCourses(onlineCoursesCache);
+  setTabCount("course", courses.length);
+  if (!courses.length) {
+    const hasConnected = connected().length > 0;
+    const panel = statePanel(
+      "还没有含视频或测验的网课",
+      hasConnected
+        ? "这里只显示有视频或章节测验的网课。点「全部同步」拉取最新章节进度。"
+        : "先连接学习通或雨课堂，有视频或章节测验的网课会自动出现在这里。",
+      "empty"
     );
+    const actionsEl = element("div", "", "state-actions");
+    const btn = element("button", hasConnected ? (syncing ? "同步中…" : "全部同步") : "连接平台", "primary");
+    btn.type = "button";
+    if (hasConnected) {
+      btn.dataset.syncAll = "";
+      btn.disabled = syncing;
+      if (syncing) btn.setAttribute("aria-busy", "true");
+    } else {
+      btn.dataset.connect = "";
+    }
+    actionsEl.append(btn);
+    panel.append(actionsEl);
+    inbox.replaceChildren(panel);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const course of courses) {
+    const displayName = normalizeCourse(course.name);
+    const total = Math.max(0, Number(course.items_total || 0));
+    const done = Math.min(total, Math.max(0, Number(course.items_done || 0)));
+    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+    const openUrl = httpUrl(course.open_url);
+    const courseKeyId = `${course.source}:${course.course_id || displayName}`;
+    const isExpanded = expandedOnlineCourses.has(courseKeyId);
+
+    const card = element("section", "", "course-card online-course-card" + (openUrl ? " is-clickable" : ""));
+    if (openUrl) {
+      card.tabIndex = 0;
+      card.setAttribute("role", "link");
+      card.setAttribute("aria-label", `打开网课 ${displayName}`);
+      card.dataset.courseOpenUrl = openUrl;
+      card.dataset.courseOpenPlatform = course.source;
+      card.addEventListener("click", (event) => {
+        if (event.target.closest("button, a, [data-open-url], .online-chapters")) return;
+        openExternalUrl(course.source, openUrl);
+      });
+      card.addEventListener("keydown", (event) => {
+        if (event.target !== card) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openExternalUrl(course.source, openUrl);
+        }
+      });
+    }
+
+    addCourseTile(card, displayName);
+
+    const mainCol = element("div", "", "online-course-main");
+
+    const head = element("div", "", "course-card-head");
+    const titleEl = element("h3", displayName);
+    titleEl.title = displayName;
+    head.append(
+      titleEl,
+      element("span", sources[course.source] || course.source, "source-name online-source-pill")
+    );
+    if (openUrl) {
+      const openHint = element("span", "打开课程 ›", "online-open-hint");
+      head.append(openHint);
+    }
+
     const meta = element("div", "", "course-card-meta");
     meta.append(
-      element("span", `共 ${course.total} 条`),
-      element("span", `已完成 ${course.done}`),
-      element("span", course.exams ? `考试 ${course.exams}` : "无考试")
+      element("span", `已完成 ${done}/${total}`, "online-progress-text"),
+      element("span", `${pct}%`, "online-pct"),
+      element("span", `${course.chapter_count || (course.chapters?.length || 0)} 章`)
     );
-    if (Number.isFinite(course.nextDue)) {
-      meta.append(element("span", "最近截止 " + countdown(course.nextDue, now), "course-nearest"));
-    } else if (Number.isFinite(course.lastDue)) {
-      meta.append(element("span", "最近截止 " + shortDate(course.lastDue) + (course.lastDue < now ? " · 已结束" : ""), "course-nearest"));
-    } else if (course.total && course.done === course.total) {
-      meta.append(element("span", "全部完成", "course-nearest"));
-    }
+
     const bar = element("div", "", "course-progress");
     const fill = element("span", "", "course-progress-fill");
-    fill.style.width = Math.round((course.done / Math.max(1, course.total)) * 100) + "%";
+    fill.style.width = pct + "%";
     bar.append(fill);
+
+    mainCol.append(head, meta, bar);
+
+    // 下一项未完成视频/章节测验
+    const next = course.next;
+    if (next) {
+      const nextRow = element("div", "", "online-next-row");
+      const nextInfo = element("div", "", "online-next-info");
+      nextInfo.append(
+        element("span", next.kind === "quiz" ? "测验" : "视频", "online-kind-badge " + (next.kind === "quiz" ? "is-quiz" : "is-video")),
+        element("span", formatOnlineNextLabel(next), "online-next-text")
+      );
+      const goBtn = element("button", "去完成", "primary online-go-btn");
+      goBtn.type = "button";
+      const nextUrl = httpUrl(next.url) || openUrl;
+      goBtn.disabled = serverDemo || !nextUrl;
+      if (nextUrl && !serverDemo) {
+        goBtn.dataset.openUrl = nextUrl;
+        goBtn.dataset.openPlatform = course.source;
+      }
+      nextRow.append(nextInfo, goBtn);
+      mainCol.append(nextRow);
+    } else {
+      const doneRow = element("div", "", "online-next-row is-all-done");
+      doneRow.append(element("span", "全部视频与章节测验已完成", "online-all-done-text"));
+      if (openUrl) {
+        const openBtn = element("button", "进入课程", "secondary online-go-btn");
+        openBtn.type = "button";
+        openBtn.disabled = serverDemo;
+        if (!serverDemo) {
+          openBtn.dataset.openUrl = openUrl;
+          openBtn.dataset.openPlatform = course.source;
+        }
+        doneRow.append(openBtn);
+      }
+      mainCol.append(doneRow);
+    }
+
+    // 底部工具行：展开章节 + 忽略此课程
+    const foot = element("div", "", "online-course-foot");
+    const chapters = Array.isArray(course.chapters) ? course.chapters : [];
+    if (chapters.length) {
+      const toggleCh = element("button", isExpanded ? "收起章节" : `查看章节 (${chapters.length})`, "text-button online-chapters-toggle");
+      toggleCh.type = "button";
+      toggleCh.setAttribute("aria-expanded", String(isExpanded));
+      toggleCh.onclick = (event) => {
+        event.stopPropagation();
+        if (expandedOnlineCourses.has(courseKeyId)) expandedOnlineCourses.delete(courseKeyId);
+        else expandedOnlineCourses.add(courseKeyId);
+        renderOnlineCoursesPanel();
+      };
+      foot.append(toggleCh);
+    }
+
     const ign = element("button", "忽略此课程", "course-ignore");
     ign.type = "button";
-    ign.onclick = async () => {
+    ign.onclick = async (event) => {
+      event.stopPropagation();
       ign.disabled = true;
       try {
         await request(api + "/api/ignore", { course: course.name, source: course.source });
         refreshIgnoredButton();
+        await refreshOnlineCourses();
         allTasks = await taskList(await request(api + "/api/tasks"));
         saveCachedTasks(allTasks);
-        renderTasks(allTasks);
-        showToast("已忽略 " + course.displayName, { type: "success", duration: 2200 });
+        showToast("已忽略 " + displayName, { type: "success", duration: 2200 });
       } catch {
         ign.disabled = false;
         showToast("忽略失败，请重试", { type: "error", duration: 2500 });
       }
     };
-    card.append(head, meta, bar, ign);
+    foot.append(ign);
+    mainCol.append(foot);
+
+    // 展开的章节列表
+    if (isExpanded && chapters.length) {
+      const chWrap = element("div", "", "online-chapters");
+      for (const ch of chapters) {
+        const chSec = element("div", "", "online-chapter-group");
+        const chItems = Array.isArray(ch.items) ? ch.items : [];
+        const chDone = chItems.filter((it) => it.status === "done").length;
+        const chHead = element("div", "", "online-chapter-head");
+        chHead.append(
+          element("span", `第 ${ch.no} 章 · ${ch.title || ""}`, "online-chapter-title"),
+          element("span", `${chDone}/${chItems.length}`, "online-chapter-stat")
+        );
+        chSec.append(chHead);
+
+        const chList = element("ul", "", "online-chapter-items");
+        for (const it of chItems) {
+          const li = element("li", "", "online-item-row" + (it.status === "done" ? " is-done" : it.status === "todo" ? " is-todo" : ""));
+          const dot = element("span", "", "online-item-dot");
+          dot.setAttribute("aria-hidden", "true");
+          const kindBadge = element("span", it.kind === "quiz" ? "测验" : "视频", "online-kind-mini " + (it.kind === "quiz" ? "is-quiz" : "is-video"));
+          const label = (it.section_no ? it.section_no + " " : "") + (it.title || "");
+          const itUrl = httpUrl(it.url) || openUrl;
+          const itemBtn = element("button", label, "online-item-link");
+          itemBtn.type = "button";
+          itemBtn.title = label;
+          itemBtn.disabled = serverDemo || !itUrl;
+          if (itUrl && !serverDemo) {
+            itemBtn.dataset.openUrl = itUrl;
+            itemBtn.dataset.openPlatform = course.source;
+          }
+          const stText = it.status === "done" ? "已完成" : it.status === "todo" ? "未完成" : "待确认";
+          li.append(dot, kindBadge, itemBtn, element("span", stText, "online-item-status"));
+          chList.append(li);
+        }
+        chSec.append(chList);
+        chWrap.append(chSec);
+      }
+      mainCol.append(chWrap);
+    }
+
+    card.append(mainCol);
     fragment.append(card);
   }
+  fragment.append(element("p", `共 ${courses.length} 门含视频/测验的网课`, "list-end"));
   inbox.replaceChildren(fragment);
+}
+
+async function refreshOnlineCourses() {
+  const requestId = ++onlineCoursesRequest;
+  let data;
+  try {
+    data = await (await request(api + "/api/online-courses")).json();
+  } catch {
+    if (currentTab === "course" && !onlineCoursesLoaded) {
+      renderOnlineCoursesPanel();
+    }
+    return;
+  }
+  if (requestId !== onlineCoursesRequest) return;
+  onlineCoursesCache = filterOnlineCourses(data?.courses);
+  onlineCoursesLoaded = true;
+  setTabCount("course", onlineCoursesCache.length);
+  if (currentTab === "course") renderOnlineCoursesPanel();
+}
+
+function renderCourseOverview(all, now) {
+  renderOnlineCoursesPanel();
 }
 
 function renderCourseView(all, filtered, now) {
@@ -1230,6 +1430,7 @@ function renderTasks(allIn) {
   const now = Date.now();
   updateTabCounts(allIn);
   if (currentTab === "timetable") return;
+  if (currentTab === "course") { renderOnlineCoursesPanel(); return; }
   if (currentTab === "ignored") { renderIgnoredPanel(); return; }
   if (currentTab === "grades") { renderGradesPanel(); return; }
   if (currentTab === "settings") { renderSettingsPanel(); return; }
@@ -1655,6 +1856,7 @@ async function syncTasks(items) {
     }));
     if (results.some(Boolean)) {
       refreshGradesCount();
+      refreshOnlineCourses();
       allTasks = await taskList(await request(api + "/api/tasks"));
       saveCachedTasks(allTasks);
       hideNetworkError();
@@ -1678,6 +1880,7 @@ async function loadTasks() {
   inbox.setAttribute("aria-busy", "true");
   refreshIgnoredButton();
   refreshGradesCount();
+  refreshOnlineCourses();
   if (!hasLoadedOnce) {
     inbox.replaceChildren(makeSkeleton());
   }
@@ -1740,21 +1943,16 @@ function updateTabCounts(all, now = Date.now()) {
   const alive = visibleTasks(all, now);
   const homework = alive.filter((t) => t.type === "homework" || t.type === "notice").length;
   const exam = alive.filter((t) => t.type === "exam").length;
-  const courses = new Set(
-    alive
-      .filter((t) => t.type === "homework" || t.type === "exam" || t.type === "course")
-      .map((t) => t.course)
-      .filter(Boolean)
-  ).size;
   setTabCount("homework", homework);
   setTabCount("exam", exam);
-  setTabCount("course", courses);
+  setTabCount("course", onlineCoursesCache.length);
 }
 
 function setTab(tab, { promptImport = false } = {}) {
   if (tab === currentTab) return;
   currentTab = tab;
   if (tab === "grades") refreshGradesCount();
+  if (tab === "course") refreshOnlineCourses();
   // 管理面板替换了列表的 DOM，返回同一列表时也要重新渲染。
   lastRenderKey = "";
   for (const btn of document.querySelectorAll("[data-tab]")) {
@@ -1769,7 +1967,7 @@ function setTab(tab, { promptImport = false } = {}) {
   document.body.classList.toggle("tab-timetable", isTimetable);
   inbox.hidden = isTimetable;
   document.querySelector("#tt-page").hidden = !isTimetable;
-  document.querySelector(".toolbar-wrap").hidden = ["ignored", "settings", "grades", "timetable"].includes(tab);
+  document.querySelector(".toolbar-wrap").hidden = ["ignored", "settings", "grades", "timetable", "course"].includes(tab);
   if (isTimetable) timetable.open({ promptImport });
   if (tab === "course") {
     currentView = "course";
@@ -1840,18 +2038,8 @@ inbox.addEventListener("click", async (event) => {
   }
   const openBtn = event.target.closest("[data-open-url]");
   if (openBtn && !openBtn.disabled) {
-    // 优先用带登录态的独立窗口打开；失败再回落到系统浏览器
-    try {
-      const res = await fetch(api + "/api/open", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ platform: openBtn.dataset.openPlatform, url: openBtn.dataset.openUrl }),
-      });
-      if (!res.ok) throw new Error("open failed");
-    } catch {
-      const opened = window.open(openBtn.dataset.openUrl, "_blank", "noopener,noreferrer");
-      if (!opened) showToast("没能打开页面，请检查浏览器是否拦截了弹窗。", { type: "error", duration: 3000 });
-    }
+    event.stopPropagation();
+    await openExternalUrl(openBtn.dataset.openPlatform, openBtn.dataset.openUrl);
     return;
   }
 

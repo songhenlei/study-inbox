@@ -59,7 +59,44 @@ https://mooc1.chaoxing.com/mooc2/work/list
 
 **限制**：已提交/待批阅的作业不显示剩余时间，`due_at` 只能为 null（不猜）。
 
-## 4. 考试列表
+## 4. 章节树与网课任务点（视频 / 章节测验）
+
+2026-12-16 实测：
+
+1. **章节目录 iframe**（打开课程页 `stucoursemiddle` 后默认加载）：
+   ```
+   https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse
+     ?courseid={courseid}&clazzid={clazzid}&cpi={cpi}&ut=s&t={ts}&userId={uid}&enc2={enc2}&stuenc={stuenc}
+   ```
+   返回 HTML，关键结构：
+   - `<input type="hidden" id="enc" value="{enc}">`：用于拼接章节学习页直达 URL。
+   - `已完成任务点: <span>{done}</span>/{total}`：课程级已完成/总任务点数。
+   - `.chapter_unit`（顶级章，按顺序编号 1..N）→ `.chapter_item[id="cur{knowledgeId}"]`（小节）：
+     - `icon_yiwanc`：该小节全部任务点已完成；
+     - `<input type="hidden" value="{N}" class="knowledgeJobCount">`：该小节未完成任务点数（`N > 0`）。
+   - `已完成任务点: 0/0` 且无活跃任务点的课程（如仅传 PDF/图片的课程）视为无视频/测验网课，过滤不返回。
+
+2. **小节卡片任务点明细**（可直接 `requests.get` 带 cookie 拉取，无需 `enc`）：
+   ```
+   GET https://mooc1.chaoxing.com/knowledge/cards
+     ?clazzid={clazzid}&courseid={courseid}&knowledgeid={knowledgeId}&num={tabIndex}&ut=s&cpi={cpi}&v=20160407-3&mooc2=1
+   ```
+   HTML 内嵌 `mArg = { ... };`，读取 `attachments[]`：
+   | 字段 | 含义 |
+   |---|---|
+   | `type` / `property.module` | `video` / `insertvideo` → `video`；`workid` / `work` → `quiz`；`document`/`insertdoc`/`insertimage` 忽略 |
+   | `isPassed` / `job` / `jobid` | `isPassed=true` 或（`job!=true` 且有 `jobid`/小节 `icon_yiwanc`）→ `done`；`job=true` → `todo`；其余 `unknown` |
+   | `property.name` / `property.title` | 视频文件名或章节测验标题 |
+
+   **频控说明**：短时间高频并发请求 `knowledge/cards`（超过 ~50 次/分钟）会触发超星限流/断连；适配器采用「章节树全量解析 + 仅对最靠前未完成小节（及全完成课程前 2 节）按需探测 `knowledge/cards`」策略，全量同步 12 门课耗时约 13 秒，且跳过海外代理直连国内域名。
+
+3. **章节学习页直达深链**（与页面 `toOld()` 一致，实测带 cookie 返回 HTTP 200「学生学习页面」）：
+   ```
+   https://mooc1.chaoxing.com/mycourse/studentstudy
+     ?chapterId={knowledgeId}&courseId={courseid}&clazzid={clazzid}&cpi={cpi}&enc={enc}&mooc2=1&hidetype=0&fanyaVersion=0
+   ```
+
+## 5. 考试列表
 
 点「考试」后 iframe：
 
@@ -70,15 +107,15 @@ https://mooc1.chaoxing.com/exam-ans/mooc2/exam/exam-list
 
 同样返回 HTML，结构待二次抓包确认（当前账号 12 门课里考试为空）。
 
-## 5. 稳定性与边界
+## 6. 稳定性与边界
 
 - `enc` / `stuenc` / `t` 都是会话级参数，**只能从真实页面里取**，不能自己拼。
-- 所以适配器必须走「打开课程页 → 点击 → 读 iframe」，不能纯 requests。
-- 单课程约 6–8 秒（页面加载 + 点击 + iframe 渲染），12 门课约 2 分钟。
-- 登录态失效会 302 到 `passport2.chaoxing.com/login`，此时标 `needs_reauth`，不重试。
-- 不读题目正文、不打开作答页；深链只到 `work/task` 的作业说明/提交入口。
+- 所以适配器走「单次 Playwright 并发打开课程页 → 先读默认 `studentcourse` 章节树 HTML → 再点「作业」读 `work/list` URL」，无需二次开页。
+- 登录态失效会 302 到 `passport2.chaoxing.com/login`，此时报 `NEEDS_REAUTH`（退出码 2），不重试。
+- 严格只读：不播放视频、不读题目正文、不提交测验；深链仅到作业说明页或章节学习页。
 
-## 6. 落地
+## 7. 落地
 
-`adapters/chaoxing.py`：`list_courses()` + `list_works()`，输出符合 `core/store.py` 字段的数组。
-实测：12 门课 → 36 条作业。
+- `adapters/chaoxing.py`：输出 `{"tasks": [...], "online_courses": [...], "online_courses_complete": true}`。
+- 服务端通过 `GET /api/online-courses` 返回过滤后的含视频/章节测验网课（每门含 `next` 最靠前未完成项直达链接与 `chapters` 列表）。
+- 2026-12-16 实测：12 门课中 3 门含视频/章节测验（`线性代数`、`高等数学`、`国家安全教育（2026秋）`），其余 9 门（无章节或纯 PDF/图片课件）已自动过滤。
