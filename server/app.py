@@ -1,5 +1,7 @@
+import ipaddress
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -14,8 +16,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel
 from core.paste import parse
@@ -35,6 +36,103 @@ LOCAL_BROWSER_ORIGINS = (
     'http://127.0.0.1:8789',
     'http://localhost:8789',
 )
+LOCAL_HOSTS = frozenset({'127.0.0.1', 'localhost'})
+_LAN_NETS = (
+    ipaddress.IPv4Network('10.0.0.0/8'),
+    ipaddress.IPv4Network('172.16.0.0/12'),
+    ipaddress.IPv4Network('192.168.0.0/16'),
+    ipaddress.IPv4Network('100.64.0.0/10'),  # Tailscale CGNAT
+)
+_TS_NET_RE = re.compile(
+    r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net$'
+)
+_HOST_HEADER_RE = re.compile(r'^([a-z0-9.-]+)(?::(\d{1,5}))?$')
+
+
+def is_lan_mode() -> bool:
+    return os.environ.get('STUDY_INBOX_LAN') == '1'
+
+
+def is_private_or_tailscale_host(hostname: str) -> bool:
+    host = (hostname or '').strip().lower()
+    if not host:
+        return False
+    if host in LOCAL_HOSTS:
+        return True
+    try:
+        ip = ipaddress.IPv4Address(host)
+    except ValueError:
+        return bool(_TS_NET_RE.fullmatch(host))
+    return any(ip in net for net in _LAN_NETS)
+
+
+def is_allowed_host_header(host_header: str, *, lan_mode: bool) -> bool:
+    raw = (host_header or '').strip().lower()
+    if not raw:
+        return False
+    match = _HOST_HEADER_RE.fullmatch(raw)
+    if not match:
+        return False
+    host, port_str = match.group(1), match.group(2)
+    if port_str is not None:
+        port = int(port_str)
+        if not 1 <= port <= 65535:
+            return False
+    if not lan_mode:
+        return host in LOCAL_HOSTS
+    return is_private_or_tailscale_host(host)
+
+
+def is_allowed_origin(origin: str, request_url, *, lan_mode: bool) -> bool:
+    expected = f'{request_url.scheme}://{request_url.netloc}'
+    if origin == expected or origin in LOCAL_BROWSER_ORIGINS:
+        return True
+    if not lan_mode:
+        return False
+    parsed = urlparse(origin)
+    if parsed.scheme not in {'http', 'https'}:
+        return False
+    if parsed.username or parsed.password or parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return False
+    hostname = (parsed.hostname or '').lower()
+    if not is_private_or_tailscale_host(hostname):
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    allowed_ports = {8788, 8789}
+    if request_url.port is not None:
+        allowed_ports.add(request_url.port)
+    if port in allowed_ports:
+        return True
+    # Tailscale HTTPS Serve（默认 443 省略端口）
+    return parsed.scheme == 'https' and port is None and hostname.endswith('.ts.net')
+
+
+class LocalOrLanHostMiddleware:
+    """默认仅放行 127.0.0.1/localhost；STUDY_INBOX_LAN=1 时额外放行私网 IPv4 与 Tailscale。"""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] in {'http', 'websocket'}:
+            host_header = ''
+            for k, v in scope.get('headers', ()):
+                if k.lower() == b'host':
+                    host_header = v.decode('latin-1')
+                    break
+            if not is_allowed_host_header(host_header, lan_mode=is_lan_mode()):
+                if scope['type'] == 'websocket':
+                    await send({'type': 'websocket.close', 'code': 1008})
+                    return
+                response = PlainTextResponse('Invalid host header', status_code=400)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 app = FastAPI()
 
 
@@ -45,10 +143,8 @@ async def require_local_browser_origin(request: Request, call_next):
         return JSONResponse({'detail': '演示模式不访问学习平台'}, status_code=403)
     if path.startswith('/api/') and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
         origin = request.headers.get('origin')
-        expected = f'{request.url.scheme}://{request.url.netloc}'
-        allowed_origins = {expected, *LOCAL_BROWSER_ORIGINS}
         if origin is not None:
-            if origin not in allowed_origins:
+            if not is_allowed_origin(origin, request.url, lan_mode=is_lan_mode()):
                 return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
         elif request.headers.get('sec-fetch-site') not in {None, 'same-origin', 'none'}:
             return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
@@ -64,7 +160,7 @@ app.add_middleware(
     allow_methods=['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     allow_headers=['Content-Type'],
 )
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'], www_redirect=False)
+app.add_middleware(LocalOrLanHostMiddleware)
 
 Due = Annotated[str | None, AfterValidator(normalize_due)]
 DueDateHint = Annotated[str | None, AfterValidator(normalize_date_hint)]

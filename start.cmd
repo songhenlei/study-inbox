@@ -21,8 +21,15 @@ if errorlevel 1 (
 )
 
 set "DEMO_ARG="
+set "LAN_ARG="
 if /i "%~1"=="demo" set "DEMO_ARG=--demo"
-"%VENV_PY%" -m server.launch --open-browser %DEMO_ARG%
+if /i "%~1"=="lan" (
+    set "STUDY_INBOX_LAN=1"
+    set "LAN_ARG=--lan"
+    echo [Study Inbox] LAN mode enabled: same-Wi-Fi devices can view your local tasks/timetable/grades.
+    echo [Study Inbox] Close this window or press Ctrl+C when finished. If Windows Firewall prompts, allow Private networks.
+)
+"%VENV_PY%" -m server.launch --open-browser %DEMO_ARG% %LAN_ARG%
 if errorlevel 1 goto failed
 exit /b 0
 
