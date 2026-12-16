@@ -317,6 +317,32 @@ def check_timetable(api, with_import):
     assert api.json("DELETE", path) == {"count": 0}
 
 
+def check_batch(api):
+    path = "/api/import/tasks-json"
+    first = {"source": "jw", "native_id": "batch-fixture", "title": "本地导入示例",
+             "type": "homework", "due_date_hint": "2099-12-01",
+             "url": "https://example.invalid/not-loaded", "confirmed_at": "not-trusted", "status": "done"}
+    collision = {**first, "due_at": "2099-12-01T23:00:00", "due_date_hint": None}
+    before = api.json("GET", "/api/revision")["rev"]
+    preview = api.json("POST", path, body={"tasks": [first, collision]})
+    assert preview["would_add"] == 1 and preview["conflict_rows"] == [2] and preview["links_omitted"] == 2
+    assert api.json("GET", "/api/revision")["rev"] == before
+    api.request("POST", path, status=422, body={"mode": "apply", "tasks": [first, {"source": "jw"}]})
+    assert not api.json("GET", "/api/tasks")
+    applied = api.json("POST", path, body={"mode": "apply", "tasks": [first, collision]})
+    assert applied["added"] == 1 and applied["conflict_rows"] == [2]
+    assert api.json("GET", "/api/revision")["rev"] == before + 1
+    item, = api.json("GET", "/api/tasks")
+    assert item["id"] == "jw:batch-fixture" and item["url"] is None and item["status"] == "unknown"
+    assert item["due_at"] is None and item["due_date_hint"] == "2099-12-01" and item["confirmed_at"] is None
+    applied = api.json("POST", path, body={"mode": "apply", "tasks": [first]})
+    assert applied["added"] == 0 and applied["unchanged"] == 1
+    assert api.json("GET", "/api/revision")["rev"] == before + 1
+    api.json("POST", "/api/delete", body={"task_id": item["id"]})
+    assert api.json("POST", path, body={"mode": "apply", "tasks": [first]})["permanently_deleted"] == 1
+    assert not api.json("GET", "/api/tasks")
+
+
 def make_sentinel(api, id):
     return api.json("POST", "/api/tasks", status=201, body={
         "id": id, "source": "manual", "type": "notice", "title": id,
@@ -368,6 +394,7 @@ def main():
         root = standalone
         db = scratch / "native.sqlite3"
         with launch(binary, root, scratch, db, "--native") as normal:
+            check_batch(normal)
             deleted = check_core(normal)
             check_timetable(normal, not args.skip_timetable_import)
             make_sentinel(normal, "normal-only-sentinel")
@@ -380,7 +407,7 @@ def main():
         with closing(sqlite3.connect(db)) as conn:
             assert conn.execute("SELECT id FROM tasks").fetchall() == [("normal-only-sentinel",)]
     coverage = "timetable CRUD" if args.skip_timetable_import else "timetable CRUD+JSON/text/PDF import"
-    print(f"PASS native binary on loopback: health, web, reads, ETag, SSE, paste, "
+    print(f"PASS native binary on loopback: health, web, reads, ETag, SSE, paste, batch preview/apply, "
           f"deadline conflict, ICS, task edits, delete/ignore, {coverage}, demo isolation and restart")
 
 

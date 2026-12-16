@@ -11,6 +11,7 @@ mod schema;
 mod proxy;
 mod store;
 mod timetable;
+mod task_batch;
 mod worker;
 
 use std::io::{self, Cursor, Read};
@@ -285,6 +286,15 @@ impl Gateway {
                 },
                 Err(reply) => reply,
             }
+        } else if self.native && req.method() == &Method::Post && path == task_batch::PATH {
+            match read_body(&mut req, task_batch::MAX_BODY) {
+                Ok(body) => {
+                    let (reply, changed) = task_batch::run(&self.db, &body);
+                    if changed { self.events.notify("tasks"); }
+                    reply
+                }
+                Err(reply) => reply,
+            }
         } else if self.native && local_write::matches(req.method(), path) {
             let method = req.method().clone();
             match read_body(&mut req, 512 * 1024) {
@@ -328,7 +338,7 @@ impl Gateway {
         } else {
             error(405, "Method Not Allowed").with_header(field("Allow", "GET"))
         };
-        if self.native && path == "/api/health" { reply.add_header(field("X-Study-Inbox-Native", "1")); }
+        if self.native && matches!(path, "/api/health" | "/api/tasks") { reply.add_header(field("X-Study-Inbox-Native", "1")); }
         if self.demo {
             reply.add_header(field("X-Study-Inbox-Demo", "1"));
             reply.add_header(field("Cache-Control", "no-store"));
