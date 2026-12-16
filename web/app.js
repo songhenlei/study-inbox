@@ -714,7 +714,7 @@ function emptyTaskPanel(hasTasks) {
     }[currentFilter] || "暂无事务";
     const detail = currentFilter === "week"
       ? "切到「全部」，可以查看其他时间的事项。"
-      : isExamTab ? "切到「全部」或打开「显示已结束」，可以看到往期考试。" : "切到「全部」，可以看到已完成的任务。";
+      : "切到「全部」或打开「显示历史」，可以看到已完成 / 已结束的条目。";
     panel = statePanel(title, detail, "empty");
     action("查看全部事务", "resetFilter");
     if (hasConnected) action("全部同步", "syncAll");
@@ -797,9 +797,10 @@ function updateControls(tasks, now) {
   }
 
   const unsubLabel = filterBar.querySelector('[data-filter="unsubmitted"] .filter-label');
-  if (unsubLabel) unsubLabel.textContent = isExamTab ? "待考" : "未交";
+  if (unsubLabel) unsubLabel.textContent = "未完成";
   const toggleDoneLabel = document.querySelector("#toggle-done-label");
-  if (toggleDoneLabel) toggleDoneLabel.textContent = isExamTab ? "显示已结束" : "显示已完成";
+  if (toggleDoneLabel) toggleDoneLabel.textContent = "显示历史";
+  toggleDone.title = "作业已完成 / 考试已结束共用这个开关；在作业、考试页之间切换时保持同一状态";
 
   doneCountEl.textContent = String(doneTotal);
   toggleDone.checked = showDone;
