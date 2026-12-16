@@ -1,3 +1,6 @@
+Option Explicit
+Dim sh, fs
 Set sh = CreateObject("WScript.Shell")
-sh.CurrentDirectory = "<repo>"
-sh.Run "cmd.exe /c ""start.cmd""", 0, False
+Set fs = CreateObject("Scripting.FileSystemObject")
+sh.CurrentDirectory = fs.GetParentFolderName(WScript.ScriptFullName)
+sh.Run "cmd.exe /d /c start.cmd hidden", 0, False

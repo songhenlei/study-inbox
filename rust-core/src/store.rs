@@ -18,6 +18,19 @@ pub struct Store {
     cache: HashMap<String, Payload>,
 }
 
+type ReadQuery = fn(&Connection) -> Result<Value>;
+
+pub fn query(path: &str) -> Option<ReadQuery> {
+    match path {
+        "/api/tasks" => Some(tasks),
+        "/api/online-courses" => Some(courses::list),
+        "/api/grades" => Some(grades),
+        "/api/timetable" => Some(timetable::list),
+        "/api/calendar" => Some(calendar),
+        _ => None,
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -25,7 +38,7 @@ impl Store {
             return Err("expected a read-only database".into());
         }
         db.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;")?;
-        // Fail before binding if this is not an initialized Study Inbox database.
+        // A new or old database may still be getting initialized by Python.
         db.prepare("SELECT due_date_hint FROM tasks LIMIT 0")?;
         Ok(Self {
             db,
@@ -34,15 +47,7 @@ impl Store {
         })
     }
 
-    pub fn read(&mut self, path: &str) -> Result<Option<&Payload>> {
-        let build: fn(&Connection) -> Result<Value> = match path {
-            "/api/tasks" => tasks,
-            "/api/online-courses" => courses::list,
-            "/api/grades" => grades,
-            "/api/timetable" => timetable::list,
-            "/api/calendar" => calendar,
-            _ => return Ok(None),
-        };
+    pub fn read(&mut self, path: &str, build: ReadQuery) -> Result<&Payload> {
         // Compare on the same connection. A commit by another process (including
         // a WAL commit) invalidates all cached responses, even for equal-size edits.
         let version = self.db.query_row("PRAGMA data_version", [], |r| r.get(0))?;
@@ -60,7 +65,7 @@ impl Store {
             });
             self.cache.insert(path.to_owned(), Payload { body, etag });
         }
-        Ok(self.cache.get(path))
+        Ok(&self.cache[path])
     }
 }
 
