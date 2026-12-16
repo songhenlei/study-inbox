@@ -129,6 +129,13 @@ def _quiz_status(quiz: dict) -> str:
     return "unknown"
 
 
+def _safe_int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _learn_base_url(course_slug: str, term_id: str | int | None) -> str:
     if term_id:
         return f"{BASE}/learn/{course_slug}?tid={term_id}"
@@ -198,7 +205,7 @@ def parse_term_dto(
 
     sorted_chapters = sorted(
         (ch for ch in raw_chapters if isinstance(ch, dict)),
-        key=lambda c: (int(c.get("position") or 0), int(c.get("id") or 0)),
+        key=lambda c: (_safe_int(c.get("position")), _safe_int(c.get("id"))),
     )
 
     chapters_out: list[dict] = []
@@ -213,14 +220,14 @@ def parse_term_dto(
         # 1) 课时下的视频 / 随堂测验 unit
         lessons = sorted(
             (ls for ls in (ch.get("lessons") or []) if isinstance(ls, dict)),
-            key=lambda l: (int(l.get("position") or 0), int(l.get("id") or 0)),
+            key=lambda l: (_safe_int(l.get("position")), _safe_int(l.get("id"))),
         )
         for lesson in lessons:
             lesson_id = lesson.get("id")
             lesson_name = str(lesson.get("name") or "").strip()
             units = sorted(
                 (u for u in (lesson.get("units") or []) if isinstance(u, dict)),
-                key=lambda u: (int(u.get("position") or 0), int(u.get("id") or 0)),
+                key=lambda u: (_safe_int(u.get("position")), _safe_int(u.get("id"))),
             )
             for unit in units:
                 ctype = unit.get("contentType")

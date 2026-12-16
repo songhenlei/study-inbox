@@ -512,7 +512,11 @@ def parse_online_course(
             if isinstance(sched_val, (int, float)):
                 status = "done" if sched_val >= 1 else "todo"
             elif isinstance(sched_val, dict):
-                status = "done" if (sched_val.get("s") or 0) >= 1 else "todo"
+                try:
+                    s_num = float(sched_val.get("s") or 0)
+                except (TypeError, ValueError):
+                    s_num = 0.0
+                status = "done" if s_num >= 1 else "todo"
             elif leaf.get("is_finished") is True:
                 status = "done"
             elif leaf.get("is_finished") is False:
@@ -652,9 +656,14 @@ def sync(cookies: list[dict], *, activity_session: requests.Session | None = Non
 
     # 2) 待考考试
     for exam in upcoming_exams(jar):
-        title = exam.get("title") or exam.get("name") or exam.get("exam_name")
+        title = str(exam.get("title") or exam.get("name") or exam.get("exam_name") or "").strip()
         if not title:
             continue
+        start_at = _iso(
+            exam.get("start_time")
+            or exam.get("exam_start_time")
+            or exam.get("startTime")
+        )
         due = _iso(
             exam.get("end_time")
             or exam.get("exam_end_time")
@@ -668,6 +677,7 @@ def sync(cookies: list[dict], *, activity_session: requests.Session | None = Non
                 "type": "exam",
                 "title": title,
                 "course": exam.get("course_name") or exam.get("classroom_name") or "",
+                "start_at": start_at,
                 "due_at": due,
                 "status": "todo",
                 "url": f"{BASE}/v2/web/index",

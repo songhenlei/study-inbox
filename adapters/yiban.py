@@ -25,7 +25,7 @@ UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/141.0 Safari/537.36"
 )
-STATUS = {"进行中": "todo", "未开始": "todo", "已完成": "done", "已结束": "done"}
+STATUS = {"进行中": "todo", "未开始": "todo", "已完成": "done", "已结束": "done", "已过期": "done"}
 DUE = re.compile(r"截止时间：(\d{4})\.(\d{2})\.(\d{2})\s+(\d{2}):(\d{2})")
 PERIOD = re.compile(r"(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2})\s*-\s*(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2})")
 TAGS = re.compile(r"<[^>]+>")
@@ -50,11 +50,14 @@ def _clean(text: str | None) -> str:
 
 
 def _iso(text: str) -> str | None:
-    m = re.match(r"(\d{4})\.(\d{2})\.(\d{2})\s+(\d{2}):(\d{2})", text.strip())
+    m = re.match(r"(\d{4})\.(\d{2})\.(\d{2})\s+(\d{2}):(\d{2})", (text or "").strip())
     if not m:
         return None
     y, mo, d, h, mi = (int(x) for x in m.groups())
-    return datetime(y, mo, d, h, mi).isoformat()
+    try:
+        return datetime(y, mo, d, h, mi).isoformat()
+    except ValueError:
+        return None
 
 
 def list_groups(cookies: list[dict]) -> list[dict]:
@@ -250,8 +253,8 @@ def sync(cookies: list[dict]) -> list[dict]:
                     "course": gname,
                     "due_at": list_due or detail_due,
                     "status": sub_status,
-                    "url": row["href"] or f"{BASE}/group/{gid}/homeworks",
-                    "url_kind": "detail" if row["href"] else "course",
+                    "url": full_url or f"{BASE}/group/{gid}/homeworks",
+                    "url_kind": "detail" if full_url else "course",
                     "source_state": "ok",
                     "last_synced_at": now,
                 }
@@ -265,6 +268,7 @@ def sync(cookies: list[dict]) -> list[dict]:
                     "type": "exam",
                     "title": row["title"],
                     "course": gname,
+                    "start_at": _iso(m.group(1)) if m else None,
                     "due_at": _iso(m.group(2)) if m else None,
                     "status": STATUS.get(_clean_status(row["status"]), "unknown"),
                     # 不直接开到试卷页：有些平台一打开就开始计时
