@@ -433,7 +433,7 @@ const label2 = formatOnlineNextLabel({ chapter_no: 1, kind: "quiz", title: "第�
 console.log(JSON.stringify({ names: out.map(c => c.name), label1, label2 }));
 """
     )
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     res = json.loads(proc.stdout.strip())
     assert res["names"] == ["高等数学", "只有测验"]
     assert res["label1"] == "第 2 章 (2.1.2) · 视频 · 函数的有界性"
