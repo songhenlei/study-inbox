@@ -132,7 +132,19 @@ fn probe(mut stream: TcpStream, path: &str) -> Result<(TcpStream, Vec<Header>, s
 pub fn is_gateway(port: u16) -> bool {
     let Ok(stream) = dial(port) else { return false };
     probe(stream, "/api/health").is_ok_and(|(_, headers, json)| {
-        value(&headers, "X-Study-Inbox-Gateway") == Some("1") && json["ok"] == true
+        value(&headers, "X-Study-Inbox-Gateway") == Some("1")
+            && value(&headers, "X-Study-Inbox-Native").is_none()
+            && json["ok"] == true
+    })
+}
+
+/// Avoid launching the wrong mode if the selected port is already occupied.
+pub fn is_native(port: u16, demo: bool) -> bool {
+    let Ok(stream) = dial(port) else { return false };
+    probe(stream, "/api/health").is_ok_and(|(_, headers, json)| {
+        value(&headers, "X-Study-Inbox-Native") == Some("1")
+            && (value(&headers, "X-Study-Inbox-Demo") == Some("1")) == demo
+            && json["ok"] == true
     })
 }
 

@@ -128,7 +128,8 @@ const prefersReducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)"
 let hasLoadedOnce = false;
 let showingCachedTasks = false;
 // Demo uses its own loopback origin; its disposable rows must not survive reloads.
-const isDemoOrigin = location.port === "8790";
+const isDemoOrigin = Boolean(document.querySelector('meta[name="study-inbox-demo"]'))
+  || ["8790", "8791"].includes(location.port);
 
 function saveCachedTasks(tasks) {
   if (serverDemo || demoMode || isDemoOrigin) return;
