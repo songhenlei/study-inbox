@@ -7,6 +7,8 @@ mod db_backup;
 mod events;
 mod import_export;
 mod local_write;
+mod local_provider;
+mod mooc_parse;
 mod pdf_import;
 mod schema;
 mod proxy;
@@ -15,6 +17,7 @@ mod store;
 mod timetable;
 mod task_batch;
 mod worker;
+mod yiban_parse;
 
 use std::io::{self, Cursor, Read};
 use std::net::{Ipv4Addr, TcpListener};
@@ -98,6 +101,9 @@ fn db_path(root: &Path) -> Result<(PathBuf, bool)> {
 fn main() -> Result<()> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--parse-timetable-pdf")) {
         return pdf_import::run_pdf_worker();
+    }
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--prepare-provider")) {
+        return local_provider::run(env::args_os().skip(2));
     }
     let mut raw = env::args_os().skip(1);
     if raw.next().as_deref() == Some(std::ffi::OsStr::new("--backup-db")) {

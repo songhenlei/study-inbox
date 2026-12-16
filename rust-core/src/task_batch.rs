@@ -71,6 +71,10 @@ fn task(row: &Value) -> Result<(String, Task, bool), String> {
     }, link_omitted))
 }
 
+pub(crate) fn validate_one(row: &Value) -> Result<(), String> {
+    task(row).map(|_| ())
+}
+
 #[derive(Default)]
 struct Summary {
     add: usize,
