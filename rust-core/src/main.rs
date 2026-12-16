@@ -60,10 +60,14 @@ fn open_browser(port: u16) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let explorer = PathBuf::from(env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()))
-            .join("explorer.exe");
-        if std::process::Command::new(explorer).arg(&url)
-            .creation_flags(worker::CREATE_NO_WINDOW).spawn().is_ok()
+        // ShellExecute through cmd `start`: avoids spawning a second explorer.exe
+        // (which fails with 0xC0000142 when launched from a hidden launcher, and
+        // avoids the elevated-Edge prompt caused by launching msedge directly).
+        if std::process::Command::new("cmd.exe")
+            .args(["/c", "start", "", &url])
+            .creation_flags(worker::CREATE_NO_WINDOW)
+            .spawn()
+            .is_ok()
         {
             return;
         }

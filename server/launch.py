@@ -163,10 +163,11 @@ class LocalServer(uvicorn.Server):
             Thread(target=self.open_page, daemon=True).start()
 
     def open_page(self):
-        # 通过 Explorer 打开，保证浏览器以普通权限运行（直接 spawn 的浏览器在我们的后台环境里会被回收或继承提权）。
+        # 通过 ShellExecute（cmd start）以普通权限打开默认浏览器：直接 spawn explorer.exe
+        # 在隐藏启动器下会报 0xC0000142，直接起 msedge 会撞上提权 Edge 实例弹窗。
         if sys.platform == "win32":
             try:
-                subprocess.Popen(["explorer.exe", self.url], close_fds=True)
+                subprocess.Popen(["cmd.exe", "/c", "start", "", self.url], close_fds=True)
                 return
             except OSError:
                 pass
