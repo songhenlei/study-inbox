@@ -19,6 +19,7 @@ def test_launch_honors_one_loopback_origin(monkeypatch):
         server.started = True
 
     monkeypatch.setattr(launch.LocalServer, "run", run)
+    monkeypatch.setattr(launch, "already_running", lambda port: False)
     assert launch.serve(8789, open_browser=True) == 0
 
 
