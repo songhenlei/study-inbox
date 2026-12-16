@@ -48,7 +48,7 @@ def test_page_does_not_open_until_server_is_listening(monkeypatch, default_open,
     urls = []
     monkeypatch.setattr(uvicorn.Server, "startup", startup)
     monkeypatch.setattr(launch, "Thread", InlineThread)
-    monkeypatch.setattr(launch.subprocess, "Popen", lambda args, **kw: urls.append(args[1]) or Mock())
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda args, **kw: urls.append(args[-1]) or Mock())
     server = launch.LocalServer(
         uvicorn.Config("server.app:app"), url="http://127.0.0.1:8789/web/", open_browser=enabled
     )
@@ -69,7 +69,9 @@ def test_open_page_launches_via_explorer(explorer_popen, default_open):
     server = launch.LocalServer(uvicorn.Config("server.app:app"), url="http://127.0.0.1:8790/web/")
     server.open_page()
 
-    explorer_popen.assert_called_once_with(["explorer.exe", server.url], close_fds=True)
+    explorer_popen.assert_called_once_with(
+        ["cmd.exe", "/c", "start", "", server.url], close_fds=True
+    )
     default_open.assert_not_called()
 
 

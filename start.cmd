@@ -39,7 +39,7 @@ goto direct
 rem Warm start: an instance is already serving -> open the UI and exit (avoids locked log files).
 "%SystemRoot%\System32\curl.exe" -s --noproxy "*" --max-time 1 "http://127.0.0.1:8789/api/health" 2>nul | findstr /c:"ok" >nul
 if not errorlevel 1 (
-    "%SystemRoot%\explorer.exe" "http://127.0.0.1:8789/web/"
+    start "" "http://127.0.0.1:8789/web/"
     exit /b 0
 )
 if not exist "%~dp0rust-core\launcher.py" goto direct
