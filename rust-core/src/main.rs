@@ -1,15 +1,23 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod courses;
+mod proxy;
 mod store;
 mod timetable;
+mod worker;
 
-use std::io::Cursor;
+use std::io::{self, Cursor};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::{env, fs};
 
 use percent_encoding::percent_decode_str;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use store::Store;
+use worker::Worker;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 type Reply = Response<Cursor<Vec<u8>>>;
@@ -21,30 +29,111 @@ const ORIGINS: [&str; 4] = [
     "http://localhost:8789",
 ];
 
-fn main() -> Result<()> {
-    let mut args = env::args().skip(1);
-    let mut port = 18789;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--port" => port = args.next().ok_or("missing port")?.parse::<u16>()?,
-            _ => return Err("usage: study-inbox-readonly [--port PORT]".into()),
+struct Gateway {
+    web: PathBuf,
+    db: PathBuf,
+    store: Mutex<Option<Store>>,
+    worker: Option<Worker>,
+}
+
+fn port_env(name: &str, default: u16) -> Result<u16> {
+    Ok(match env::var(name) {
+        Ok(s) if !s.is_empty() => s.parse()?,
+        _ => default,
+    })
+}
+
+fn project_root() -> Result<PathBuf> {
+    // A release archive is relocatable, including paths with spaces or CJK text.
+    for base in [env::current_exe()?, env::current_dir()?] {
+        for root in base.ancestors() {
+            if root.join("web/index.html").is_file() && root.join("server/app.py").is_file() {
+                return Ok(root.to_owned());
+            }
         }
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    Err("cannot locate web/index.html and server/app.py".into())
+}
+
+fn open_browser(port: u16) {
+    let url = format!("http://127.0.0.1:{port}/web/");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let explorer = PathBuf::from(env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()))
+            .join("explorer.exe");
+        if std::process::Command::new(explorer).arg(&url)
+            .creation_flags(worker::CREATE_NO_WINDOW).spawn().is_ok()
+        {
+            return;
+        }
+    }
+    eprintln!("Open {url}");
+}
+
+fn main() -> Result<()> {
+    let mut args = env::args().skip(1);
+    let mut port = port_env("STUDY_INBOX_PORT", 8789)?;
+    let mut upstream = port_env("STUDY_INBOX_WORKER_PORT", 8790)?;
+    let (mut browser, mut spawn, mut readonly, mut pipe) = (false, true, false, false);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--port" => port = args.next().ok_or("missing port")?.parse()?,
+            "--worker-port" => upstream = args.next().ok_or("missing worker port")?.parse()?,
+            "--open-browser" => browser = true,
+            "--no-spawn" => spawn = false,
+            "--worker-pipe" => pipe = true,
+            "--read-only" => readonly = true,
+            _ => return Err(format!("unknown argument: {arg}").into()),
+        }
+    }
+    if port == 0 || (!readonly && (upstream == 0 || port == upstream)) {
+        return Err("expected distinct non-zero ports".into());
+    }
+    let root = project_root()?;
     let web = root.join("web").canonicalize()?;
     let db = env::var_os("STUDY_INBOX_DB")
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
+        .map(std::path::absolute)
+        .transpose()?
         .unwrap_or_else(|| root.join("server/tasks.sqlite3"));
-    let mut store = Store::open(&db)?;
-    let server = Server::http(("127.0.0.1", port))?;
-    println!("Study Inbox (read only) http://{}/web/", server.server_addr());
-    for request in server.incoming_requests() {
-        let response = handle(&request, &mut store, &web);
-        // All replies have a known length, even the larger course and task lists.
-        if let Err(e) = request.respond(response.with_chunked_threshold(usize::MAX)) {
-            eprintln!("HTTP response failed: {e}");
+    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+        Ok(l) => l,
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse && proxy::is_gateway(port) => {
+            if browser {
+                open_browser(port);
+            }
+            return Ok(());
         }
+        Err(e) => return Err(e.into()),
+    };
+    let server = Server::from_listener(listener, None)?;
+    let worker = (!readonly).then(|| Worker::new(root, db.clone(), upstream, spawn, pipe));
+    let app = Arc::new(Gateway { web, db, store: Mutex::new(None), worker });
+    if spawn && !readonly {
+        let app = app.clone();
+        thread::spawn(move || {
+            if let Err(e) = app.worker.as_ref().unwrap().connect() {
+                eprintln!("Python worker unavailable: {e}");
+            }
+        });
+    }
+    if browser {
+        thread::spawn(move || open_browser(port));
+    }
+    eprintln!("Study Inbox gateway http://127.0.0.1:{port}/web/");
+    for request in server.incoming_requests() {
+        // Long-lived SSE connections and sync jobs never hold the SQLite lock.
+        if Arc::strong_count(&app) > 96 {
+            let _ = request.respond(error(503, "本机请求过多，请稍后重试"));
+            continue;
+        }
+        let app = app.clone();
+        thread::spawn(move || {
+            if let Err(e) = app.serve(request) {
+                eprintln!("HTTP response failed: {e}");
+            }
+        });
     }
     Ok(())
 }
@@ -87,77 +176,88 @@ fn error(status: u16, detail: &str) -> Reply {
     json(body.into_bytes()).with_status_code(status)
 }
 
-fn handle(req: &Request, store: &mut Store, web: &Path) -> Reply {
-    let mut hosts = req.headers().iter().filter(|h| h.field.equiv("Host"));
-    let host = hosts.next().map(|h| h.value.as_str()).unwrap_or_default();
-    if !valid_host(host) || hosts.next().is_some() {
-        return Response::from_string("Invalid host header").with_status_code(400);
+fn allowed_write(origin: Option<&str>, site: Option<&str>, host: &str) -> bool {
+    match origin {
+        Some(o) => ORIGINS.contains(&o) || o == format!("http://{host}"),
+        None => matches!(site, None | Some("none" | "same-origin")),
     }
-    let (path, query) = req.url().split_once('?').unwrap_or((req.url(), ""));
-    let origin = header(req, "Origin");
-    let cors = origin.filter(|o| ORIGINS.contains(o));
-    let preflight = header(req, "Access-Control-Request-Method");
-    // As in server/app.py, GET is protected by the Host check and browser CORS.
-    // No cross-origin write permissions are advertised by this read-only server.
-    let mut reply = match req.method() {
-        Method::Get => get(req, store, web, path, query).unwrap_or_else(|e| {
-            eprintln!("Read failed: {e}");
-            error(503, "读取数据失败")
-        }),
-        Method::Head if path.starts_with("/web/") => static_file(web, path, query),
-        Method::Options if origin.is_some() && preflight.is_some() => {
-            let allowed = cors.is_some() && preflight == Some("GET");
-            Response::from_string(if allowed { "OK" } else { "Disallowed CORS request" })
-                .with_status_code(if allowed { 200 } else { 400 })
-                .with_header(field("Access-Control-Allow-Methods", "GET"))
-                .with_header(field("Access-Control-Allow-Headers", "Content-Type"))
-        }
-        method => {
-            let denied = match origin {
-                Some(o) => cors.is_none() && o != format!("http://{host}"),
-                None => !matches!(
-                    header(req, "Sec-Fetch-Site"),
-                    None | Some("none" | "same-origin")
-                ),
-            };
-            if path.starts_with("/api/") && !matches!(method, Method::Head | Method::Options) && denied
-            {
-                error(403, "请从学习事务收件箱的本机页面操作")
-            } else {
-                error(405, "Method Not Allowed").with_header(field("Allow", "GET"))
-            }
-        }
-    };
-    if let Some(o) = cors {
-        reply.add_header(field("Access-Control-Allow-Origin", o));
-        reply.add_header(field("Vary", "Origin"));
-    }
-    reply
 }
 
-fn get(req: &Request, store: &mut Store, web: &Path, path: &str, query: &str) -> Result<Reply> {
-    match path {
-        "/" | "/web" => {
-            return Ok(Response::from_data(Vec::new())
-                .with_status_code(307)
-                .with_header(field("Location", "/web/")));
+fn local_api(method: &Method, path: &str) -> bool {
+    *method == Method::Get && (path == "/api/health" || store::query(path).is_some())
+}
+
+impl Gateway {
+    fn serve(&self, req: Request) -> io::Result<()> {
+        let mut hosts = req.headers().iter().filter(|h| h.field.equiv("Host"));
+        let host = hosts.next().map(|h| h.value.as_str()).unwrap_or_default();
+        if !valid_host(host) || hosts.next().is_some() {
+            return req.respond(error(400, "Invalid host header"));
         }
-        "/api/health" => return Ok(json(br#"{"ok":true}"#.to_vec())),
-        _ if path.starts_with("/web/") => return Ok(static_file(web, path, query)),
-        _ => {}
-    }
-    let Some(payload) = store.read(path)? else {
-        return Ok(error(404, "Not Found"));
-    };
-    if let Some(etag) = &payload.etag {
-        let reply = if header(req, "If-None-Match") == Some(etag.as_str()) {
-            Response::from_data(Vec::new()).with_status_code(304)
+        let (path, query) = req.url().split_once('?').unwrap_or((req.url(), ""));
+        let origin = header(&req, "Origin");
+        let cors = origin.filter(|o| ORIGINS.contains(o));
+        let api = path.starts_with("/api/");
+        let mut reply = if api && !matches!(req.method(), Method::Get | Method::Head | Method::Options)
+            && (!allowed_write(origin, header(&req, "Sec-Fetch-Site"), host)
+                || req.headers().iter().filter(|h| h.field.equiv("Origin")).count() > 1)
+        {
+            error(403, "请从学习事务收件箱的本机页面操作")
+        } else if local_api(req.method(), path) {
+            if path == "/api/health" {
+                json(br#"{"ok":true}"#.to_vec()).with_header(field("X-Study-Inbox-Gateway", "1"))
+            } else {
+                match self.read(&req, path) {
+                    Ok(reply) => reply,
+                    // Only Python initializes/migrates the DB. On first install let
+                    // this request wait for it. The next read retries read-only SQL.
+                    Err(_) if self.worker.is_some() => {
+                        return proxy::forward(req, self.worker.as_ref().unwrap());
+                    }
+                    Err(_) => error(503, "读取数据失败"),
+                }
+            }
+        } else if api && let Some(worker) = &self.worker {
+            return proxy::forward(req, worker);
+        } else if matches!(req.method(), Method::Get | Method::Head) {
+            match path {
+                "/" | "/web" => Response::from_data(Vec::new())
+                    .with_status_code(307).with_header(field("Location", "/web/")),
+                _ if path.starts_with("/web/") => static_file(&self.web, path, query),
+                _ => error(404, "Not Found"),
+            }
+        } else if req.method() == &Method::Options && cors.is_some()
+            && header(&req, "Access-Control-Request-Method") == Some("GET")
+        {
+            Response::from_string("OK")
+                .with_header(field("Access-Control-Allow-Methods", "GET"))
+                .with_header(field("Access-Control-Allow-Headers", "Content-Type"))
         } else {
-            json(payload.body.clone())
+            error(405, "Method Not Allowed").with_header(field("Allow", "GET"))
         };
-        Ok(reply.with_header(field("ETag", etag)))
-    } else {
-        Ok(json(payload.body.clone()).with_header(field("Cache-Control", "no-store")))
+        if let Some(o) = cors {
+            reply.add_header(field("Access-Control-Allow-Origin", o));
+            reply.add_header(field("Vary", "Origin"));
+        }
+        req.respond(reply.with_chunked_threshold(usize::MAX))
+    }
+
+    fn read(&self, req: &Request, path: &str) -> Result<Reply> {
+        let mut store = self.store.lock().map_err(|_| "database lock poisoned")?;
+        if store.is_none() {
+            *store = Some(Store::open(&self.db)?);
+        }
+        let payload = store.as_mut().unwrap().read(path, store::query(path).unwrap())?;
+        if let Some(etag) = &payload.etag {
+            let reply = if header(req, "If-None-Match") == Some(etag.as_str()) {
+                Response::from_data(Vec::new()).with_status_code(304)
+            } else {
+                json(payload.body.clone())
+            };
+            Ok(reply.with_header(field("ETag", etag)))
+        } else {
+            Ok(json(payload.body.clone()).with_header(field("Cache-Control", "no-store")))
+        }
     }
 }
 
@@ -209,7 +309,31 @@ fn static_file(web: &Path, path: &str, query: &str) -> Reply {
 
 #[cfg(test)]
 mod tests {
-    use super::valid_host;
+    use super::*;
+
+    #[test]
+    fn only_six_exact_get_routes_bypass_python() {
+        for name in ["health", "tasks", "online-courses", "grades", "timetable", "calendar"] {
+            let path = format!("/api/{name}");
+            assert!(local_api(&Method::Get, &path));
+            for m in [Method::Post, Method::Delete, Method::Patch, Method::Options, Method::Head] {
+                assert!(!local_api(&m, &path));
+            }
+        }
+        for name in ["tasks/1", "calendar/", "adapters", "events", "ignore", "export/ics"] {
+            assert!(!local_api(&Method::Get, &format!("/api/{name}")));
+        }
+    }
+
+    #[test]
+    fn origin_checked_before_forwarding() {
+        let host = "127.0.0.1:30912";
+        assert!(allowed_write(Some("http://127.0.0.1:30912"), None, host));
+        assert!(allowed_write(Some("http://localhost:8788"), None, host));
+        assert!(!allowed_write(Some("http://127.0.0.1:8790"), None, host));
+        assert!(!allowed_write(Some("https://remote.invalid"), Some("same-origin"), host));
+        assert!(!allowed_write(None, Some("cross-site"), host));
+    }
 
     #[test]
     fn loopback_hosts() {

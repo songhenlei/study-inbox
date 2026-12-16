@@ -12,17 +12,34 @@ import sqlite3
 import statistics
 import subprocess
 import sys
-import tempfile
+import shutil
 import time
+import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-EXE = HERE / "target" / "release" / ("study-inbox-readonly.exe" if os.name == "nt" else "study-inbox-readonly")
+NAME = "study-inbox-gateway.exe" if os.name == "nt" else "study-inbox-gateway"
+EXE = HERE / "target" / "release" / NAME
+SHIPPED = HERE / "bin" / NAME
+if not EXE.is_file():
+    EXE = SHIPPED
 HOST = "127.0.0.1"
 API = ("health", "tasks", "online-courses", "grades", "timetable", "calendar")
 TABLES = ("tasks", "online_courses", "course_scores", "timetable")
+
+
+@contextmanager
+def workspace():
+    base = Path(os.environ.get("STUDY_INBOX_TMP", ROOT / ".cache/tmp")).resolve()
+    directory = base / f"gateway-{uuid.uuid4().hex}"
+    directory.mkdir(parents=True)
+    try:
+        yield directory
+    finally:
+        if directory.resolve().parent == base:
+            shutil.rmtree(directory)
 
 
 def readonly(db):
@@ -46,13 +63,14 @@ def request(client, path, method="GET", headers=None, expected=200):
 
 
 @contextmanager
-def server(runtime, db):
+def server(runtime, db, *extra):
     with socket.socket() as sock:
         sock.bind((HOST, 0))
         port = sock.getsockname()[1]
-    if port in (8788, 8789):
+    if port in (8788, 8789, 8790, 8791):
         raise RuntimeError("unexpected reserved port")
-    env = dict(os.environ, STUDY_INBOX_DB=str(db), PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, STUDY_INBOX_DB=str(db), STUDY_INBOX_TMP=str(db.parent),
+               PYTHONDONTWRITEBYTECODE="1")
     for key in ("STUDY_INBOX_LAN", "STUDY_INBOX_DEMO"):
         env.pop(key, None)
     if runtime == "Python":
@@ -63,8 +81,12 @@ def server(runtime, db):
             env["__PYVENV_LAUNCHER__"] = python
             python = sys._base_executable
         cmd = [python, "-m", "server.launch"]
+    elif runtime == "Rust":
+        cmd = [str(EXE), "--read-only"]
+    elif runtime == "Gateway":
+        cmd = [str(SHIPPED if SHIPPED.is_file() else EXE), *extra]
     else:
-        cmd = [str(EXE)]
+        raise ValueError(runtime)
     start = time.perf_counter()
     proc = subprocess.Popen(
         [*cmd, "--port", str(port)], cwd=ROOT, env=env,
@@ -84,8 +106,10 @@ def server(runtime, db):
             raise RuntimeError(f"{runtime} exited on startup ({proc.returncode})")
         client.timeout = 5
         client.sock.settimeout(5)
-        health, _, _ = request(client, "/api/health")
+        health, headers, _ = request(client, "/api/health")
         cold = (time.perf_counter() - start) * 1000
+        if runtime != "Python" and headers.get("X-Study-Inbox-Gateway") != "1":
+            raise AssertionError("the health reply did not come from the Rust gateway")
         if json.loads(health).get("ok") is not True:
             raise AssertionError("invalid health response")
         yield client, cold
@@ -251,7 +275,7 @@ def main():
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(ROOT))
     from cases import synthetic
-    with tempfile.TemporaryDirectory(dir=HERE / "target") as tmp:
+    with workspace() as tmp:
         snapshot = Path(tmp) / "snapshot.sqlite3"
         with readonly(ROOT / "server/tasks.sqlite3") as src, closing(sqlite3.connect(snapshot)) as dst:
             src.backup(dst)  # includes committed data still in WAL
