@@ -95,6 +95,8 @@ curl -sS --noproxy '*' --resolve jwc.zstu.edu.cn:443:115.236.14.218 https://jwc.
 
 ## 4. 实测验证结果（2026-12-15）
 
+下表是 **483 收紧之前** 的记录。其中 `jwglxt.zstu.edu.cn` 后来返回 HTTP 483，**不能**把这一行的「通」当成现在还能免 VPN 进教务。公开站（主站、教务处官网、门户）没有在这次文档刷新里重测。
+
 执行 `python adapters/zstu_net.py --check`（不走代理、不走系统 DNS、完整 HTTPS 校验）：
 
 | Host | 解析公网 IP | 请求路径 | 状态码 | Title / 重定向 | 结论 |

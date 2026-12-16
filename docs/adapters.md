@@ -1,6 +1,8 @@
 # 怎么加一个平台适配器
 
-目标：加一个平台，只改 **两个文件**，前端和 API 不用动。
+目标：加一个平台，改 **三个地方**（`adapters/login.py`、新的 `adapters/<platform>.py`、`adapters/registry.py`）。设置页按 `/api/adapters` 生成，一般不用改前端。
+
+MOOC 已经接过。下面的例子如果再抄，cookie 判据要和 `login.py` 里现有的 `STUDY_SESS` / `STUDY_INFO` / `P_INFO` 一致，不要只写 `P_INFO`。
 
 ## 1. 登录（`adapters/login.py`）
 
@@ -9,8 +11,8 @@
 ```python
 "mooc": {
     "url": "https://www.icourse163.org/member/login.htm",
-    "cookies": ("P_INFO",),          # 登录后才会出现的 cookie，别用匿名也有的
-    "home": "https://www.icourse163.org/",
+    "cookies": ("STUDY_SESS", "STUDY_INFO", "P_INFO"),  # 只登录后才有；别用匿名也有的 NTESSTUDYSI
+    "home": "",  # 登录页 URL 本身也以首页开头，不要用宽泛前缀
 },
 ```
 

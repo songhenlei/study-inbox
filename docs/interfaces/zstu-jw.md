@@ -329,9 +329,9 @@ python adapters/jw.py --cookies .cache/jw-cookies.json --out D:\harness\.tmp\jw-
 ### 1. 公网 HTTP 483 与 aTrust 零信任自动切换
 
 - 2026-12-15 下午实测发现：`jwglxt.zstu.edu.cn` 公网入口 `115.236.14.218` 在校外/非校园出口时会返回 **HTTP 483「本资源仅限内网访问，请您使用校园网或登录零信任（https://lxr.zstu.edu.cn）访问」**（而 `sso.zstu.edu.cn` 仍 200）。
-- `adapters/jw.py` 现已支持自动通道选择：
-  - 若系统 DNS 已由 aTrust 零信任解析为校内私有 IP（如 `10.11.247.52`），优先走系统 DNS 直通内网（`trust_env=False`，不走本地代理；Playwright `--login` 同步写入内网 IP 的 `--host-resolver-rules` + `--no-proxy-server`，避免 Edge 内置 DoH 绕回公网 483）；
-  - 否则优先走 `zstu_net` 公网直连，遇 483 再回退系统 DNS；两条通道均返回 483 时明确报错 `NEEDS_VPN`。
+- `adapters/jw.py` 会按网络情况选择通道。公网探测成功**不是**现在的预期结果；2026-12-16 的结论仍然是教务要校园网或 aTrust。
+  - 若系统 DNS 已由 aTrust 解析为校内私有 IP（文档记录过 `10.11.247.52`），优先走系统 DNS（`trust_env=False`，不走本地代理；Playwright 登录写入内网 IP 的 `--host-resolver-rules`，避免 Edge 自己的 DoH 再绕回公网 483）。
+  - 没有内网 DNS 时，代码仍会先试 `zstu_net` 的公网 IP，收到 483 再看系统 DNS。两条都是 483，或连接超时，就报 `NEEDS_VPN`。不要把「会试一次公网」说成「可以免 VPN」。
 
 ### 2. 「未放开不可查」考试的「已考完」判定依据（只读，不猜测）
 
