@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=202612161953">
-  <link rel="stylesheet" href="timetable.css?v=202612161953">
-  <script src="app.js?v=202612161953" defer></script>
-  <script src="timetable.js?v=202612161953" defer></script>
+  <link rel="stylesheet" href="style.css?v=202612170730">
+  <link rel="stylesheet" href="timetable.css?v=202612170730">
+  <script src="app.js?v=202612170730" defer></script>
+  <script src="timetable.js?v=202612170730" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -404,6 +404,15 @@
       <textarea id="paste-text" rows="3" autofocus placeholder="例如《高等数学》第二章练习 明天 23:59 截止" required></textarea>
       <button class="primary" type="submit">解析</button>
     </form>
+    <details id="native-batch" hidden>
+      <summary>从本地 JSON 批量导入</summary>
+      <p>只添加新事项，不覆盖历史；不会导入链接或登录信息。</p>
+      <label for="batch-file">选择任务 JSON</label>
+      <input id="batch-file" type="file" accept=".json,application/json">
+      <button type="button" id="batch-preview">预览批量导入</button>
+      <button type="button" id="batch-apply" hidden>确认导入新事项</button>
+      <p id="batch-message" role="status"></p>
+    </details>
     <p id="import-message" role="status" hidden></p>
     <form id="draft-form" hidden>
       <div id="draft-preview">
