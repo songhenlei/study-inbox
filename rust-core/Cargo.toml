@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 chunked_transfer = "1.5"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 serde_json = "1"
 tiny_http = "0.12"
 unicode-normalization = "0.1"
