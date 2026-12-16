@@ -107,10 +107,24 @@ def _quiz_status(quiz: dict) -> str:
         return "done"
     if quiz.get("userScore") is not None or quiz.get("score") is not None:
         return "done"
+    test_obj = quiz.get("test") if isinstance(quiz.get("test"), dict) else {}
+    if test_obj.get("userScore") is not None or test_obj.get("score") is not None:
+        return "done"
+    used_try = test_obj.get("usedTryCount")
+    if isinstance(used_try, int) and used_try > 0:
+        return "done"
+    view_status = quiz.get("viewStatus")
+    if isinstance(view_status, int):
+        if view_status >= 5:
+            return "done"
+        if 0 <= view_status < 5:
+            return "todo"
     ts = quiz.get("testStatus")
     if ts in (1, 2):
         return "done"
     if ts == 0 or quiz.get("finished") is False or quiz.get("submitted") is False:
+        return "todo"
+    if isinstance(used_try, int) and used_try == 0:
         return "todo"
     return "unknown"
 
@@ -119,6 +133,34 @@ def _learn_base_url(course_slug: str, term_id: str | int | None) -> str:
     if term_id:
         return f"{BASE}/learn/{course_slug}?tid={term_id}"
     return f"{BASE}/learn/{course_slug}"
+
+
+def _mooc_content_url(
+    course_slug: str,
+    term_id: str | int | None,
+    lesson_id: str | int | None,
+    unit_id: str | int | None,
+    chapter_id: str | int | None = None,
+) -> str:
+    """构造新版中国大学 MOOC 课时内容深链（实测可直达指定视频且不报「该课时数据不存在」）。"""
+    if not lesson_id:
+        return f"{_learn_base_url(course_slug, term_id)}#/learn/content"
+    params: list[str] = []
+    if term_id:
+        params.append(f"tid={term_id}")
+    if unit_id:
+        params.append(f"unitId={unit_id}")
+    if chapter_id:
+        params.append(f"chapterId={chapter_id}")
+    qs = f"?{'&'.join(params)}" if params else ""
+    return f"{BASE}/mooc/learn/{course_slug}/content/{lesson_id}{qs}"
+
+
+def _mooc_assessments_url(course_slug: str, term_id: str | int | None) -> str:
+    """构造新版「测验与作业」安全列表页链接（不自动进入作答）。"""
+    if term_id:
+        return f"{BASE}/mooc/learn/{course_slug}/assessments?tid={term_id}"
+    return f"{BASE}/mooc/learn/{course_slug}/assessments"
 
 
 def parse_term_dto(
@@ -148,7 +190,7 @@ def parse_term_dto(
         return None
     base_learn = _learn_base_url(course_slug, tid)
     open_url = f"{base_learn}#/learn/content"
-    testlist_url = f"{base_learn}#/learn/testlist"
+    assessments_url = _mooc_assessments_url(course_slug, tid)
 
     raw_chapters = dto.get("chapters")
     if not isinstance(raw_chapters, list) or not raw_chapters:
@@ -164,6 +206,7 @@ def parse_term_dto(
     items_done = 0
 
     for ch_no, ch in enumerate(sorted_chapters, 1):
+        ch_id = ch.get("id")
         ch_title = str(ch.get("name") or "").strip() or f"第 {ch_no} 章"
         ch_items: list[dict] = []
 
@@ -188,13 +231,14 @@ def parse_term_dto(
                 else:
                     continue
                 unit_id = unit.get("id")
+                eff_lesson_id = unit.get("lessonId") or lesson_id
+                eff_chapter_id = unit.get("chapterId") or ch_id
                 title = str(unit.get("name") or "").strip() or lesson_name or ("视频" if kind == "video" else "章节测验")
                 status = _unit_status(unit, kind)
-                if kind == "video" and unit_id:
-                    cid_q = f"&cid={lesson_id}" if lesson_id else ""
-                    url = f"{base_learn}#/learn/content?type=detail&id={unit_id}{cid_q}"
+                if kind == "video" and eff_lesson_id and unit_id:
+                    url = _mooc_content_url(course_slug, tid, eff_lesson_id, unit_id, eff_chapter_id)
                 else:
-                    url = testlist_url
+                    url = assessments_url
                 item = {"kind": kind, "title": title, "status": status, "url": url}
                 if lesson_name and lesson_name != title:
                     item["section_title"] = lesson_name
@@ -209,7 +253,7 @@ def parse_term_dto(
                 continue
             q_title = str(quiz.get("name") or "").strip() or f"{ch_title} 测验"
             status = _quiz_status(quiz)
-            ch_items.append({"kind": "quiz", "title": q_title, "status": status, "url": testlist_url})
+            ch_items.append({"kind": "quiz", "title": q_title, "status": status, "url": assessments_url})
             items_total += 1
             if status == "done":
                 items_done += 1
