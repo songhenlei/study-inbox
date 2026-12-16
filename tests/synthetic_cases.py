@@ -327,7 +327,7 @@ def generate_chaoxing_cases() -> list[dict[str, Any]]:
         ("keep_hw_nodue", "第二章作业", "未交", "", True),
         ("keep_lab_nodue", "实验报告一", "未交", "", True),
         ("keep_paper_nodue", "期末论文", "未交", "", True),
-        ("keep_practice_with_due", "函数练习", "未交", "剩余 20 小时 0 分", True),
+        ("ex_practice_with_due", "函数练习", "未交", "剩余 20 小时 0 分", False),
         ("keep_html_entity", "第1章 &amp; 第2章作业", "未交", "", True),
         ("keep_emoji", "🔥实验二：链表实现", "未交", "剩余 10 小时 0 分", True),
     ]

@@ -164,6 +164,8 @@ def test_yiban_sync_absolutizes_relative_hw_url_and_keeps_exam_start_at(monkeypa
     assert hw["status"] == "todo"
     assert ex["start_at"] == "2026-12-16T09:00:00"
     assert ex["due_at"] == "2026-12-16T23:59:00"
+    assert ex["url"] == "https://exam.yooc.me/group/100/exam/501"
+    assert ex["url_kind"] == "detail"
 
 
 # ---------------------------------------------------------------------------
@@ -484,6 +486,7 @@ const script = [
   extractFn("countdown"),
   extractFn("examLifecycle"),
   extractFn("isClosedAndExpired"),
+  extractFn("homeworkVisible"),
   extractFn("visibleTasks"),
   extractFn("filterTasks"),
   extractFn("filterOnlineCourses"),

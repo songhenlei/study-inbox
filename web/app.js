@@ -573,18 +573,19 @@ function makeCard(task, now, hideCourse = false) {
   if (task.source !== "manual" || task.url) {
     const kind = Object.hasOwn(actions, task.url_kind) ? task.url_kind : "none";
     const url = httpUrl(task.url);
-    // 入口级别应与真实落点一致；考试只允许通知或课程级入口。
-    const examDetail = type === "exam" && kind === "detail";
+    // 自考型考试（学习通/易班）给到考试入口直链；固定场次考试仍是通知/课程级入口。
     const navLabel = kind === "notice" && type === "exam" ? "查看考试通知"
       : kind === "detail" && type === "homework" ? "打开作业"
+      : kind === "detail" && type === "exam" ? (task.status === "done" ? "查看考试" : "打开考试")
       : actions[kind];
-    const navDisabled = serverDemo || examDetail || task.source_state === "needs_reauth" || kind === "none" || !url;
-    const navTitle = examDetail ? "只打开考试通知或课程页"
+    const navDisabled = serverDemo || task.source_state === "needs_reauth" || kind === "none" || !url;
+    const navTitle = kind === "detail" && type === "exam"
+      ? (task.status === "done" ? "在平台打开考试结果页（需要登录态）" : "在平台打开考试入口（需要登录态）")
       : task.source_state === "needs_reauth" ? "登录已失效，重新授权后可打开"
       : isRemoteViewer && !navDisabled ? "在手机浏览器打开原页面（需在手机浏览器登录）"
       : "";
     const navEl = makeExternalControl({
-      label: url && !examDetail ? navLabel : actions.none,
+      label: url ? navLabel : actions.none,
       url,
       platform: task.source,
       className: "card-action card-open-link",
@@ -735,6 +736,20 @@ function visibleTasks(tasks, now) {
   return tasks.filter((task) => !isClosedAndExpired(task, now));
 }
 
+// 作业/通知与列表同一套可见性。已过期不展示；showDone 关闭时已完成不展示。
+// filter 与「全部 / 未交 / 7天内」一致。考试不走这里。
+function homeworkVisible(task, now, filter = currentFilter) {
+  if (isClosedAndExpired(task, now)) return false;
+  const isDone = task.status === "done";
+  if (filter === "unsubmitted") return !isDone;
+  if (!showDone && isDone) return false;
+  if (filter === "week") {
+    const deadline = timestamp(task.due_at);
+    return Number.isFinite(deadline) && deadline < getBounds(now).later;
+  }
+  return true;
+}
+
 function filterTasks(tasks, now) {
   if (currentTab === "course") return tasks.slice();
   const { later } = getBounds(now);
@@ -753,18 +768,7 @@ function filterTasks(tasks, now) {
       }
       return true;
     }
-    const isDone = task.status === "done";
-    if (currentFilter === "unsubmitted") {
-      return !isDone;
-    }
-    if (!showDone && isDone) {
-      return false;
-    }
-    if (currentFilter === "week") {
-      const deadline = timestamp(task.due_at);
-      return Number.isFinite(deadline) && deadline < later;
-    }
-    return true;
+    return homeworkVisible(task, now);
   });
 }
 
@@ -774,6 +778,7 @@ function updateControls(tasks, now) {
   let doneTotal = 0;
   let unsubmittedTotal = 0;
   let weekTotal = 0;
+  let allTotal = 0;
 
   for (const task of tasks) {
     if (isExamTab) {
@@ -784,13 +789,10 @@ function updateControls(tasks, now) {
         weekTotal++;
       }
     } else {
-      const isDone = task.status === "done";
-      const deadline = timestamp(task.due_at);
-      if (isDone) doneTotal++;
-      else unsubmittedTotal++;
-      if ((showDone || !isDone) && Number.isFinite(deadline) && deadline < later) {
-        weekTotal++;
-      }
+      if (task.status === "done" && !isClosedAndExpired(task, now)) doneTotal++;
+      if (homeworkVisible(task, now, "unsubmitted")) unsubmittedTotal++;
+      if (homeworkVisible(task, now, "week")) weekTotal++;
+      if (homeworkVisible(task, now, "all")) allTotal++;
     }
   }
 
@@ -803,7 +805,7 @@ function updateControls(tasks, now) {
   toggleDone.checked = showDone;
 
   const counts = {
-    all: tasks.length,
+    all: isExamTab ? tasks.length : allTotal,
     unsubmitted: unsubmittedTotal,
     week: weekTotal
   };
@@ -1218,6 +1220,7 @@ function renderCourseView(all, filtered, now) {
   const groupKey = (task) => `${task.source}|${task.course || ""}`;
   const fullTotals = new Map();
   for (const task of all) {
+    if (!isExamTab && !homeworkVisible(task, now, "all")) continue;
     const key = groupKey(task);
     let stat = fullTotals.get(key);
     if (!stat) {
@@ -2208,8 +2211,9 @@ function setTabCount(tab, count) {
 }
 
 function updateTabCounts(all, now = Date.now()) {
-  const alive = visibleTasks(all, now);
-  const homework = alive.filter((t) => t.type === "homework" || t.type === "notice").length;
+  const homework = all.filter((t) =>
+    (t.type === "homework" || t.type === "notice") && homeworkVisible(t, now, "all")
+  ).length;
   const exam = all.filter((t) => t.type === "exam" && !examLifecycle(t, now).isEnded).length;
   setTabCount("homework", homework);
   setTabCount("exam", exam);

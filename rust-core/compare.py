@@ -39,7 +39,15 @@ def workspace():
         yield directory
     finally:
         if directory.resolve().parent == base:
-            shutil.rmtree(directory)
+            deadline = time.monotonic() + 3.0
+            while True:
+                try:
+                    shutil.rmtree(directory)
+                    break
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
 
 
 def readonly(db):

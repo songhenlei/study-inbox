@@ -1,6 +1,4 @@
 """离线复查平台原始字段到任务状态、网课缓存的边界。"""
-from unittest.mock import MagicMock
-
 import pytest
 
 from adapters import chaoxing, jw, mooc, yiban, yuketang
@@ -77,12 +75,40 @@ def test_chaoxing_partial_chapter_snapshot_is_not_complete(monkeypatch):
 
 
 def test_mooc_missing_term_response_is_not_an_empty_snapshot(monkeypatch):
-    playwright = MagicMock()
-    page = playwright.return_value.__enter__.return_value.chromium.launch.return_value.new_context.return_value.new_page.return_value
-    page.evaluate.return_value = {"myLinks": [{"text": "数学", "href": "https://www.icourse163.org/course/ABC-123"}]}
-    page.url = "https://www.icourse163.org/learn/ABC-123"
-    monkeypatch.setattr(mooc, "sync_playwright", playwright)
-    monkeypatch.setattr(mooc, "_direct_session", MagicMock())
-    result = mooc.sync([{"name": "STUDY_SESS", "value": "fixture"}])
+    class _Resp:
+        def __init__(self, payload, status_code=200):
+            self.payload = payload
+            self.status_code = status_code
+
+        def json(self):
+            return self.payload
+
+    class _Sess:
+        def post(self, url, data=None, headers=None, timeout=None):
+            if "getMyLearnedCoursePanelList" in url:
+                return _Resp({
+                    "code": 0,
+                    "result": {
+                        "pagination": {"pageIndex": 1, "pageSize": 20},
+                        "result": [{
+                            "id": 123,
+                            "name": "数学",
+                            "schoolPanel": {"shortName": "ABC"},
+                            "termPanel": {"id": 9},
+                        }],
+                    },
+                })
+            if "getLastLearnedMocTermDto" in url:
+                return _Resp({"code": 0, "result": {}})
+            return _Resp({"code": 0, "result": []})
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(mooc, "_direct_session", lambda jar: _Sess())
+    result = mooc.sync([
+        {"name": "STUDY_SESS", "value": "fixture", "domain": ".icourse163.org"},
+        {"name": "NTESSTUDYSI", "value": "csrf", "domain": ".icourse163.org"},
+    ])
     assert result["online_courses"] == []
     assert result["online_courses_complete"] is False
