@@ -1779,7 +1779,81 @@ body.tab-course .view-switch {
   .online-next-text {
     white-space: normal;
   }
-  .online-go-btn {
-    align-self: flex-end;
+  .online-next-actions {
+    justify-content: flex-end;
   }
+}
+
+/* Remote / Phone Mode Real Links + Copy Fallback + Notice */
+.remote-link-note {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--blue-soft);
+  color: #1f4e8c;
+  font-size: var(--f13);
+  line-height: 1.45;
+}
+a.is-external-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+a.card-action.card-open-link {
+  background: transparent;
+  color: var(--blue);
+  border-radius: var(--radius-btn);
+  padding: 6px 10px;
+}
+a.card-action.card-open-link:hover {
+  background: var(--blue-soft);
+}
+.card-action.card-copy-link {
+  background: var(--bg);
+  color: #3c3c43;
+  border-radius: var(--radius-btn);
+  padding: 6px 10px;
+  font-size: var(--f13);
+}
+.card-action.card-copy-link:hover:not(:disabled) {
+  background: var(--fill-hover);
+}
+.online-next-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+a.online-go-btn.primary {
+  background: var(--blue);
+  color: #ffffff;
+  font-weight: 600;
+}
+a.online-go-btn.primary:hover {
+  background: var(--blue-hover);
+}
+a.online-go-btn.secondary {
+  background: var(--fill);
+  color: var(--label);
+  font-weight: 500;
+}
+a.online-go-btn.secondary:hover {
+  background: var(--fill-hover);
+}
+.online-copy-btn {
+  flex: none;
+  min-height: 34px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  font-size: var(--f13);
+}
+a.online-item-link {
+  justify-content: flex-start;
+  display: block;
+  line-height: 26px;
+}
+a.online-open-hint:hover {
+  text-decoration: underline;
 }
