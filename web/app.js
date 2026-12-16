@@ -82,6 +82,12 @@ const dialog = document.querySelector("#import-dialog");
 const parseForm = document.querySelector("#parse-form");
 const draftForm = document.querySelector("#draft-form");
 const pasteText = document.querySelector("#paste-text");
+const batchPanel = document.querySelector("#native-batch");
+const batchFile = document.querySelector("#batch-file");
+const batchPreview = document.querySelector("#batch-preview");
+const batchApply = document.querySelector("#batch-apply");
+const batchMessage = document.querySelector("#batch-message");
+let batchDraft = null;
 const draftTitle = document.querySelector("#draft-title");
 const draftCourse = document.querySelector("#draft-course");
 const draftType = document.querySelector("#draft-type");
@@ -118,6 +124,8 @@ let allTasks = [];
 let lastRenderKey = "";
 let demoMode = false;
 let serverDemo = false;
+let serverNative = false;
+let nativePortals = new Map();
 const pendingTasks = new Set();
 const taskError = document.querySelector("#task-error");
 const networkError = document.querySelector("#network-error");
@@ -128,7 +136,8 @@ const prefersReducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)"
 let hasLoadedOnce = false;
 let showingCachedTasks = false;
 // Demo uses its own loopback origin; its disposable rows must not survive reloads.
-const isDemoOrigin = location.port === "8790";
+const isDemoOrigin = Boolean(document.querySelector('meta[name="study-inbox-demo"]'))
+  || ["8790", "8791"].includes(location.port);
 
 function saveCachedTasks(tasks) {
   if (serverDemo || demoMode || isDemoOrigin) return;
@@ -568,7 +577,10 @@ function makeCard(task, now, hideCourse = false) {
   body.append(meta);
 
   const controls = element("div", "", "card-actions");
-  if (task.source !== "manual" || task.url) {
+  if (serverNative) {
+    const portal = platformPortal(task.source, null, "card-action card-open-link");
+    if (portal) controls.append(portal);
+  } else if (task.source !== "manual" || task.url) {
     const kind = Object.hasOwn(actions, task.url_kind) ? task.url_kind : "none";
     const url = httpUrl(task.url);
     // 自考型考试（学习通/易班）给到考试入口直链；固定场次考试仍是通知/课程级入口。
@@ -937,6 +949,11 @@ function filterOnlineCourses(courses) {
 }
 
 async function openExternalUrl(platform, url) {
+  if (serverNative) {
+    const portal = platformPortal(platform);
+    if (portal) portal.click();
+    return;
+  }
   const safeUrl = httpUrl(url);
   if (!safeUrl) return;
   if (serverDemo) {
@@ -1551,7 +1568,55 @@ function settingsStatus(item) {
   return "已登录。点「全部同步」可以马上拉取一次。";
 }
 
+function platformPortal(source, label, cls = "text-button") {
+  const item = nativePortals.get(source);
+  if (serverDemo || !item) return null;
+  const link = element("a", label ?? `打开${item.label}首页`, cls);
+  link.href = item.url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
+async function loadNativePortals() {
+  if (!serverNative || serverDemo || isRemoteViewer) return;
+  try {
+    const values = await (await request(api + "/api/platform-links")).json();
+    // Never trust destinations from task metadata, including an imported URL.
+    nativePortals = new Map(values.filter(item => {
+      try {
+        const url = new URL(item.url);
+        return Object.hasOwn(sources, item.source) && url.protocol === "https:"
+          && url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
+      } catch { return false; }
+    }).map(item => [item.source, item]));
+    renderTasks(allTasks);
+  } catch {
+    nativePortals = new Map();
+  }
+}
+
 function renderSettingsPanel() {
+  if (serverNative) {
+    const wrap = element("div", "", "settings-panel");
+    wrap.append(element("h2", "学习平台入口", "group-heading"));
+    wrap.append(element("p", serverDemo
+      ? "演示模式不连接学习平台。"
+      : "独立 Rust 版只提供平台官网入口，不会替你登录或同步。同步仍需启动兼容版。",
+    "settings-lead"));
+    const list = element("ul", "", "card-list");
+    for (const [source] of nativePortals) {
+      const link = platformPortal(source);
+      if (link) {
+        const item = element("li", "", "platform-row");
+        item.append(link);
+        list.append(item);
+      }
+    }
+    wrap.append(list);
+    inbox.replaceChildren(wrap);
+    return;
+  }
   if (!adapters.length) {
     const panel = statePanel("还没读到平台", "请确认本地服务已启动，然后重试。", "empty");
     const button = element("button", "重试", "primary");
@@ -1630,6 +1695,8 @@ function renderTasks(allIn) {
     connected().length,
     demoMode,
     serverDemo,
+    serverNative,
+    nativePortals.size,
     getBounds(now).tomorrow,
     tasks.map((task) => [task.id, task.status, task.start_at, task.due_at, task.due_date_hint,
       task.type === "exam" ? examLifecycle(task, now) : countdown(timestamp(task.due_at), now),
@@ -1826,6 +1893,10 @@ function renderConnections() {
 }
 
 async function focusPlatforms() {
+  if (serverNative) {
+    setTab("settings");
+    return;
+  }
   if (loginBanner.hidden) await checkConnection();
   if (loginBanner.hidden) return;
   loginBanner.focus({ preventScroll: true });
@@ -2117,6 +2188,12 @@ async function loadTasks() {
     // 首屏优先拉取核心 /api/tasks 并立刻渲染，再异步补齐侧栏角标计数，减少首屏请求争抢。
     const response = await request(api + "/api/tasks");
     serverDemo = response.headers.get("X-Study-Inbox-Demo") === "1";
+    const native = !api && !isFilePreview && !isRemoteViewer && response.headers.get("X-Study-Inbox-Native") === "1";
+    const portalLoadNeeded = native && !serverNative;
+    serverNative = native;
+    if (!serverNative || serverDemo) nativePortals = new Map();
+    if (batchPanel) batchPanel.hidden = !serverNative || isRemoteViewer;
+    if (portalLoadNeeded) void loadNativePortals();
     const tasks = await taskList(response);
     allTasks = tasks;
     demoMode = false;
@@ -2350,6 +2427,81 @@ document.addEventListener("click", (event) => {
 document.querySelector("#close-import").addEventListener("click", () => {
   dialog.close();
 });
+
+function resetBatch() {
+  batchDraft = null;
+  if (!batchPanel) return;
+  batchFile.value = "";
+  batchApply.hidden = true;
+  batchMessage.textContent = "";
+}
+
+function showBatchSummary(result, preview) {
+  const added = preview ? result.would_add : result.added;
+  const parts = [preview ? `可新增 ${added} 条` : `已新增 ${added} 条`];
+  if (result.unchanged) parts.push(`已有相同事项 ${result.unchanged} 条`);
+  if (result.conflict_rows?.length) {
+    const rows = result.conflict_rows.slice(0, 8).join("、");
+    parts.push(`有差异但未覆盖 ${result.conflict_rows.length} 条（第 ${rows}${result.conflict_rows.length > 8 ? " 等" : ""}条）`);
+  }
+  if (result.permanently_deleted) parts.push(`跳过已彻底删除 ${result.permanently_deleted} 条`);
+  if (result.links_omitted) parts.push(`未导入 ${result.links_omitted} 个链接`);
+  batchMessage.textContent = parts.join("；") + "。";
+}
+
+async function submitBatch(mode) {
+  if (batchPanel.hidden || busy) return;
+  const session = importSession;
+  const preview = mode === "preview";
+  batchApply.hidden = true;
+  setBusy(true);
+  batchFile.disabled = batchPreview.disabled = batchApply.disabled = true;
+  try {
+    let tasks = batchDraft;
+    if (preview) {
+      batchDraft = null;
+      const file = batchFile.files?.[0];
+      if (!file || file.size > 2 * 1024 * 1024) throw new Error("请选择不超过 2 MB 的本地 JSON 文件。");
+      const decoded = JSON.parse(await file.text());
+      tasks = Array.isArray(decoded) ? decoded : decoded?.tasks;
+      if (!Array.isArray(tasks) || !tasks.length || tasks.length > 1000) {
+        throw new Error("JSON 需包含 1–1000 条任务。");
+      }
+    }
+    if (!tasks || session !== importSession || !dialog.open) return;
+    const response = await fetch(api + "/api/import/tasks-json", {
+      method: "POST", cache: "no-store", signal: AbortSignal.timeout(8000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, tasks }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "导入失败，请稍后重试。");
+    if (session === importSession && dialog.open) {
+      showBatchSummary(result, preview);
+      batchDraft = preview && result.would_add > 0 ? tasks : null;
+      batchApply.hidden = !batchDraft;
+    }
+    if (!preview) await loadTasks().catch(showLoadFailure);
+  } catch (error) {
+    if (session === importSession && dialog.open) {
+      batchMessage.textContent = error instanceof SyntaxError ? "文件需要是合法 JSON。" : error.message;
+    }
+  } finally {
+    if (session === importSession) setBusy(false);
+    batchFile.disabled = batchPreview.disabled = batchApply.disabled = false;
+  }
+}
+
+if (batchPanel) {
+  batchPreview.addEventListener("click", () => submitBatch("preview"));
+  batchApply.addEventListener("click", () => submitBatch("apply"));
+  batchFile.addEventListener("change", () => {
+    batchDraft = null;
+    batchApply.hidden = true;
+    batchMessage.textContent = "";
+  });
+  dialog.addEventListener("close", resetBatch);
+}
 
 pasteText.addEventListener("input", () => {
   clearDraft();
