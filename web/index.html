@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=20261216ar">
-  <link rel="stylesheet" href="timetable.css?v=20261216ar">
-  <script src="app.js?v=20261216ar" defer></script>
-  <script src="timetable.js?v=20261216ar" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261216au">
+  <link rel="stylesheet" href="timetable.css?v=20261216au">
+  <script src="app.js?v=20261216au" defer></script>
+  <script src="timetable.js?v=20261216au" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -120,9 +120,6 @@
       <path d="m3 21 3-11 9-3 2-4 4 4-4 2-3 9-11 3 6.5-6.5M15 7l2 2"/>
       <circle cx="11" cy="13" r="2"/>
     </symbol>
-    <symbol id="icon-ignored" viewBox="0 0 24 24">
-      <path d="M3 3l18 18M9.6 5.3A10 10 0 0 1 12 5c6.6 0 10 7 10 7a18 18 0 0 1-2.9 3.9M6 6.9A17 17 0 0 0 2 12s3.4 7 10 7c2.3 0 4.3-.8 6-1.9M9.9 9.9a3 3 0 0 0 4.2 4.2"/>
-    </symbol>
     <symbol id="icon-settings" viewBox="0 0 24 24">
       <path d="m10 2-.5 2.4-2.1 1.2-2.3-.7-2 3.5 1.8 1.7v3.8l-1.8 1.7 2 3.5 2.3-.7 2.1 1.2L10 22h4l.5-2.4 2.1-1.2 2.3.7 2-3.5-1.8-1.7v-3.8l1.8-1.7-2-3.5-2.3.7-2.1-1.2L14 2Z"/>
       <circle cx="12" cy="12" r="3.3"/>
@@ -165,11 +162,6 @@
       </div>
       <div class="sidebar-group" role="group" aria-labelledby="manage-label">
         <h2 class="sidebar-heading" id="manage-label">管理</h2>
-        <button type="button" class="side-item" data-tab="ignored">
-          <svg class="nav-icon" aria-hidden="true"><use href="#icon-ignored"/></svg>
-          <span class="tab-label">已忽略</span>
-          <span class="tab-count" data-tab-count="ignored">0</span>
-        </button>
         <button type="button" class="side-item" data-tab="settings">
           <svg class="nav-icon" aria-hidden="true"><use href="#icon-settings"/></svg>
           <span class="tab-label">设置</span>
@@ -199,7 +191,6 @@
         <button type="button" class="primary" id="sync-button" hidden>全部同步</button>
         <span class="sync-elapsed" id="sync-elapsed" aria-live="off" hidden></span>
         <button type="button" class="secondary" id="export-calendar">导出日历</button>
-        <button type="button" class="secondary" id="restore-ignored" hidden>恢复忽略</button>
         <button type="button" class="secondary" data-import>手动导入</button>
       </div>
       <div id="tt-actions">
@@ -444,10 +435,6 @@
     <button type="button" class="ios-tab" data-tab="grades">
       <svg class="nav-icon" aria-hidden="true"><use href="#icon-exam"/></svg>
       <span>成绩</span>
-    </button>
-    <button type="button" class="ios-tab" data-tab="ignored">
-      <svg class="nav-icon" aria-hidden="true"><use href="#icon-ignored"/></svg>
-      <span>忽略</span>
     </button>
     <button type="button" class="ios-tab" data-tab="settings">
       <svg class="nav-icon" aria-hidden="true"><use href="#icon-settings"/></svg>

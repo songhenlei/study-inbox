@@ -337,15 +337,31 @@ def test_store_and_api_online_courses_sorting_filtering_and_ignore(tmp_path, mon
     assert body["courses"][1]["items_total"] == 163
     assert body["courses"][2]["next"] is None
 
-    # 忽略一门网课后不再出现在 /api/online-courses
-    assert client.post("/api/ignore", json={"source": "chaoxing", "course": "线性代数"}, headers=headers).status_code == 200
+    # 删除一门网课后彻底移除且再次同步不会复活
+    assert client.post("/api/delete", json={"source": "chaoxing", "course": "线性代数"}, headers=headers).status_code == 200
     names_after = [c["name"] for c in client.get("/api/online-courses").json()["courses"]]
     assert names_after == ["高等数学", "国家安全教育"]
 
-    # 恢复忽略后重新出现
-    assert client.delete("/api/ignore", params={"source": "chaoxing", "course": "线性代数"}, headers=headers).status_code == 200
-    names_restored = [c["name"] for c in client.get("/api/online-courses").json()["courses"]]
-    assert names_restored == ["线性代数", "高等数学", "国家安全教育"]
+    # 模拟下次同步重新推入「线性代数」，应被屏蔽不复活
+    test_store.replace_online_courses(
+        "chaoxing",
+        [
+            {
+                "course_id": "3",
+                "name": "线性代数",
+                "clazz_id": "c3",
+                "open_url": "https://mooc1.chaoxing.com/c3",
+                "chapter_count": 6,
+                "items_total": 86,
+                "items_done": 0,
+                "chapters": [
+                    {"no": 1, "title": "线性方程组的解法", "items": [{"kind": "video", "title": "线性方程组的概念", "status": "todo", "url": "https://mooc1.chaoxing.com/l1"}]},
+                ],
+            },
+        ],
+        complete=False,
+    )
+    assert [c["name"] for c in client.get("/api/online-courses").json()["courses"]] == ["高等数学", "国家安全教育"]
 
 
 def test_sync_chaoxing_persists_online_courses(tmp_path, monkeypatch):
