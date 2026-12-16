@@ -20,42 +20,10 @@ if errorlevel 1 (
     goto failed
 )
 
-set "API_PORT=8788"
-set "WEB_PORT=8789"
-if /i "%~1"=="demo" (
-    set "API_PORT=8790"
-    set "WEB_PORT=8790"
-)
-set "HEALTH=http://127.0.0.1:%API_PORT%/api/health"
-set "WEB=http://127.0.0.1:%WEB_PORT%/web/"
-
-rem Do not open a different app or a previous copy on an occupied port.
-for %%P in (%API_PORT% %WEB_PORT%) do (
-    "%VENV_PY%" -c "import socket; socket.socket().bind(('127.0.0.1', %%P))" >nul 2>&1 || (
-        echo ERROR: Port %%P is unavailable. Close the old server and try again.
-        goto failed
-    )
-)
-
-if /i "%~1"=="demo" (
-    start "Study Inbox demo" /min "%VENV_PY%" -m server.demo
-) else (
-    start "Study Inbox API" /min "%VENV_PY%" -m uvicorn server.app:app --host 127.0.0.1 --port %API_PORT% --no-proxy-headers
-    rem Mount only web/ so the database and login files stay private.
-    start "Study Inbox Web" /min "%VENV_PY%" -c "import uvicorn; from starlette.applications import Starlette; from starlette.staticfiles import StaticFiles; app = Starlette(); app.mount('/web', StaticFiles(directory='web', html=True)); uvicorn.run(app, host='127.0.0.1', port=%WEB_PORT%, proxy_headers=False)"
-)
-
-echo Waiting for Study Inbox...
-for /l %%I in (1,1,30) do (
-    "%VENV_PY%" -c "import time, urllib.request as r; time.sleep(0.4); get = r.build_opener(r.ProxyHandler({})).open; get('%HEALTH%', timeout=1).close(); get('%WEB%', timeout=1).close()" >nul 2>&1 && goto ready
-)
-echo ERROR: Startup timed out. Check the Study Inbox server windows for errors.
-goto failed
-
-:ready
-echo API  %HEALTH%
-echo WEB  %WEB%
-start "" "%WEB%"
+set "DEMO_ARG="
+if /i "%~1"=="demo" set "DEMO_ARG=--demo"
+"%VENV_PY%" -m server.launch --open-browser %DEMO_ARG%
+if errorlevel 1 goto failed
 exit /b 0
 
 :failed
