@@ -77,14 +77,14 @@
 - **学分 (`xf`)**：这门课占的比重（如高数 5 学分、选修 1.5 学分），毕业要修满培养方案总学分。
 - **绩点 (`jd`)**：把百分制/五级制成绩换算成 0~5（或 0~4）的点数，挂科通常为 0。
 - **学分绩点 (`xfjd`)**：`学分 × 绩点`，代表这门课对总绩点的贡献。
-- **平均学分绩点 (`GPA`)**：`Σ学分绩点 / Σ学分`（加权平均），是奖学金、转专业、保研最核心的学业指标；Study Inbox 成绩页已自动计算。
+- **平均学分绩点 (`GPA`)**：`Σ学分绩点 / Σ学分`（加权平均），是奖学金、转专业、保研最核心的学业指标。**Study Inbox 不再自行计算累计/平均绩点**：只展示教务返回的单科学分/绩点/学分绩点；累计绩点、排名与总学分以学校教务系统为准（当前教务成绩查询接口只给单科字段，见 `docs/interfaces/zstu-jw.md`）。
 
 除学分绩点外，浙理工本科生涉及的其他核心「指标」及系统来源如下：
 
 | 指标 | 来源系统 | 入口（实测状态） | 是否可接 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **课程成绩 / 学分 / 绩点 (GPA)** | 正方教务系统 V-9.0 | `https://jwglxt.zstu.edu.cn/sso/jasiglogin`（CAS，`cjcx_cxXsgrcj.html`） | **已接入** | `adapters/jw.py` 已抓取 `cj`/`xf`/`jd`/`xfjd`，支持公网 IP 直连（见 `docs/interfaces/zstu-jw.md`） |
-| **体测成绩 / 体测预约 / 阳光长跑** | 浙理工体育工作系统 + 闪动校园 App | `http://tygl.zstu.edu.cn/`（CAS，`stu_ht_order`/`stu_ht_score`/`stu_sun_score`） | **部分可接** | 体测预约/成绩可直接抓（见 `docs/interfaces/zstu-sports.md`）；阳光跑平时在「闪动校园」App，内网 `stu_sun_score` 滞后至期末导入 |
+| **课程成绩 / 学分 / 绩点 (GPA)** | 正方教务系统 V-9.0 | `https://jwglxt.zstu.edu.cn/sso/jasiglogin`（CAS，`cjcx_cxXsgrcj.html`） | **已接入（仅单科官方字段）** | `adapters/jw.py` 抓 `cj`/`xf`/`jd`/`xfjd`，支持公网 IP 直连；前端只显示这些单科官方值，**不自行算累计 GPA/总学分**（见 `docs/interfaces/zstu-jw.md`） |
+| **体测成绩 / 体测预约 / 阳光长跑** | 浙理工体育工作系统 + 闪动校园 App | `http://tygl.zstu.edu.cn/`（CAS，`stu_ht_order`/`stu_ht_score`/`stu_sun_score`） | **部分可接** | 体测预约/成绩可直接抓（见 `docs/interfaces/zstu-sports.md`）；阳光跑官方 `stu_sun_score` 可只读抓取，但 2026-12-15 抓时还是 0、2026-12-16 10:39 才导入 120 公里（数据不是实时）；闪动校园 App 实时轨迹/当日进度不抓 |
 | **第二课堂学分 / 素拓分**（毕业必修） | 到梦空间 + 教务/图书馆认定 | 1) 到梦空间 App & `https://www.5idream.net/`（实测 200，首页有「登录」与「第二课堂成绩单纪念证书查询」）<br>2) 图书馆二课名单 `https://lib.zstu.edu.cn/news/newsdetail/3565`（公开 PDF）<br>3) 教务学分认定 `jwglxt` `N306010`<br>4) 校团委 `https://tw.zstu.edu.cn/`（外网 483，需校园网/零信任） | **待验证** | 依据《浙江理工大学本科生第二课堂学分管理办法》（浙理工教[2019]55号）；「图书借阅」类二课学分为各学院单学期借书量前 5% 可得 1 学分；到梦空间 PC 端是否允许学生查明细待登录后核实 |
 | **综合测评（综测）**（评奖评优依据） | 学工系统 / 网上办事大厅 | `https://xgxt.zstu.edu.cn/`（外网 483，仅限内网/零信任 `lxr.zstu.edu.cn`）<br>`https://dwxgb.zstu.edu.cn/`（外网 483）<br>`https://one.zstu.edu.cn/`（外网 200，登录跳 `sso.zstu.edu.cn`） | **需内网/零信任后评估** | 综测一般汇总智育（绩点）+ 德育/志愿/竞赛/体育加分；学工系统强依赖校园网/零信任，无法免 VPN 直连 |
 | **志愿服务时长** | 志愿汇 App / 志愿浙江 / 中国志愿服务协同平台 | 志愿汇 App；浙里办「志愿浙江」；`https://www.cvf.org.cn/xtpt/#/login`（微信扫码） | **可做 PDF 导入；网页扫码待测** | 用于二课学分与综测德育加分；志愿汇无学生 PC 网页端与公开 API |

@@ -307,7 +307,7 @@ python adapters/jw.py --cookies .cache/jw-cookies.json --out D:\harness\.tmp\jw-
 
 - `POST /api/sync/jw`：调用 `adapters/jw.py`，写入：
   - `tasks` → `store.upsert_many` + `store.prune_completed`（`prune_completed` 仅清理 `type IN ('homework', 'notice')` 的已完成过期条目，`exam` 历史永久保留）；
-  - `scores` → `store.replace_scores('jw', ...)`（入库 `gpa`/`gpa_credit`/`credit`，`/api/grades` 带出；前端课程成绩页展示单科绩点/学分绩点/学分及顶部加权平均绩点）；
+  - `scores` → `store.replace_scores('jw', ...)`（入库 `gpa`/`gpa_credit`/`credit`，`/api/grades` 带出；前端课程成绩页展示单科绩点/学分绩点/学分；**不再自行计算累计/加权平均绩点或总学分**，累计以教务系统为准）；
   - `timetable` → 非空时调用 `store.replace_timetable(rows, source='jw')`，只替换教务排课。空列表保留原课表。课程代码 `kch` 和学分 `credit` 为可选文本，保留前导零和小数位。
   - `calendar` → `store.set_calendar(...)` 写入 `meta` 表（`calendar_start`/`calendar_end`/`calendar_weeks`），课表页打开时自动读取 `/api/calendar` 定位当前周（支持「学期设置」手动覆盖与「用校历」一键恢复，超范围显示「未开学」/「学期已结束」）。
 - `GET /api/calendar`：返回 `{"start": "2026-09-14", "end": "2027-01-22", "weeks": 19, "current_week": 14}`（`current_week` 以开学周的周一为第 1 周首日按当天计算；未同步时各字段返回 `null`）。
