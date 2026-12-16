@@ -1,5 +1,7 @@
 # 浙江理工大学 信息源调研
 
+> **2026-12-15 未登录探测。** 登录后的课表、考试、成绩接口后来写在 `docs/interfaces/zstu-jw.md`，不要再按下文「待抓包」来做。教务公网直连在当天晚上起返回 HTTP 483，不能免 VPN，见 `docs/interfaces/zstu-net.md`。
+
 调研日期：2026-12-15｜方式：Playwright（系统 Edge headless，校园网零信任 VPN 环境）只读探测，未登录账号、未提交任何表单。
 
 ## 结论

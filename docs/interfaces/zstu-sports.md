@@ -1,5 +1,7 @@
 # 浙理工 跑步/闪动校园 内网替代 调研
 
+> **调研，没有适配器。** 闪动校园和体育系统都没进 `adapters/registry.py`。文中用 `zstu_net.py` 访问 `tygl.zstu.edu.cn` 是当天的抓取方法，不是「教务可以免 VPN」，也没有做成同步功能。教务公网 483 见 `docs/interfaces/zstu-net.md`。
+
 调研日期：2026-12-15｜方式：Playwright（系统 Edge headless，清除代理环境变量，校园网零信任 VPN 直连）单次 CAS 登录只读抓取 + 全网检索。凭据与原始抓取件存放在仓库外，本文档不含学号、密码、姓名或 Cookie。
 
 ## 结论
