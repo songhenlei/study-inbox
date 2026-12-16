@@ -120,14 +120,14 @@ def check_pastes(page):
         with page.expect_response(lambda r: r.url == API + '/api/tasks' and r.request.method == 'POST') as result:
             page.locator('#draft-form button').click()
         row = result.value.json()
-        assert result.value.status == 201 and row['status'] == ('todo' if due else 'unknown')
+        assert result.value.status == 201 and row['status'] == 'todo'
         print(text, '→', result.value.status, row['title'], row['type'], row['course'], row['due_at'], row['status'])
         expect(page.locator('#inbox').get_by_role('heading', name=title, exact=True)).to_be_visible()
         if i == 0:
             page.set_viewport_size({'width': 1440, 'height': 900})
-    expect(page.locator('[data-filter=unconfirmed]')).to_have_attribute('aria-checked', 'true')
+    expect(page.locator('[data-filter=unsubmitted]')).to_have_attribute('aria-checked', 'true')
     page.reload()
-    expect(page.locator('#inbox h3')).to_have_count(5)
+    expect(page.locator('#inbox h3')).to_have_count(6)
     page.locator('.side-item[data-tab=exam]').click()
     expect(page.locator('#inbox h3')).to_have_text('期末考试')
     assert len(page.request.get(API + '/api/tasks').json()) == len(cases)

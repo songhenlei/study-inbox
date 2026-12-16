@@ -179,10 +179,10 @@ def test_delete_endpoints_enforce_local_origin_protection(env_client):
 def test_frontend_two_stage_ignore_and_delete_ui():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-    # 侧栏、顶栏、移动端底栏恢复「已忽略」入口
+    # 侧栏与移动端底栏保留「已忽略」入口，顶栏已去掉重复的「恢复忽略」按钮
     assert 'data-tab="ignored"' in html
-    assert 'id="restore-ignored"' in html
-    assert "恢复忽略" in html
+    assert 'id="restore-ignored"' not in html
+    assert "恢复忽略" not in html
 
     # 主卡片只提供「忽略」/「忽略此课程」，不直接提供删除按钮
     make_card_src = js[js.index("function makeCard("):js.index("function statePanel(")]

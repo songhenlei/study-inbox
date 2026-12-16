@@ -654,6 +654,26 @@ section.task-group + section.task-group {
   font-weight: 600;
   color: #11733e;
 }
+.card-meta .exam-upcoming-badge {
+  font-size: var(--f12);
+  font-weight: 600;
+  color: var(--blue);
+  background: var(--blue-soft);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+}
+.card-meta .exam-ongoing-badge {
+  font-size: var(--f12);
+  font-weight: 600;
+  color: #b85c00;
+  background: rgba(255, 149, 0, 0.16);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+}
+.card-meta .manual-hint {
+  font-size: var(--f12);
+  color: var(--muted);
+}
 
 /* Card Actions: Blue Text "打开详情" + Gray Capsule "完成" */
 .card-actions {

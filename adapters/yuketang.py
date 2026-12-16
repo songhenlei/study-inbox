@@ -184,7 +184,8 @@ def _map_todo_item(cid: str, display: str, item: dict, now: str) -> tuple[dict |
         task_type = "homework"
         url, url_kind = _safe_detail_url(item.get("link_url"), fallback_url)
     elif raw_type == 9:
-        task_type = "homework" if any(k in name for k in HOMEWORK_TITLE_HINTS) else "notice"
+        # 课程公告（纯文字通知，并非线上作业提交通道）
+        task_type = "notice"
         url, url_kind = fallback_url, "notice"
     else:
         task_type = "homework" if any(k in name for k in HOMEWORK_TITLE_HINTS) else "course"
@@ -249,15 +250,11 @@ def _map_log_activity(cid: str, display: str, act: dict, now: str) -> tuple[dict
         finished = act.get("is_finished")
         status = "done" if finished is True else ("todo" if finished is False else "unknown")
     elif raw_type == 9:
-        # 课程公告（若标题明确为作业/报告等，归入 homework 且状态待确认，避免「已读」误判为已交作业）
-        is_hw_notice = any(k in title for k in HOMEWORK_TITLE_HINTS)
-        task_type = "homework" if is_hw_notice else "notice"
+        # 课程公告（实测「社会实践作业」为纯文字公告通知、无提交入口，固定归为 notice 并按 hasRead 判定状态）
+        task_type = "notice"
         url, url_kind = fallback_url, "notice"
         has_read = act.get("hasRead")
-        if is_hw_notice:
-            status = "todo" if has_read is False else "unknown"
-        else:
-            status = "done" if has_read is True else ("todo" if has_read is False else "unknown")
+        status = "done" if has_read is True else ("todo" if has_read is False else "unknown")
     elif raw_type == 14:
         # 课堂授课 / 签到
         task_type = "course"

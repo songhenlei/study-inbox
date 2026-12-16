@@ -290,7 +290,6 @@ let currentView = readViewFromHash();
 let currentFilter = "unsubmitted";
 let currentTab = "homework";
 let showDone = false;
-let unconfirmedExpanded = false;
 let laterExpanded = false;
 const expandedCourseDone = new Set();
 const expandedOnlineCourses = new Set();
@@ -363,8 +362,13 @@ function shortDate(deadline) {
   return String(date.getMonth() + 1).padStart(2, "0") + "." + String(date.getDate()).padStart(2, "0");
 }
 
+function shortTime(value) {
+  const date = new Date(value);
+  return String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+}
+
 function countdown(deadline, now) {
-  if (!Number.isFinite(deadline)) return "截止时间待确认";
+  if (!Number.isFinite(deadline)) return "无截止时间";
   const date = shortDate(deadline);
   const remaining = deadline - now;
   const days = Math.floor(Math.abs(remaining) / day);
@@ -372,6 +376,81 @@ function countdown(deadline, now) {
   if (remaining < 0) return date + " · 已过期 " + (days ? days + " 天" : hours ? hours + " 小时" : "不足 1 小时");
   const time = [days && days + " 天", hours && hours + " 小时"].filter(Boolean).join(" ");
   return date + " · " + (time ? "还剩 " + time : "还剩不到 1 小时");
+}
+
+function examLifecycle(task, now) {
+  // 考试生命周期规则：
+  // 1) 平台已确认完成（status=done）→ 已结束；
+  // 2) 同时有 start_at 与 due_at 且 end > start：now < start 待考，start <= now < end 正在进行，now >= end 已结束；
+  // 3) 仅有 start_at（或 due_at <= start_at）：now < start 待考，当天 23:59:59 前视为正在进行，次日 00:00 后已结束；
+  // 4) 仅有 due_at：now < due 待考，now >= due 已结束；
+  // 5) 均无时间（如教务 kssj 未公布）：直接归为待考（时间未公布），不使用「待确认」。
+  const start = timestamp(task.start_at);
+  const due = timestamp(task.due_at);
+  const hasStart = Number.isFinite(start);
+  const hasDue = Number.isFinite(due);
+  const hasRange = hasStart && hasDue && due > start;
+  const refTime = hasStart ? start : (hasDue ? due : NaN);
+
+  let phase = "upcoming";
+  if (task.status === "done") {
+    phase = "ended";
+  } else if (hasRange) {
+    if (now < start) phase = "upcoming";
+    else if (now < due) phase = "ongoing";
+    else phase = "ended";
+  } else if (hasStart) {
+    const endOfDay = new Date(start);
+    endOfDay.setHours(23, 59, 59, 999);
+    if (now < start) phase = "upcoming";
+    else if (now <= endOfDay.getTime()) phase = "ongoing";
+    else phase = "ended";
+  } else if (hasDue) {
+    phase = now < due ? "upcoming" : "ended";
+  } else {
+    phase = "upcoming";
+  }
+
+  const label = phase === "ongoing" ? "正在进行" : phase === "ended" ? "已结束" : "待考";
+  let timeText = "";
+  if (hasRange) {
+    const sameDay = shortDate(start) === shortDate(due);
+    const span = sameDay
+      ? `${shortDate(start)} ${shortTime(start)}–${shortTime(due)}`
+      : `${shortDate(start)} ${shortTime(start)} – ${shortDate(due)} ${shortTime(due)}`;
+    if (phase === "upcoming") {
+      const rem = start - now;
+      const d = Math.floor(rem / day);
+      const h = Math.floor(rem / hour) % 24;
+      const t = [d && d + " 天", h && h + " 小时"].filter(Boolean).join(" ");
+      timeText = `${span} · ${t ? "距开考 " + t : "即将开考"}`;
+    } else if (phase === "ongoing") {
+      timeText = `${span} · 进行中`;
+    } else {
+      timeText = span;
+    }
+  } else if (Number.isFinite(refTime)) {
+    if (phase === "ended") {
+      timeText = `${shortDate(refTime)} ${shortTime(refTime)}`;
+    } else if (phase === "ongoing") {
+      timeText = `${shortDate(refTime)} ${shortTime(refTime)} 开考`;
+    } else {
+      timeText = countdown(refTime, now);
+    }
+  } else if (task.due_date_hint) {
+    timeText = `${task.due_date_hint} · 具体时间未定`;
+  } else if (phase !== "ended") {
+    timeText = "时间未公布";
+  }
+
+  return {
+    phase,
+    label,
+    timeText,
+    refTime,
+    sortAt: Number.isFinite(refTime) ? refTime : Infinity,
+    isEnded: phase === "ended",
+  };
 }
 
 function httpUrl(value) {
@@ -407,60 +486,12 @@ function compareByDueAsc(a, b) {
   return (a.title || "").localeCompare(b.title || "", "zh-CN");
 }
 
-const REMOTE_LINK_NOTICE = "手机浏览器打开平台页需要先在该浏览器登录平台账号；登录态保存在电脑上，不会带到手机。也可以复制链接到 App 里打开。";
+const REMOTE_LINK_NOTICE = "手机浏览器打开平台页需要先在该浏览器登录平台账号；登录态保存在电脑上，不会带到手机。";
 
 function makeRemoteNotice() {
   const note = element("p", REMOTE_LINK_NOTICE, "remote-link-note");
   note.setAttribute("role", "note");
   return note;
-}
-
-async function copyLinkWithFallback(url) {
-  const safeUrl = httpUrl(url);
-  if (!safeUrl) return false;
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    try {
-      await navigator.clipboard.writeText(safeUrl);
-      showToast("已复制，可粘贴到 App 里打开", { type: "success", duration: 2400 });
-      return true;
-    } catch {
-      // Fall through to execCommand / prompt for HTTP LAN pages where Clipboard API is restricted.
-    }
-  }
-  try {
-    const area = document.createElement("textarea");
-    area.value = safeUrl;
-    area.setAttribute("readonly", "");
-    area.style.position = "fixed";
-    area.style.top = "-9999px";
-    area.style.left = "-9999px";
-    document.body.append(area);
-    area.focus();
-    area.select();
-    area.setSelectionRange(0, safeUrl.length);
-    const ok = document.execCommand("copy");
-    area.remove();
-    if (ok) {
-      showToast("已复制，可粘贴到 App 里打开", { type: "success", duration: 2400 });
-      return true;
-    }
-  } catch {
-    // Fall through to prompt fallback.
-  }
-  window.prompt("请长按或全选下方链接复制，粘贴到 App 里打开：", safeUrl);
-  return false;
-}
-
-function makeCopyLinkButton(url, className = "card-action card-copy-link", label = "复制链接") {
-  const btn = element("button", label, className);
-  btn.type = "button";
-  btn.dataset.copyUrl = url;
-  btn.title = "复制链接到剪贴板，可粘贴到 App 里打开";
-  btn.onclick = (event) => {
-    event.stopPropagation();
-    copyLinkWithFallback(url);
-  };
-  return btn;
 }
 
 function makeExternalControl({ label, url, platform, className, disabled = false, title = "" }) {
@@ -490,7 +521,8 @@ function makeCard(task, now, hideCourse = false) {
   card.tabIndex = 0;
   const type = Object.hasOwn(types, task.type) ? task.type : "notice";
   const body = element("div", "", "card-body");
-  const isDone = task.status === "done";
+  const examState = type === "exam" ? examLifecycle(task, now) : null;
+  const isDone = examState ? examState.isEnded : task.status === "done";
   card.classList.toggle("done", isDone);
   const source = Object.hasOwn(sources, task.source) ? sources[task.source] : task.source;
   const courseName = normalizeCourse(task.course);
@@ -509,15 +541,30 @@ function makeCard(task, now, hideCourse = false) {
   body.append(heading);
 
   const meta = element("div", "", "card-meta");
-  const deadline = timestamp(task.due_at);
-  if (isDone) {
-    meta.append(element("span", "已完成", "badge done-badge"));
+  if (examState) {
+    const badgeCls = examState.phase === "ongoing"
+      ? "badge exam-ongoing-badge"
+      : examState.phase === "ended"
+        ? "badge done-badge"
+        : "badge exam-upcoming-badge";
+    meta.append(element("span", examState.label, badgeCls));
+    if (examState.timeText) {
+      meta.append(element("span", examState.timeText, "countdown"));
+    }
+  } else {
+    const deadline = timestamp(task.due_at);
+    if (isDone) {
+      meta.append(element("span", "已完成", "badge done-badge"));
+    }
+    if (Number.isFinite(deadline) || !isDone) {
+      const dateLabel = !Number.isFinite(deadline) && task.due_date_hint
+        ? task.due_date_hint + " · 具体时间未定"
+        : countdown(deadline, now);
+      meta.append(element("span", dateLabel, "countdown" + (deadline < now && !isDone ? " overdue" : "")));
+    }
   }
-  if (Number.isFinite(deadline) || !isDone) {
-    const dateLabel = !Number.isFinite(deadline) && task.due_date_hint
-      ? task.due_date_hint + " · 时间待确认"
-      : countdown(deadline, now);
-    meta.append(element("span", dateLabel, "countdown" + (deadline < now && !isDone ? " overdue" : "")));
+  if (task.source === "manual" && !isDone) {
+    meta.append(element("span", "手动导入 · 完成后可忽略", "manual-hint"));
   }
   body.append(meta);
 
@@ -544,40 +591,7 @@ function makeCard(task, now, hideCourse = false) {
       title: navTitle,
     });
     controls.append(navEl);
-    if (isRemoteViewer && !navDisabled && url) {
-      controls.append(makeCopyLinkButton(url, "card-action card-copy-link"));
-    }
   }
-  const toggle = element("button", isDone ? "撤销" : "完成", "card-action");
-  toggle.type = "button";
-  toggle.disabled = demoMode || pendingTasks.has(task.id);
-  if (demoMode) toggle.title = "样例任务仅供预览";
-  toggle.onclick = async () => {
-    if (pendingTasks.has(task.id)) return;
-    pendingTasks.add(task.id);
-    toggle.disabled = true;
-    if (taskError) taskError.textContent = "";
-    const status = isDone ? "todo" : "done";
-    const willLeaveSlot = (!isDone && !showDone) || currentView === "course";
-    try {
-      await request(api + "/api/tasks/" + encodeURIComponent(task.id), { status }, "PATCH");
-      if (willLeaveSlot) {
-        await animateCardCollapse(card);
-      } else {
-        await animateCardSoftSwitch(card);
-      }
-      const updated = allTasks.find(item => item.id === task.id);
-      if (updated) {
-        updated.status = status;
-        saveCachedTasks(allTasks);
-      }
-    } catch (error) {
-      showToast(`《${task.title}》状态更新失败（${error.message}），请重试。`, { type: "error", duration: 3000 });
-    } finally {
-      pendingTasks.delete(task.id);
-      renderTasks(allTasks);
-    }
-  };
   const ignore = element("button", "忽略", "card-action card-ignore");
   ignore.type = "button";
   ignore.disabled = demoMode;
@@ -597,7 +611,7 @@ function makeCard(task, now, hideCourse = false) {
       showToast("忽略失败，请重试", { type: "error", duration: 2500 });
     }
   };
-  controls.append(toggle, ignore);
+  controls.append(ignore);
   content.append(controls);
 
   if (task.source_state === "needs_reauth") {
@@ -690,13 +704,13 @@ function emptyTaskPanel(hasTasks) {
     action("手动导入", "import");
     if (!hasConnected) action("导入课表", "importTimetable");
   } else {
+    const isExamTab = currentTab === "exam";
     const title = {
-      unsubmitted: "没有未交的任务",
-      week: "未来 7 天没有要交的",
-      unconfirmed: "没有待确认的任务",
-      all: "已完成的先收起来了"
-    }[currentFilter];
-    panel = statePanel(title, "切到「全部」，可以看到已完成和待确认的。", "empty");
+      unsubmitted: isExamTab ? "没有待考的考试" : "没有未交的任务",
+      week: isExamTab ? "未来 7 天没有考试" : "未来 7 天没有要交的",
+      all: isExamTab ? "已结束的考试先收起来了" : "已完成的先收起来了"
+    }[currentFilter] || "暂无事务";
+    panel = statePanel(title, isExamTab ? "切到「全部」或打开「显示已结束」，可以看到往期考试。" : "切到「全部」，可以看到已完成的任务。", "empty");
     action("查看全部事务", "resetFilter");
     if (hasConnected) action("全部同步", "syncAll");
     else action("手动导入", "import");
@@ -706,8 +720,9 @@ function emptyTaskPanel(hasTasks) {
 }
 
 function isClosedAndExpired(task, now) {
-  // 已考完的考试永久归档；截止时间已过的作业/考试（没法补）也不再显示。
-  if (task.type === "exam" && task.status === "done") return true;
+  // 考试由生命周期（待考/正在进行/已结束）统一管理，不在此丢弃；
+  // 作业/通知截止时间已过（没法补）不再展示。
+  if (task.type === "exam") return false;
   const deadline = timestamp(task.due_at);
   return Number.isFinite(deadline) && deadline < now;
 }
@@ -716,20 +731,27 @@ function visibleTasks(tasks, now) {
   return tasks.filter((task) => !isClosedAndExpired(task, now));
 }
 
-function isUnconfirmedTask(task) {
-  return task.status !== "done" && (task.status === "unknown" || !Number.isFinite(timestamp(task.due_at)));
-}
-
 function filterTasks(tasks, now) {
   if (currentTab === "course") return tasks.slice();
   const { later } = getBounds(now);
+  const isExamTab = currentTab === "exam";
   return tasks.filter((task) => {
+    if (isExamTab) {
+      const ex = examLifecycle(task, now);
+      if (currentFilter === "unsubmitted") {
+        return !ex.isEnded;
+      }
+      if (!showDone && ex.isEnded) {
+        return false;
+      }
+      if (currentFilter === "week") {
+        return Number.isFinite(ex.refTime) && ex.refTime < later;
+      }
+      return true;
+    }
     const isDone = task.status === "done";
     if (currentFilter === "unsubmitted") {
-      return task.status === "todo";
-    }
-    if (currentFilter === "unconfirmed") {
-      return isUnconfirmedTask(task);
+      return !isDone;
     }
     if (!showDone && isDone) {
       return false;
@@ -744,23 +766,34 @@ function filterTasks(tasks, now) {
 
 function updateControls(tasks, now) {
   const { later } = getBounds(now);
+  const isExamTab = currentTab === "exam";
   let doneTotal = 0;
   let unsubmittedTotal = 0;
   let weekTotal = 0;
-  let unconfirmedTotal = 0;
 
   for (const task of tasks) {
-    const isDone = task.status === "done";
-    const deadline = timestamp(task.due_at);
-    if (isDone) doneTotal++;
-    else if (task.status === "todo") unsubmittedTotal++;
-
-    if (isUnconfirmedTask(task)) {
-      unconfirmedTotal++;
-    } else if ((showDone || !isDone) && Number.isFinite(deadline) && deadline < later) {
-      weekTotal++;
+    if (isExamTab) {
+      const ex = examLifecycle(task, now);
+      if (ex.isEnded) doneTotal++;
+      else unsubmittedTotal++;
+      if ((showDone || !ex.isEnded) && Number.isFinite(ex.refTime) && ex.refTime < later) {
+        weekTotal++;
+      }
+    } else {
+      const isDone = task.status === "done";
+      const deadline = timestamp(task.due_at);
+      if (isDone) doneTotal++;
+      else unsubmittedTotal++;
+      if ((showDone || !isDone) && Number.isFinite(deadline) && deadline < later) {
+        weekTotal++;
+      }
     }
   }
+
+  const unsubLabel = filterBar.querySelector('[data-filter="unsubmitted"] .filter-label');
+  if (unsubLabel) unsubLabel.textContent = isExamTab ? "待考" : "未交";
+  const toggleDoneLabel = document.querySelector("#toggle-done-label");
+  if (toggleDoneLabel) toggleDoneLabel.textContent = isExamTab ? "显示已结束" : "显示已完成";
 
   doneCountEl.textContent = String(doneTotal);
   toggleDone.checked = showDone;
@@ -768,8 +801,7 @@ function updateControls(tasks, now) {
   const counts = {
     all: tasks.length,
     unsubmitted: unsubmittedTotal,
-    week: weekTotal,
-    unconfirmed: unconfirmedTotal
+    week: weekTotal
   };
 
   for (const btn of filterBar.querySelectorAll("[data-filter]")) {
@@ -792,15 +824,29 @@ function updateControls(tasks, now) {
 
 function renderTimeView(filtered, now) {
   const { tomorrow, later } = getBounds(now);
-  const groups = [
-    { key: "today", name: "今天", items: [] },
-    { key: "week", name: "7 天内", items: [] },
-    { key: "later", name: "更晚", items: [] },
-    { key: "unconfirmed", name: "待确认", items: [] },
-    { key: "done", name: "已完成", items: [] }
-  ];
+  const isExamTab = currentTab === "exam";
+  const groups = isExamTab
+    ? [
+      { key: "ongoing", name: "正在进行", items: [] },
+      { key: "upcoming", name: "待考", items: [] },
+      { key: "ended", name: "已结束", items: [] }
+    ]
+    : [
+      { key: "today", name: "今天", items: [] },
+      { key: "week", name: "7 天内", items: [] },
+      { key: "later", name: "更晚", items: [] },
+      { key: "nodue", name: "无截止时间", items: [] },
+      { key: "done", name: "已完成", items: [] }
+    ];
 
   for (const task of filtered) {
+    if (isExamTab) {
+      const ex = examLifecycle(task, now);
+      if (ex.phase === "ongoing") groups[0].items.push(task);
+      else if (ex.phase === "upcoming") groups[1].items.push(task);
+      else groups[2].items.push(task);
+      continue;
+    }
     const deadline = timestamp(task.due_at);
     if (!Number.isFinite(deadline)) {
       if (task.status === "done") groups[4].items.push(task);
@@ -816,64 +862,49 @@ function renderTimeView(filtered, now) {
   for (const group of groups) {
     const { key, name, items } = group;
     if (!items.length) continue;
-    items.sort(compareByDueAsc);
+    if (isExamTab) {
+      items.sort((a, b) => {
+        const ea = examLifecycle(a, now).sortAt;
+        const eb = examLifecycle(b, now).sortAt;
+        if (ea !== eb) return ea - eb;
+        return (a.title || "").localeCompare(b.title || "", "zh-CN");
+      });
+    } else {
+      items.sort(compareByDueAsc);
+    }
 
     const section = element("section", "", "task-group group-" + key);
+    section.append(element("h2", `${name} · ${items.length}`, "group-heading"));
 
-    if (key === "unconfirmed" && currentFilter !== "unconfirmed") {
-      const heading = element("h2", "", "group-heading collapsible");
-      const toggle = element("button", "", "group-toggle");
-      toggle.type = "button";
-      toggle.dataset.toggleGroup = "unconfirmed";
-      toggle.setAttribute("aria-expanded", String(unconfirmedExpanded));
-      toggle.setAttribute("aria-controls", "group-unconfirmed-list");
-      toggle.append(
-        element("span", "▸", "chevron"),
-        element("span", `${name} · ${items.length} 条`, "group-title"),
-        element("span", unconfirmedExpanded ? "收起" : "点击展开", "toggle-hint")
-      );
-      heading.append(toggle);
-      section.append(heading);
+    const list = element("div", "", "card-list");
+    const priorVisible = visibleCardsSoFar;
+    const previewLimit = Math.min(LATER_PREVIEW_MAX, Math.max(0, FIRST_SCREEN_LIMIT - priorVisible));
+    const shouldCapLater = key === "later" && currentFilter === "unsubmitted" && !laterExpanded;
+    const cap = shouldCapLater ? previewLimit : items.length;
+    const hiddenCount = shouldCapLater && items.length > cap ? items.length - cap : 0;
 
-      const list = element("div", "", "card-list");
-      list.id = "group-unconfirmed-list";
-      list.hidden = !unconfirmedExpanded;
-      for (const task of items) list.append(makeCard(task, now));
-      section.append(list);
-    } else {
-      const titleText = key === "unconfirmed" ? `${name} · ${items.length} 条` : `${name} · ${items.length}`;
-      section.append(element("h2", titleText, "group-heading"));
-
-      const list = element("div", "", "card-list");
-      const priorVisible = visibleCardsSoFar;
-      const previewLimit = Math.min(LATER_PREVIEW_MAX, Math.max(0, FIRST_SCREEN_LIMIT - priorVisible));
-      const shouldCapLater = key === "later" && currentFilter === "unsubmitted" && !laterExpanded;
-      const cap = shouldCapLater ? previewLimit : items.length;
-      const hiddenCount = shouldCapLater && items.length > cap ? items.length - cap : 0;
-
-      for (let i = 0; i < items.length; i++) {
-        const card = makeCard(items[i], now);
-        if (hiddenCount > 0 && i >= cap) {
-          card.hidden = true;
-          card.dataset.laterOverflow = "true";
-        } else {
-          visibleCardsSoFar++;
-        }
-        list.append(card);
+    for (let i = 0; i < items.length; i++) {
+      const card = makeCard(items[i], now);
+      if (hiddenCount > 0 && i >= cap) {
+        card.hidden = true;
+        card.dataset.laterOverflow = "true";
+      } else {
+        visibleCardsSoFar++;
       }
-      section.append(list);
+      list.append(card);
+    }
+    section.append(list);
 
-      if (hiddenCount > 0) {
-        const more = element("button", `展开其余 ${hiddenCount} 条`, "more-btn");
-        more.type = "button";
-        more.dataset.toggleLater = "expand";
-        section.append(more);
-      } else if (key === "later" && currentFilter === "unsubmitted" && laterExpanded && items.length > previewLimit) {
-        const less = element("button", "收起部分更晚事务", "more-btn");
-        less.type = "button";
-        less.dataset.toggleLater = "collapse";
-        section.append(less);
-      }
+    if (hiddenCount > 0) {
+      const more = element("button", `展开其余 ${hiddenCount} 条`, "more-btn");
+      more.type = "button";
+      more.dataset.toggleLater = "expand";
+      section.append(more);
+    } else if (key === "later" && currentFilter === "unsubmitted" && laterExpanded && items.length > previewLimit) {
+      const less = element("button", "收起部分更晚事务", "more-btn");
+      less.type = "button";
+      less.dataset.toggleLater = "collapse";
+      section.append(less);
     }
 
     fragment.append(section);
@@ -1056,9 +1087,6 @@ function renderOnlineCoursesPanel() {
         disabled: serverDemo || !nextUrl,
       });
       nextActions.append(goEl);
-      if (isRemoteViewer && !serverDemo && nextUrl) {
-        nextActions.append(makeCopyLinkButton(nextUrl, "secondary online-copy-btn"));
-      }
       nextRow.append(nextInfo, nextActions);
       mainCol.append(nextRow);
     } else {
@@ -1074,9 +1102,6 @@ function renderOnlineCoursesPanel() {
           disabled: serverDemo,
         });
         doneActions.append(openEl);
-        if (isRemoteViewer && !serverDemo) {
-          doneActions.append(makeCopyLinkButton(openUrl, "secondary online-copy-btn"));
-        }
         doneRow.append(doneActions);
       }
       mainCol.append(doneRow);
@@ -1149,7 +1174,7 @@ function renderOnlineCoursesPanel() {
             disabled: serverDemo || !itUrl,
             title: label,
           });
-          const stText = it.status === "done" ? "已完成" : it.status === "todo" ? "未完成" : "待确认";
+          const stText = it.status === "done" ? "已完成" : "未完成";
           li.append(dot, kindBadge, itemEl, element("span", stText, "online-item-status"));
           chList.append(li);
         }
@@ -1189,6 +1214,8 @@ function renderCourseOverview(all, now) {
 }
 
 function renderCourseView(all, filtered, now) {
+  const isExamTab = currentTab === "exam";
+  const isDoneTask = (t) => (isExamTab ? examLifecycle(t, now).isEnded : t.status === "done");
   const fullTotals = new Map();
   for (const task of all) {
     const name = normalizeCourse(task.course);
@@ -1198,7 +1225,7 @@ function renderCourseView(all, filtered, now) {
       fullTotals.set(name, stat);
     }
     stat.total++;
-    if (task.status === "todo") stat.unsubmitted++;
+    if (!isDoneTask(task)) stat.unsubmitted++;
   }
 
   const courseMap = new Map();
@@ -1209,11 +1236,11 @@ function renderCourseView(all, filtered, now) {
       group = { name, active: [], done: [], nearestActiveDue: Infinity, nearestAnyDue: Infinity };
       courseMap.set(name, group);
     }
-    const deadline = timestamp(task.due_at);
+    const deadline = isExamTab ? examLifecycle(task, now).refTime : timestamp(task.due_at);
     if (Number.isFinite(deadline) && deadline < group.nearestAnyDue) {
       group.nearestAnyDue = deadline;
     }
-    if (task.status === "done") {
+    if (isDoneTask(task)) {
       group.done.push(task);
     } else {
       group.active.push(task);
@@ -1251,7 +1278,7 @@ function renderCourseView(all, filtered, now) {
     section.dataset.course = course.name;
     const heading = element("h2", "", "group-heading heading-row");
     applyCourseColors(heading, courseIdentity(course.name));
-    heading.append(courseChip(course.name), element("span", `未交 ${course.unsubmittedCount} / 共 ${course.totalCount}`));
+    heading.append(courseChip(course.name), element("span", `${isExamTab ? "待考" : "未交"} ${course.unsubmittedCount} / 共 ${course.totalCount}`));
     const firstTask = course.active[0] || course.done[0];
     if (firstTask) {
       const ign = element("button", "忽略此课程", "course-ignore");
@@ -1294,7 +1321,7 @@ function renderCourseView(all, filtered, now) {
       toggle.setAttribute("aria-controls", listId);
       toggle.append(
         element("span", "▸", "chevron"),
-        element("span", `已完成 · ${course.done.length} 条`, "group-title"),
+        element("span", `${isExamTab ? "已结束" : "已完成"} · ${course.done.length} 条`, "group-title"),
         element("span", expanded ? "收起" : "点击展开", "toggle-hint")
       );
       doneWrap.append(toggle);
@@ -1939,64 +1966,19 @@ function enqueueSync(items, silent = false) {
 }
 syncButton.onclick = () => enqueueSync(connected());
 
-const restoreIgnoredBtn = document.querySelector("#restore-ignored");
 async function refreshIgnoredButton() {
   try {
     const res = await request(api + "/api/ignore");
     const data = await res.json();
     const n = (data.items || []).length;
     ignoredItems = data.items || [];
-    if (restoreIgnoredBtn) {
-      restoreIgnoredBtn.hidden = n === 0;
-      restoreIgnoredBtn.textContent = `恢复忽略 (${n})`;
-    }
     setTabCount("ignored", n);
     if (currentTab === "ignored") renderIgnoredPanel();
   } catch {
-    if (restoreIgnoredBtn) restoreIgnoredBtn.hidden = true;
     if (currentTab === "ignored") {
       showToast("已忽略列表没有读到，请稍后重试。", { type: "error", duration: 3000 });
     }
   }
-}
-if (restoreIgnoredBtn) {
-  restoreIgnoredBtn.onclick = async () => {
-    if (restoreIgnoredBtn.disabled) return;
-    let items;
-    try {
-      const res = await request(api + "/api/ignore");
-      items = (await res.json()).items || [];
-    } catch {
-      showToast("已忽略列表没有读到，请稍后重试。", { type: "error", duration: 3000 });
-      return;
-    }
-    if (!items.length) return;
-    if (!window.confirm(`恢复 ${items.length} 条被忽略的课程/作业？`)) return;
-    restoreIgnoredBtn.disabled = true;
-    restoreIgnoredBtn.textContent = "恢复中…";
-    restoreIgnoredBtn.setAttribute("aria-busy", "true");
-    try {
-      await Promise.all(items.map(async (it) => {
-        const params = new URLSearchParams();
-        if (it.kind === "task") {
-          params.set("task_id", it.ref);
-        } else {
-          const [source, ...rest] = it.ref.split("|");
-          params.set("source", source);
-          params.set("course", rest.join("|"));
-        }
-        const res = await fetch(api + "/api/ignore?" + params.toString(), { method: "DELETE" });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-      }));
-      showToast("已恢复 " + items.length + " 条", { type: "success", duration: 2200 });
-      await loadTasks();
-    } catch {
-      showToast("恢复失败，请重试。", { type: "error", duration: 3000 });
-    } finally {
-      restoreIgnoredBtn.disabled = false;
-      restoreIgnoredBtn.removeAttribute("aria-busy");
-    }
-  };
 }
 
 // 后台静默同步：每 5 分钟一次，不碰按钮、不弹 toast；数据没变时 renderTasks 会跳过重绘
@@ -2147,7 +2129,7 @@ function setTabCount(tab, count) {
 function updateTabCounts(all, now = Date.now()) {
   const alive = visibleTasks(all, now);
   const homework = alive.filter((t) => t.type === "homework" || t.type === "notice").length;
-  const exam = alive.filter((t) => t.type === "exam").length;
+  const exam = all.filter((t) => t.type === "exam" && !examLifecycle(t, now).isEnded).length;
   setTabCount("homework", homework);
   setTabCount("exam", exam);
   setTabCount("course", onlineCoursesCache.length);
@@ -2245,17 +2227,6 @@ inbox.addEventListener("click", async (event) => {
   if (openBtn && !openBtn.disabled) {
     event.stopPropagation();
     await openExternalUrl(openBtn.dataset.openPlatform, openBtn.dataset.openUrl);
-    return;
-  }
-
-  const groupBtn = event.target.closest("[data-toggle-group='unconfirmed']");
-  if (groupBtn) {
-    unconfirmedExpanded = !unconfirmedExpanded;
-    groupBtn.setAttribute("aria-expanded", String(unconfirmedExpanded));
-    const list = document.querySelector("#group-unconfirmed-list");
-    if (list) list.hidden = !unconfirmedExpanded;
-    const hint = groupBtn.querySelector(".toggle-hint");
-    if (hint) hint.textContent = unconfirmedExpanded ? "收起" : "点击展开";
     return;
   }
 
@@ -2417,7 +2388,7 @@ draftForm.addEventListener("submit", async (event) => {
       type: draftType.value,
       course: draftCourse.value.trim() || null,
       due_at,
-      status: due_at ? "todo" : "unknown",
+      status: "todo",
     };
     let response;
     try {
@@ -2426,8 +2397,8 @@ draftForm.addEventListener("submit", async (event) => {
       if (error.status !== 409 || error.detail?.code !== "manual_deadline_conflict") throw error;
       if (session !== importSession || !dialog.open) return;
       const { due_at: originalTime, due_date_hint: originalDate } = error.detail;
-      const previous = originalTime?.replace("T", " ") ?? originalDate ?? "时间待确认";
-      const next = date?.replace("T", " ") || fields.due_date_hint || "时间待确认";
+      const previous = originalTime?.replace("T", " ") ?? originalDate ?? "无截止时间";
+      const next = date?.replace("T", " ") || fields.due_date_hint || "无截止时间";
       if (!window.confirm("已有一条同名事项。把截止时间从「" + previous + "」改为「" + next + "」？")) {
         setMessage("未覆盖原来的截止时间。");
         return;
@@ -2440,8 +2411,7 @@ draftForm.addEventListener("submit", async (event) => {
     if (session === importSession) {
       dialog.close();
       setTab(task.type === "exam" ? "exam" : "homework");
-      if (!due_at) currentFilter = "unconfirmed";
-      else if (!filterTasks([task], Date.now()).length) currentFilter = "unsubmitted";
+      if (!filterTasks([task], Date.now()).length) currentFilter = "unsubmitted";
       showToast(`已添加「${title}」`, { type: "success", duration: 2500 });
     }
     await loadTasks().catch(showLoadFailure);
