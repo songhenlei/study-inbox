@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timedelta, timezone
 import os
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -32,7 +33,7 @@ def add_allowed_routes(context, origin):
         approved = (
             req.method == "GET"
             and (url.path.startswith("/web/") or url.path.startswith("/api/"))
-        ) or (req.method == "POST" and url.path in {"/api/import/paste", "/api/tasks"})
+        ) or (req.method == "POST" and url.path in {"/api/import/paste", "/api/import/tasks-json", "/api/tasks"})
         # Do not click, log into, sync, or open external platforms, even if the
         # application tries to do so automatically owing to a regression.
         excluded = url.path == "/api/open" or url.path.startswith(("/api/login/", "/api/sync/"))
@@ -118,6 +119,22 @@ def run(browser, api, download_dir):
         assert ics.startswith(b"BEGIN:VCALENDAR\r\n")
         assert f"DTSTART;TZID=Asia/Shanghai:{tomorrow:%Y%m%d}T231000\r\n".encode() in ics
         assert task_name.encode() in ics
+        # The UI must preview without writing and only import after confirmation.
+        page.locator(".header-actions [data-import]").click()
+        dialog.get_by_text("从本地 JSON 批量导入", exact=True).click()
+        batch_name = "离线 JSON 批量导入测试"
+        fixture = [{"source": "manual", "type": "homework", "title": batch_name, "due_date_hint": date_only}]
+        dialog.locator("#batch-file").set_input_files({
+            "name": "synthetic.json", "mimeType": "application/json",
+            "buffer": json.dumps(fixture, ensure_ascii=False).encode(),
+        })
+        dialog.get_by_role("button", name="预览批量导入").click()
+        expect(dialog.locator("#batch-message")).to_contain_text("可新增 1 条")
+        assert not any(row["title"] == batch_name for row in api.json("GET", "/api/tasks"))
+        dialog.get_by_role("button", name="确认导入新事项").click()
+        expect(dialog.locator("#batch-message")).to_contain_text("已新增 1 条")
+        dialog.get_by_role("button", name="关闭", exact=True).click()
+        expect(page.get_by_role("heading", name=batch_name, exact=True)).to_be_visible()
         assert page.evaluate("localStorage.getItem('study-inbox:last-tasks')") is None
         assert not blocked, blocked
         assert not page_errors, page_errors
@@ -148,7 +165,7 @@ def main():
         finally:
             browser.close()
     print("PASS Chromium: synthetic banner, paste date-only, reject then confirm deadline change, "
-          "one task, ICS download, no persistent demo cache or nonlocal requests")
+          "one task, ICS download, batch preview/apply, no persistent demo cache or nonlocal requests")
 
 
 if __name__ == "__main__":

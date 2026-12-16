@@ -82,6 +82,12 @@ const dialog = document.querySelector("#import-dialog");
 const parseForm = document.querySelector("#parse-form");
 const draftForm = document.querySelector("#draft-form");
 const pasteText = document.querySelector("#paste-text");
+const batchPanel = document.querySelector("#native-batch");
+const batchFile = document.querySelector("#batch-file");
+const batchPreview = document.querySelector("#batch-preview");
+const batchApply = document.querySelector("#batch-apply");
+const batchMessage = document.querySelector("#batch-message");
+let batchDraft = null;
 const draftTitle = document.querySelector("#draft-title");
 const draftCourse = document.querySelector("#draft-course");
 const draftType = document.querySelector("#draft-type");
@@ -2152,6 +2158,7 @@ async function loadTasks() {
     // 首屏优先拉取核心 /api/tasks 并立刻渲染，再异步补齐侧栏角标计数，减少首屏请求争抢。
     const response = await request(api + "/api/tasks");
     serverDemo = response.headers.get("X-Study-Inbox-Demo") === "1";
+    if (batchPanel) batchPanel.hidden = response.headers.get("X-Study-Inbox-Native") !== "1" || isRemoteViewer;
     const tasks = await taskList(response);
     allTasks = tasks;
     demoMode = false;
@@ -2392,6 +2399,81 @@ document.addEventListener("click", (event) => {
 document.querySelector("#close-import").addEventListener("click", () => {
   dialog.close();
 });
+
+function resetBatch() {
+  batchDraft = null;
+  if (!batchPanel) return;
+  batchFile.value = "";
+  batchApply.hidden = true;
+  batchMessage.textContent = "";
+}
+
+function showBatchSummary(result, preview) {
+  const added = preview ? result.would_add : result.added;
+  const parts = [preview ? `可新增 ${added} 条` : `已新增 ${added} 条`];
+  if (result.unchanged) parts.push(`已有相同事项 ${result.unchanged} 条`);
+  if (result.conflict_rows?.length) {
+    const rows = result.conflict_rows.slice(0, 8).join("、");
+    parts.push(`有差异但未覆盖 ${result.conflict_rows.length} 条（第 ${rows}${result.conflict_rows.length > 8 ? " 等" : ""}条）`);
+  }
+  if (result.permanently_deleted) parts.push(`跳过已彻底删除 ${result.permanently_deleted} 条`);
+  if (result.links_omitted) parts.push(`未导入 ${result.links_omitted} 个链接`);
+  batchMessage.textContent = parts.join("；") + "。";
+}
+
+async function submitBatch(mode) {
+  if (batchPanel.hidden || busy) return;
+  const session = importSession;
+  const preview = mode === "preview";
+  batchApply.hidden = true;
+  setBusy(true);
+  batchFile.disabled = batchPreview.disabled = batchApply.disabled = true;
+  try {
+    let tasks = batchDraft;
+    if (preview) {
+      batchDraft = null;
+      const file = batchFile.files?.[0];
+      if (!file || file.size > 2 * 1024 * 1024) throw new Error("请选择不超过 2 MB 的本地 JSON 文件。");
+      const decoded = JSON.parse(await file.text());
+      tasks = Array.isArray(decoded) ? decoded : decoded?.tasks;
+      if (!Array.isArray(tasks) || !tasks.length || tasks.length > 1000) {
+        throw new Error("JSON 需包含 1–1000 条任务。");
+      }
+    }
+    if (!tasks || session !== importSession || !dialog.open) return;
+    const response = await fetch(api + "/api/import/tasks-json", {
+      method: "POST", cache: "no-store", signal: AbortSignal.timeout(8000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, tasks }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "导入失败，请稍后重试。");
+    if (session === importSession && dialog.open) {
+      showBatchSummary(result, preview);
+      batchDraft = preview && result.would_add > 0 ? tasks : null;
+      batchApply.hidden = !batchDraft;
+    }
+    if (!preview) await loadTasks().catch(showLoadFailure);
+  } catch (error) {
+    if (session === importSession && dialog.open) {
+      batchMessage.textContent = error instanceof SyntaxError ? "文件需要是合法 JSON。" : error.message;
+    }
+  } finally {
+    if (session === importSession) setBusy(false);
+    batchFile.disabled = batchPreview.disabled = batchApply.disabled = false;
+  }
+}
+
+if (batchPanel) {
+  batchPreview.addEventListener("click", () => submitBatch("preview"));
+  batchApply.addEventListener("click", () => submitBatch("apply"));
+  batchFile.addEventListener("change", () => {
+    batchDraft = null;
+    batchApply.hidden = true;
+    batchMessage.textContent = "";
+  });
+  dialog.addEventListener("close", resetBatch);
+}
 
 pasteText.addEventListener("input", () => {
   clearDraft();
