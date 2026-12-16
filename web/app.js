@@ -420,11 +420,7 @@ function examLifecycle(task, now) {
       ? `${shortDate(start)} ${shortTime(start)}–${shortTime(due)}`
       : `${shortDate(start)} ${shortTime(start)} – ${shortDate(due)} ${shortTime(due)}`;
     if (phase === "upcoming") {
-      const rem = start - now;
-      const d = Math.floor(rem / day);
-      const h = Math.floor(rem / hour) % 24;
-      const t = [d && d + " 天", h && h + " 小时"].filter(Boolean).join(" ");
-      timeText = `${span} · ${t ? "距开考 " + t : "即将开考"}`;
+      timeText = `${span} · 未开考`;
     } else if (phase === "ongoing") {
       timeText = `${span} · 进行中`;
     } else {
@@ -436,7 +432,9 @@ function examLifecycle(task, now) {
     } else if (phase === "ongoing") {
       timeText = `${shortDate(refTime)} ${shortTime(refTime)} 开考`;
     } else {
-      timeText = countdown(refTime, now);
+      timeText = hasStart
+        ? `${shortDate(refTime)} ${shortTime(refTime)} 开考`
+        : `${shortDate(refTime)} ${shortTime(refTime)} 截止 · 未开考`;
     }
   } else if (task.due_date_hint) {
     timeText = `${task.due_date_hint} · 具体时间未定`;
