@@ -185,7 +185,7 @@ console.log(JSON.stringify({
 }));
 """
     )
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     res = json.loads(proc.stdout.strip())
     assert res == {"loopback": True, "localhost": True, "lan": False, "ts": False}
 
@@ -230,7 +230,7 @@ const localEl = makeExternalControl({ label: "去完成", url: "https://mooc1.ch
 console.log(JSON.stringify({ remoteEl, localEl }));
 """
     )
-    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     res = json.loads(proc.stdout.strip())
     assert res["remoteEl"]["tag"] == "a"
     assert res["remoteEl"]["href"] == "https://mooc1.chaoxing.com/a"
