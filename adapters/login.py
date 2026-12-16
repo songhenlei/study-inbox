@@ -36,9 +36,10 @@ PLATFORMS = {
     },
     "mooc": {
         "url": "https://www.icourse163.org/member/login.htm",
-        # P_INFO 才是登录后才有的用户票据；NTESSTUDYSI 匿名会话也会发，不能当判据
-        "cookies": ("P_INFO",),
-        "home": "https://www.icourse163.org/",
+        # App 扫码登录后可能无 P_INFO，实际鉴权票据为 STUDY_SESS / STUDY_INFO；
+        # 匿名登录页 URL 本身也以 icourse163.org/ 开头，故不设宽泛 home 前缀，改以鉴权 cookie 判据。
+        "cookies": ("STUDY_SESS", "STUDY_INFO", "P_INFO"),
+        "home": "",
     },
     "yiban": {
         "url": "https://www.yiban.cn/login",
@@ -99,7 +100,8 @@ def main() -> int:
                 if set(cfg["cookies"]) & names:
                     ok = True
                     break
-                if page.url.startswith(cfg["home"].split("?")[0]):
+                home_prefix = cfg["home"].split("?")[0]
+                if home_prefix and page.url.startswith(home_prefix):
                     ok = True
                     break
             except Exception:
