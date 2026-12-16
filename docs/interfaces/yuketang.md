@@ -13,26 +13,29 @@
 | 用途 | 接口 | 返回 |
 |---|---|---|
 | 用户信息 | `GET /v2/api/web/userinfo` | 姓名、学号、user_id |
-| 课程列表 | `GET /v2/api/web/courses/list?identity=1` | `data.list`（本账号为空） |
+| 课程列表 | `GET /v2/api/web/courses/list?identity=2` | `data.list`（学生视角为 `identity=2`，共 18 门；`identity=1` 为教师视角） |
 | 待考考试 | `GET /api/v3/classroom/on-lesson-upcoming-exam` | `data.onLessonClassrooms` / `data.upcomingExam` |
 | 基础信息 | `GET /api/v3/user/basic-info` | 用户资料 |
+| 课堂 SKU | `GET /c27/online_courseware/course/classroom/{cid}/0/sku_list/?term=latest&uv_id=2962&classroom_id={cid}` | `data.data_list[].sku_id`（需 `xtbz: ykt`、`xt-agent: web`、`classroom-id` 等课堂请求头） |
+| 未完成待办 | `GET /c27/online_courseware/course/classroom/{cid}/{sku}/todo_list/?client_type=web` | `data.result[]`（`name`、`type`、`link_url`、`score_deadline_ts`） |
+| 学习日志 | `GET /v2/api/web/logs/learn/{cid}?actype=-1&page=0&offset=50&sort=-1` | `data.activities[]`（课堂/公告/作业/试卷活动） |
+| 慕课章节树 | `GET /mooc-api/v1/lms/learn/course/chapter?cid={cid}&sign={sku}` | `data.course_chapter[].section_leaf_list[]`（含 `id`、`name`、`leaf_type`） |
+| 章节完成进度 | `GET /mooc-api/v1/lms/learn/course/schedule?cid={cid}&sign={sku}` | `data.leaf_schedules`（`{leaf_id: 0|1}`） |
 
-`identity=0` 会报 400000（取值非法），学生视角固定为 1。
+### 慕课章节 `leaf_type` 与网课页映射（2026-12-16 实测）
 
-## 当前限制
-
-- 本账号在雨课堂上**没有课程**，`courses/list` 返回空数组，因此：
-  - 无法确认真实的**作业/课件/测验**接口路径（需要进到课程页才会发请求）
-  - 目前适配器只接了「待考考试」，课程列表留作后续
-- 雨课堂的作业多在课程页里，且部分功能偏微信端；网页版能看，但接口要进课程后抓。
+- `leaf_type = 0` → 视频（`kind="video"`，深链 `/v2/web/xcloud/video-student/{cid}/{leaf_id}`）
+- `leaf_type ∈ {4, 5, 6}` → 习题/测验/试卷（`kind="quiz"`，深链给课程主页 `/v2/web/studentLog/{cid}?university_id=2962&platform_id=3`，不直接进作答页）
+- `leaf_type = 8` → 课堂 PPT / 授课课件（**忽略**，不计入视频/章节测验网课）
+- **实测结果（2026-12-16）**：当前学生账号 18 门雨课堂课程中，仅 2 门（`中国近现代史纲要`、`思想道德与法治`）有 `course_chapter` 数据，且全部为 `leaf_type=8`（课堂 PPT），无视频或章节测验，因此 `online_courses` 实测产出 **0 门**（按规则自动排除，不编造）。
 
 ## 适配器现状
 
 `adapters/yuketang.py`：
 
-- `sync()` 拉 `upcomingExam`，映射为 `type=exam`、`url_kind=notice`（不直接进考场，避免一打开就开始计时）
-- 没有课程时返回空数组，不报错
-- 等账号里出现雨课堂课程后，再补作业接口
+- `sync()` 输出 `{"tasks": [...], "scores": [...], "online_courses": [...], "online_courses_complete": true}`
+- 仅将含 `leaf_type ∈ {0, 4, 5, 6}` 的课堂写入 `online_courses` 并挑选最靠前未完成项 `next`
+- 严格只读：不播放视频、不签到、不提交作业、不进入作答页
 
 ## 接上之后怎么用
 

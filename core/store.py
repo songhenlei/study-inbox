@@ -107,6 +107,128 @@ def _score_fields(row) -> dict | None:
     }
 
 
+def pick_next_online_item(chapters: list[dict]) -> dict | None:
+    """按章节序号升序、章内顺序挑选最靠前的未完成视频或章节测验。"""
+    ordered = sorted(chapters, key=lambda ch: int(ch.get('no') or 0))
+    fallback_unknown: dict | None = None
+    for ch in ordered:
+        ch_no = int(ch.get('no') or 0)
+        ch_title = str(ch.get('title') or '').strip()
+        for item in ch.get('items') or []:
+            kind = item.get('kind')
+            if kind not in ('video', 'quiz'):
+                continue
+            status = item.get('status')
+            if status == 'todo':
+                nxt = {
+                    'chapter_no': ch_no,
+                    'chapter_title': ch_title,
+                    'kind': kind,
+                    'title': str(item.get('title') or '').strip(),
+                    'status': 'todo',
+                    'url': item.get('url') or None,
+                }
+                if item.get('section_no'):
+                    nxt['section_no'] = str(item['section_no'])
+                if item.get('section_title'):
+                    nxt['section_title'] = str(item['section_title'])
+                return nxt
+            if status == 'unknown' and fallback_unknown is None:
+                fallback_unknown = {
+                    'chapter_no': ch_no,
+                    'chapter_title': ch_title,
+                    'kind': kind,
+                    'title': str(item.get('title') or '').strip(),
+                    'status': 'unknown',
+                    'url': item.get('url') or None,
+                }
+                if item.get('section_no'):
+                    fallback_unknown['section_no'] = str(item['section_no'])
+                if item.get('section_title'):
+                    fallback_unknown['section_title'] = str(item['section_title'])
+    return fallback_unknown
+
+
+def _normalize_online_course(source: str, row: dict) -> dict | None:
+    """校验并规范化一门网课；只保留含视频或章节测验的课程。"""
+    if not isinstance(row, dict):
+        return None
+    course_id = str(row.get('course_id') or '').strip()
+    name = str(row.get('name') or '').strip()
+    if not course_id or not name:
+        return None
+    raw_chapters = row.get('chapters')
+    if not isinstance(raw_chapters, list):
+        return None
+    chapters: list[dict] = []
+    items_total = 0
+    items_done = 0
+    for idx, ch in enumerate(raw_chapters, 1):
+        if not isinstance(ch, dict):
+            continue
+        try:
+            ch_no = int(ch.get('no')) if ch.get('no') is not None else idx
+        except (TypeError, ValueError):
+            ch_no = idx
+        ch_title = str(ch.get('title') or '').strip() or f'第 {ch_no} 章'
+        valid_items: list[dict] = []
+        for it in ch.get('items') or []:
+            if not isinstance(it, dict):
+                continue
+            kind = it.get('kind')
+            if kind not in ('video', 'quiz'):
+                continue
+            status = it.get('status') if it.get('status') in ('todo', 'done', 'unknown') else 'unknown'
+            title = str(it.get('title') or '').strip() or ('视频' if kind == 'video' else '章节测验')
+            url = str(it.get('url') or '').strip() or None
+            entry = {'kind': kind, 'title': title, 'status': status, 'url': url}
+            if it.get('section_no'):
+                entry['section_no'] = str(it['section_no']).strip()
+            if it.get('section_title'):
+                entry['section_title'] = str(it['section_title']).strip()
+            valid_items.append(entry)
+            items_total += 1
+            if status == 'done':
+                items_done += 1
+        if valid_items:
+            chapters.append({'no': ch_no, 'title': ch_title, 'items': valid_items})
+    if items_total == 0:
+        return None
+    chapters.sort(key=lambda ch: ch['no'])
+    # 若平台目录页提供了更精确的任务点总数（如单小节内含多个视频任务点），保留之。
+    try:
+        raw_total = int(row.get('items_total') or 0)
+    except (TypeError, ValueError):
+        raw_total = 0
+    try:
+        raw_done = int(row.get('items_done')) if row.get('items_done') is not None else None
+    except (TypeError, ValueError):
+        raw_done = None
+    if raw_total > 0 and raw_done is not None and 0 <= raw_done <= raw_total:
+        items_total = raw_total
+        items_done = raw_done
+    try:
+        raw_ch_count = int(row.get('chapter_count') or 0)
+    except (TypeError, ValueError):
+        raw_ch_count = 0
+    chapter_count = max(raw_ch_count, len(chapters))
+    nxt = pick_next_online_item(chapters)
+    out = {
+        'source': source,
+        'course_id': course_id,
+        'name': name,
+        'clazz_id': str(row.get('clazz_id') or '').strip() or None,
+        'enc': str(row.get('enc') or '').strip() or None,
+        'open_url': str(row.get('open_url') or '').strip() or None,
+        'chapter_count': chapter_count,
+        'items_total': items_total,
+        'items_done': items_done,
+        'next': nxt,
+        'chapters': chapters,
+    }
+    return out
+
+
 class Store:
     def __init__(self, path):
         self.path = str(path)
@@ -147,6 +269,14 @@ class Store:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            )''')
+            db.execute('''CREATE TABLE IF NOT EXISTS online_courses (
+                source TEXT NOT NULL,
+                course_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                data TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (source, course_id)
             )''')
 
     def connect(self):
@@ -394,6 +524,61 @@ class Store:
                 dict(source=row['source'], updated_at=row['updated_at'], **fields)
                 for row in rows if (fields := _score_fields(dict(row))) is not None
             ]
+
+    def replace_online_courses(self, source: str, courses: list[dict], *, complete: bool = True) -> list[dict]:
+        """按平台写入含视频/章节测验的网课目录；无有效内容课程自动过滤。"""
+        stamp = now()
+        valid: list[dict] = []
+        for row in courses:
+            norm = _normalize_online_course(source, row)
+            if norm is not None:
+                valid.append(norm)
+        if not complete and not valid:
+            return []
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if complete:
+                db.execute('DELETE FROM online_courses WHERE source = ?', (source,))
+            db.executemany(
+                'INSERT OR REPLACE INTO online_courses (source, course_id, name, data, updated_at) '
+                'VALUES (?, ?, ?, ?, ?)',
+                [
+                    (source, c['course_id'], c['name'], json.dumps(c, ensure_ascii=False), stamp)
+                    for c in valid
+                ],
+            )
+        return valid
+
+    def list_online_courses(self) -> tuple[list[dict], str | None]:
+        """返回未忽略且含视频/章节测验的网课列表与最近更新时间。"""
+        ignored = self.ignored()
+        courses: list[dict] = []
+        latest: str | None = None
+        with self.connect() as db:
+            rows = db.execute('SELECT source, course_id, name, data, updated_at FROM online_courses').fetchall()
+        for row in rows:
+            if ('course', f"{row['source']}|{row['name']}") in ignored:
+                continue
+            try:
+                parsed = json.loads(row['data'])
+            except ValueError:
+                continue
+            norm = _normalize_online_course(row['source'], parsed)
+            if norm is None:
+                continue
+            courses.append(norm)
+            upd = row['updated_at']
+            if upd and (latest is None or upd > latest):
+                latest = upd
+        # 未完成课程排前面（按未完成项所在章节号升序、再按课名），全部完成的排后面
+        courses.sort(
+            key=lambda c: (
+                0 if c['next'] is not None else 1,
+                c['next']['chapter_no'] if c['next'] is not None else 9999,
+                c['name'],
+            )
+        )
+        return courses, latest
 
     def list(self):
         ignored = self.ignored()

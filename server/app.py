@@ -122,6 +122,13 @@ def grades(response: Response):
     return store.list_scores()
 
 
+@app.get('/api/online-courses')
+def online_courses(response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    courses, generated_at = store.list_online_courses()
+    return {'courses': courses, 'generated_at': generated_at}
+
+
 @app.get('/api/timetable')
 def timetable(response: Response):
     response.headers['Cache-Control'] = 'no-store'
@@ -444,11 +451,19 @@ def _sync_platform_data(platform, cfg):
             rows = json.loads(out.read_text(encoding='utf-8'))
         scores = None
         scores_complete = True
+        online_courses_rows = None
+        online_courses_complete = True
         timetable_rows = None
         calendar_data = None
         if isinstance(rows, dict):
             scores = rows.get('scores')
             scores_complete = rows.get('scores_complete', True) is True
+            raw_online = rows.get('online_courses')
+            online_courses_complete = rows.get('online_courses_complete', True) is True
+            if raw_online is not None:
+                if not isinstance(raw_online, list):
+                    raise ValueError
+                online_courses_rows = raw_online
             raw_tt = rows.get('timetable')
             if raw_tt is not None:
                 if not isinstance(raw_tt, list):
@@ -461,8 +476,13 @@ def _sync_platform_data(platform, cfg):
                     raise ValueError
                 if raw_cal.get('start'):
                     calendar_data = raw_cal
-            # 允许只返回成绩/课表/校历，但显式给出的 tasks 必须是列表。
-            has_side_payload = isinstance(scores, list) or isinstance(raw_tt, list) or isinstance(raw_cal, dict)
+            # 允许只返回成绩/网课/课表/校历，但显式给出的 tasks 必须是列表。
+            has_side_payload = (
+                isinstance(scores, list)
+                or isinstance(raw_online, list)
+                or isinstance(raw_tt, list)
+                or isinstance(raw_cal, dict)
+            )
             rows = rows.get('tasks', [] if has_side_payload else None)
         if not isinstance(rows, list):
             raise ValueError
@@ -482,6 +502,8 @@ def _sync_platform_data(platform, cfg):
         # 旧式列表、缺失或损坏的成绩块不覆盖缓存。完整的空列表可以清空本平台。
         if isinstance(scores, list):
             store.replace_scores(platform, scores, complete=scores_complete)
+        if isinstance(online_courses_rows, list):
+            store.replace_online_courses(platform, online_courses_rows, complete=online_courses_complete)
         if timetable_rows:
             store.replace_timetable(timetable_rows, source=platform)
         if calendar_data:
