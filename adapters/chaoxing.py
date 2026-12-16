@@ -29,7 +29,7 @@ from playwright.async_api import async_playwright
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from core.store import pick_next_online_item
+from core.store import is_chapter_quiz_or_exercise, pick_next_online_item
 
 CACHE = ROOT / ".cache"
 (CACHE / "tmp").mkdir(parents=True, exist_ok=True)
@@ -124,9 +124,12 @@ def _due_from_text(text: str, now: datetime | None = None) -> str | None:
 
 
 def map_row(row: dict, course: dict, now: datetime | None = None) -> dict | None:
-    """把一条列表项映射成 Task；解析不出标题就返回 None。"""
+    """把一条列表项映射成 Task；解析不出标题或属于章节测验/无截止课堂练习时返回 None。"""
     title = html_lib.unescape((row.get("title") or "").strip())
     if not title:
+        return None
+    due_at = _due_from_text(row.get("text") or "", now=now)
+    if is_chapter_quiz_or_exercise(title, due_at):
         return None
     status_text = html_lib.unescape((row.get("status") or "").strip())
     work_id = ""
@@ -147,7 +150,7 @@ def map_row(row: dict, course: dict, now: datetime | None = None) -> dict | None
         "type": "homework",
         "title": title,
         "course": course["name"],
-        "due_at": _due_from_text(row.get("text") or "", now=now),
+        "due_at": due_at,
         "status": STATUS_MAP.get(status_text, "unknown"),
         "url": url or None,
         "url_kind": url_kind,

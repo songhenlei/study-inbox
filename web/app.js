@@ -716,6 +716,10 @@ function visibleTasks(tasks, now) {
   return tasks.filter((task) => !isClosedAndExpired(task, now));
 }
 
+function isUnconfirmedTask(task) {
+  return task.status !== "done" && (task.status === "unknown" || !Number.isFinite(timestamp(task.due_at)));
+}
+
 function filterTasks(tasks, now) {
   if (currentTab === "course") return tasks.slice();
   const { later } = getBounds(now);
@@ -724,15 +728,15 @@ function filterTasks(tasks, now) {
     if (currentFilter === "unsubmitted") {
       return task.status === "todo";
     }
+    if (currentFilter === "unconfirmed") {
+      return isUnconfirmedTask(task);
+    }
     if (!showDone && isDone) {
       return false;
     }
     if (currentFilter === "week") {
       const deadline = timestamp(task.due_at);
       return Number.isFinite(deadline) && deadline < later;
-    }
-    if (currentFilter === "unconfirmed") {
-      return task.status === "unknown" || !Number.isFinite(timestamp(task.due_at));
     }
     return true;
   });
@@ -751,9 +755,10 @@ function updateControls(tasks, now) {
     if (isDone) doneTotal++;
     else if (task.status === "todo") unsubmittedTotal++;
 
-    if (showDone || !isDone) {
-      if (task.status === "unknown" || !Number.isFinite(deadline)) unconfirmedTotal++;
-      else if (deadline < later) weekTotal++;
+    if (isUnconfirmedTask(task)) {
+      unconfirmedTotal++;
+    } else if ((showDone || !isDone) && Number.isFinite(deadline) && deadline < later) {
+      weekTotal++;
     }
   }
 
@@ -791,13 +796,16 @@ function renderTimeView(filtered, now) {
     { key: "today", name: "今天", items: [] },
     { key: "week", name: "7 天内", items: [] },
     { key: "later", name: "更晚", items: [] },
-    { key: "unconfirmed", name: "待确认", items: [] }
+    { key: "unconfirmed", name: "待确认", items: [] },
+    { key: "done", name: "已完成", items: [] }
   ];
 
   for (const task of filtered) {
     const deadline = timestamp(task.due_at);
-    if (!Number.isFinite(deadline)) groups[3].items.push(task);
-    else if (deadline < tomorrow) groups[0].items.push(task);
+    if (!Number.isFinite(deadline)) {
+      if (task.status === "done") groups[4].items.push(task);
+      else groups[3].items.push(task);
+    } else if (deadline < tomorrow) groups[0].items.push(task);
     else if (deadline < later) groups[1].items.push(task);
     else groups[2].items.push(task);
   }
@@ -1747,6 +1755,7 @@ function platformStatus(item) {
   const state = item.sync;
   if (state?.state === "running") return "正在同步";
   if (state?.state === "needs_reauth") return "登录已过期 · 旧记录还在";
+  if (state?.state === "needs_vpn") return "需要连接校园网或零信任（aTrust） · 旧记录还在";
   if (state?.state === "error") {
     const last = state.last_success_at ? " · 上次成功 " + relativeTime(timestamp(state.last_success_at)) : "";
     return "同步失败 · 旧记录还在" + last;
@@ -1769,7 +1778,7 @@ function renderConnections() {
     loginBanner.append(element("p", "选择一个平台，点「登录」，在弹出的 Edge 窗口扫码或输入账号密码。登录成功后会自动同步。"));
   } else if (active.length === adapters.length && !pending.size && !loginErrors.size) {
     container = element("details");
-    const needsAttention = active.some(item => ["needs_reauth", "error"].includes(item.sync?.state));
+    const needsAttention = active.some(item => ["needs_reauth", "needs_vpn", "error"].includes(item.sync?.state));
     container.append(element("summary", needsAttention
       ? "有平台同步失败 · 展开查看"
       : "已连接：" + active.map(item => item.label).join("、")));
@@ -1781,7 +1790,7 @@ function renderConnections() {
     const row = element("div", "", "platform-row");
     if (!logged_in) row.classList.add("is-offline");
     else if (item.sync?.state === "needs_reauth") row.classList.add("is-expired");
-    else if (item.sync?.state === "error" || loginErrors.has(platform)) row.classList.add("is-error");
+    else if (item.sync?.state === "needs_vpn" || item.sync?.state === "error" || loginErrors.has(platform)) row.classList.add("is-error");
     const status = loginErrors.get(platform) || platformStatus(item);
     const expired = item.sync?.state === "needs_reauth";
     const button = element(

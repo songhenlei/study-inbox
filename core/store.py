@@ -107,6 +107,38 @@ def _score_fields(row) -> dict | None:
     }
 
 
+HOMEWORK_KEEP_KEYWORDS = ('作业', '实验', '报告', '论文', '设计', '汇报')
+CHAPTER_QUIZ_EXACT_KEYWORDS = (
+    '章节测验', '章节测试', '章节练习',
+    '随堂测验', '随堂测试', '随堂练习',
+    '课堂测验', '课堂测试', '课堂练习',
+    '单元测验', '单元测试', '小测验', '小测', '自测',
+)
+NO_DUE_EXERCISE_KEYWORDS = ('练习', '测验', '测试', '习题')
+QUIZ_FILTER_SOURCES = frozenset({'chaoxing', 'yuketang'})
+
+
+def is_chapter_quiz_or_exercise(title: str | None, due_at: str | None = None) -> bool:
+    """判断学习通/雨课堂条目是否属于章节测验/课堂练习（不应作为 homework 写入 tasks）。
+
+    规则与边界：
+    1. 含「作业/实验/报告/论文/设计/汇报」等明确作业词一律保留（如「社会实践作业」「第二章作业」）。
+    2. 含明确章节/随堂/课堂测验或练习词（如「章节测验」「课堂练习」「随堂测验」「单元测验」）直接排除。
+    3. 仅含泛化词「练习/测验/测试/习题」且无截止时间（due_at 为空）的条目排除；
+       若平台给出明确截止时间（如带倒计时的「函数练习」），仍保留为正常作业。
+    """
+    text = (title or '').strip()
+    if not text:
+        return False
+    if any(k in text for k in HOMEWORK_KEEP_KEYWORDS):
+        return False
+    if any(k in text for k in CHAPTER_QUIZ_EXACT_KEYWORDS):
+        return True
+    if not due_at and any(k in text for k in NO_DUE_EXERCISE_KEYWORDS):
+        return True
+    return False
+
+
 def pick_next_online_item(chapters: list[dict]) -> dict | None:
     """按章节序号升序、章内顺序挑选最靠前的未完成视频或章节测验。"""
     ordered = sorted(chapters, key=lambda ch: int(ch.get('no') or 0))
@@ -480,6 +512,27 @@ class Store:
                 (cutoff,),
             )
             return cur.rowcount
+
+    def prune_non_homework_quizzes(self, source: str | None = None) -> int:
+        """清理学习通/雨课堂历史库中误落入 homework 的章节测验/无截止练习条目。"""
+        sources = (source,) if source in QUIZ_FILTER_SOURCES else tuple(sorted(QUIZ_FILTER_SOURCES))
+        if not sources:
+            return 0
+        placeholders = ','.join('?' for _ in sources)
+        with self.connect() as db:
+            rows = db.execute(
+                f"SELECT id, title, due_at FROM tasks WHERE type = 'homework' AND source IN ({placeholders})",
+                sources,
+            ).fetchall()
+            to_delete = [
+                (r['id'],)
+                for r in rows
+                if is_chapter_quiz_or_exercise(r['title'], r['due_at'])
+            ]
+            if not to_delete:
+                return 0
+            db.executemany('DELETE FROM tasks WHERE id = ?', to_delete)
+            return len(to_delete)
 
     def delete_task(self, task_id: str) -> int:
         """彻底删除单条任务：删 tasks 行、移除 ignored 记录、写入 deleted 永久屏蔽键。"""

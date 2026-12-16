@@ -361,3 +361,45 @@ def test_sync_jw_endpoint_updates_tasks_timetable_grades_and_calendar(tmp_path, 
     )
     r3 = client.post("/api/sync/jw", headers={"Origin": "http://127.0.0.1:8788"})
     assert r3.status_code == 401
+
+    # NEEDS_VPN 映射为 503，状态为 needs_vpn 并给出校园网/零信任提示
+    monkeypatch.setattr(
+        srv.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 3, b"", b"NEEDS_VPN: HTTP 483"),
+    )
+    r4 = client.post("/api/sync/jw", headers={"Origin": "http://127.0.0.1:8788"})
+    assert r4.status_code == 503
+    assert "校园网" in r4.json()["detail"] or "零信任" in r4.json()["detail"]
+    jw_adapter = next(a for a in client.get("/api/adapters").json() if a["platform"] == "jw")
+    assert jw_adapter["sync"]["state"] == "needs_vpn"
+
+
+def test_fetch_all_raises_needs_vpn_on_483_and_timeout(tmp_path):
+    cookies = tmp_path / "jw-cookies.json"
+    cookies.write_text("[]", encoding="utf-8")
+
+    class _Resp483:
+        status_code = 483
+        url = jw.KB_INDEX_URL
+        text = "本资源仅限内网访问"
+
+    class _Sess483:
+        def __init__(self):
+            self.cookies = requests.cookies.RequestsCookieJar()
+
+        def get(self, url, **kwargs):
+            return _Resp483()
+
+    with pytest.raises(jw.NeedsVpnError, match="NEEDS_VPN"):
+        jw.fetch_all(cookies, session=_Sess483())
+
+    class _SessTimeout:
+        def __init__(self):
+            self.cookies = requests.cookies.RequestsCookieJar()
+
+        def get(self, url, **kwargs):
+            raise requests.Timeout("timed out")
+
+    with pytest.raises(jw.NeedsVpnError, match="NEEDS_VPN"):
+        jw.fetch_all(cookies, session=_SessTimeout())

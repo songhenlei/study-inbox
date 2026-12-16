@@ -26,7 +26,7 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from core.store import pick_next_online_item
+from core.store import is_chapter_quiz_or_exercise, pick_next_online_item
 
 BASE = "https://www.yuketang.cn"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141.0 Safari/537.36"
@@ -35,7 +35,7 @@ SCORE_BUDGET = 120  # 给课程、考试和输出留出时间，避免多门课�
 ACTIVITY_BUDGET = 45
 MAX_WORKERS = 8
 
-HOMEWORK_TITLE_HINTS = ("作业", "习题", "测验", "测试", "练习", "实验报告", "论文")
+HOMEWORK_TITLE_HINTS = ("作业", "实验报告", "实验", "报告", "论文")
 
 
 def _get(jar: dict, path: str) -> dict | None:
@@ -195,6 +195,9 @@ def _map_todo_item(cid: str, display: str, item: dict, now: str) -> tuple[dict |
     native_id = f"todo:{cid}:{leaf_id or leaf_type_id or name}"
     dedup_key = leaf_type_id or leaf_id or None
 
+    if task_type == "homework" and is_chapter_quiz_or_exercise(name, due):
+        return None, dedup_key
+
     task = {
         "source": "yuketang",
         "native_id": native_id,
@@ -274,6 +277,9 @@ def _map_log_activity(cid: str, display: str, act: dict, now: str) -> tuple[dict
 
     native_id = f"act:{cid}:{act_id or cw_id or title}"
     dedup_key = cw_id or act_id or None
+
+    if task_type == "homework" and is_chapter_quiz_or_exercise(title, due):
+        return None, dedup_key
 
     task = {
         "source": "yuketang",
