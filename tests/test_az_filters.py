@@ -259,6 +259,7 @@ const script = [
   const onlyStart = {start_at:"2026-12-16T15:00:00Z"};
   const boundary = [midnight - 1, midnight].map(t => examLifecycle(onlyStart, t).phase);
   const dueOnly = examLifecycle({due_at:"2026-12-16T10:00"}, now);
+  const dueUpcoming = examLifecycle({ type: "exam", status: "todo", due_at: "2026-12-17T13:45:00" }, now);
   const exams = [
     { id: "ex-nodate", type: "exam", status: "todo", start_at: null, due_at: null, title: "期末 · 近代史" },
     { id: "ex-upcoming", type: "exam", status: "todo", start_at: "2026-12-20T08:30:00", due_at: "2026-12-20T10:30:00", title: "高数期末" },
@@ -279,7 +280,7 @@ const script = [
     { id: "hw-done", type: "homework", status: "done", due_at: null, title: "1.1 三角函数作业" },
   ];
   const activeHw = filterTasks(hws, now).map(h => h.id);
-  console.log(JSON.stringify({ states, activeExams, allExams, activeHw, mixed, boundary, dueOnly }));
+  console.log(JSON.stringify({ states, activeExams, allExams, activeHw, mixed, boundary, dueOnly, dueUpcoming }));
   `
 ].join("\n");
 
@@ -294,6 +295,7 @@ process.stdout.write(out);
     st = res["states"]
     assert st["ex-nodate"]["phase"] == "upcoming" and st["ex-nodate"]["label"] == "待考" and st["ex-nodate"]["timeText"] == "时间未公布"
     assert st["ex-upcoming"]["phase"] == "upcoming" and st["ex-upcoming"]["label"] == "待考"
+    assert "未开考" in st["ex-upcoming"]["timeText"] and "距开考" not in st["ex-upcoming"]["timeText"]
     assert st["ex-ongoing"]["phase"] == "ongoing" and st["ex-ongoing"]["label"] == "正在进行"
     assert st["ex-start-only-today"]["phase"] == "ongoing" and st["ex-start-only-today"]["label"] == "正在进行"
     assert st["ex-start-only-past"]["phase"] == "ended" and st["ex-start-only-past"]["label"] == "已结束"
@@ -306,3 +308,6 @@ process.stdout.write(out);
     assert res["mixed"]["timeText"] == "12.16 09:00–11:00 · 进行中"
     assert res["boundary"] == ["ongoing", "ended"]
     assert res["dueOnly"]["phase"] == "ended"
+    assert res["dueUpcoming"]["phase"] == "upcoming"
+    assert "未开考" in res["dueUpcoming"]["timeText"]
+    assert "还剩" not in res["dueUpcoming"]["timeText"]
