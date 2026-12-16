@@ -1363,40 +1363,6 @@ function formatMetric(value, decimals = 1) {
   return Number.isInteger(num) ? num.toFixed(decimals) : String(Number(num.toFixed(2)));
 }
 
-function summarizeGpa(rows) {
-  const withGpa = rows.filter((g) => g.gpa !== null && g.gpa !== undefined && g.gpa !== "" && Number.isFinite(Number(g.gpa)));
-  if (!withGpa.length) return null;
-  let weightedNum = 0;
-  let totalCredit = 0;
-  let weightedCount = 0;
-  let simpleSum = 0;
-  for (const g of withGpa) {
-    const gpa = Number(g.gpa);
-    simpleSum += gpa;
-    const credit = g.credit !== null && g.credit !== undefined && g.credit !== "" ? Number(g.credit) : NaN;
-    if (Number.isFinite(credit) && credit > 0) {
-      const gpaCredit = g.gpa_credit !== null && g.gpa_credit !== undefined && g.gpa_credit !== "" ? Number(g.gpa_credit) : NaN;
-      weightedNum += Number.isFinite(gpaCredit) ? gpaCredit : gpa * credit;
-      totalCredit += credit;
-      weightedCount += 1;
-    }
-  }
-  if (totalCredit > 0) {
-    return {
-      value: weightedNum / totalCredit,
-      weighted: true,
-      count: weightedCount,
-      totalCredit
-    };
-  }
-  return {
-    value: simpleSum / withGpa.length,
-    weighted: false,
-    count: withGpa.length,
-    totalCredit: 0
-  };
-}
-
 function renderGradesPanel() {
   if (!gradesCache.length) {
     const hasConnected = connected().length > 0;
@@ -1423,25 +1389,19 @@ function renderGradesPanel() {
     return;
   }
   const nodes = [];
-  const gpaSummary = summarizeGpa(gradesCache);
-  if (gpaSummary) {
-    const summaryCard = element("section", "", "card grade-summary");
-    summaryCard.setAttribute("aria-label", "平均绩点统计");
-    const left = element("div", "", "grade-summary-body");
-    left.append(
-      element("span", gpaSummary.weighted ? "加权平均绩点" : "平均绩点", "grade-summary-label"),
-      element(
-        "span",
-        gpaSummary.weighted
-          ? `共 ${gpaSummary.count} 门计绩点课程 · 总学分 ${formatMetric(gpaSummary.totalCredit, 1)}`
-          : `共 ${gpaSummary.count} 门计绩点课程（简单平均）`,
-        "grade-summary-meta"
-      )
-    );
-    const val = element("div", gpaSummary.value.toFixed(2), "grade-summary-value");
-    summaryCard.append(left, val);
-    nodes.push(summaryCard);
-  }
+  const sourceNote = element("section", "", "card grade-summary");
+  sourceNote.setAttribute("aria-label", "成绩与绩点来源说明");
+  const sourceNoteBody = element("div", "", "grade-summary-body");
+  sourceNoteBody.append(
+    element("span", "成绩以教务官网为准", "grade-summary-label"),
+    element(
+      "span",
+      "学分 / 绩点 / 学分绩点只显示教务返回的单科官方值；本页不自行计算累计绩点或总学分，累计绩点、排名请以学校教务系统为准。",
+      "grade-summary-meta"
+    )
+  );
+  sourceNote.append(sourceNoteBody);
+  nodes.push(sourceNote);
   const list = element("div", "", "card-list");
   for (const g of gradesCache) {
     const card = element("article", "", "card grade-card");
@@ -1458,6 +1418,7 @@ function renderGradesPanel() {
     if (hasGpa) meta.append(element("span", `绩点 ${formatMetric(g.gpa, 1)}`));
     if (hasGpaCredit) meta.append(element("span", `学分绩点 ${formatMetric(g.gpa_credit, 1)}`));
     if (hasCredit) meta.append(element("span", `学分 ${formatMetric(g.credit, 1)}`));
+    if (g.source !== "jw") meta.append(element("span", "平台成绩（非教务官方，仅供参考）"));
     if (g.class_avg) {
       meta.append(element("span", `班级平均 ${g.class_avg}`));
     } else if (!hasGpa) {
