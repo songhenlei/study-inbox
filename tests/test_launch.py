@@ -48,7 +48,7 @@ def test_page_does_not_open_until_server_is_listening(monkeypatch, default_open,
     urls = []
     monkeypatch.setattr(uvicorn.Server, "startup", startup)
     monkeypatch.setattr(launch, "Thread", InlineThread)
-    monkeypatch.setattr(launch, "open_in_isolated_edge", lambda url: urls.append(url) or True)
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda args, **kw: urls.append(args[1]) or Mock())
     server = launch.LocalServer(
         uvicorn.Config("server.app:app"), url="http://127.0.0.1:8789/web/", open_browser=enabled
     )
