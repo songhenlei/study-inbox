@@ -138,6 +138,7 @@ def test_launch_parse_args_and_lan_binding(monkeypatch, capsys):
 
     monkeypatch.delenv("STUDY_INBOX_LAN", raising=False)
     monkeypatch.setattr(launch.LocalServer, "run", fake_run)
+    monkeypatch.setattr(launch, "already_running", lambda port: False)
     monkeypatch.setattr(launch, "detect_lan_ipv4s", lambda: ["192.168.1.42"])
     monkeypatch.setattr(launch, "detect_tailscale_ipv4", lambda: "100.64.0.9")
 
@@ -163,6 +164,7 @@ def test_launch_env_var_enables_lan(monkeypatch):
 
     monkeypatch.setenv("STUDY_INBOX_LAN", "1")
     monkeypatch.setattr(launch.LocalServer, "run", fake_run)
+    monkeypatch.setattr(launch, "already_running", lambda port: False)
     monkeypatch.setattr(launch, "detect_lan_ipv4s", lambda: ["10.0.0.12"])
     monkeypatch.setattr(launch, "detect_tailscale_ipv4", lambda: None)
     assert launch.serve(8789, open_browser=False) == 0
