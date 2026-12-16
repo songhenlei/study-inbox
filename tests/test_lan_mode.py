@@ -204,7 +204,7 @@ def test_frontend_remote_external_control_uses_real_anchor_and_local_keeps_butto
     assert "window.open(" not in remote_branch
     assert 'anchor.rel = "noopener noreferrer"' in remote_branch
     assert 'anchor.target = "_blank"' in remote_branch
-    assert "已复制，可粘贴到 App 里打开" in app_js
+    assert "复制链接" not in app_js
     assert "登录态保存在电脑上，不会带到手机" in app_js
 
     # 用最小 DOM mock 实测 makeExternalControl 在远程 vs 本地两种模式的输出

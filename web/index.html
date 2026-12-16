@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=20261216aw">
-  <link rel="stylesheet" href="timetable.css?v=20261216aw">
-  <script src="app.js?v=20261216aw" defer></script>
-  <script src="timetable.js?v=20261216aw" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261216ba">
+  <link rel="stylesheet" href="timetable.css?v=20261216ba">
+  <script src="app.js?v=20261216ba" defer></script>
+  <script src="timetable.js?v=20261216ba" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -199,7 +199,6 @@
         <button type="button" class="primary" id="sync-button" hidden>全部同步</button>
         <span class="sync-elapsed" id="sync-elapsed" aria-live="off" hidden></span>
         <button type="button" class="secondary" id="export-calendar">导出日历</button>
-        <button type="button" class="secondary" id="restore-ignored" hidden>恢复忽略</button>
         <button type="button" class="secondary" data-import>手动导入</button>
       </div>
       <div id="tt-actions">
@@ -222,9 +221,8 @@
     <div class="shell toolbar" aria-label="筛选与显示选项">
       <div class="filter-bar" role="radiogroup" aria-label="任务筛选">
         <button type="button" class="filter-btn" role="radio" aria-checked="false" data-filter="all">全部 <span class="tab-count" data-count="all">0</span></button>
-        <button type="button" class="filter-btn is-active" role="radio" aria-checked="true" data-filter="unsubmitted">未交 <span class="tab-count" data-count="unsubmitted">0</span></button>
+        <button type="button" class="filter-btn is-active" role="radio" aria-checked="true" data-filter="unsubmitted"><span class="filter-label">未交</span> <span class="tab-count" data-count="unsubmitted">0</span></button>
         <button type="button" class="filter-btn" role="radio" aria-checked="false" data-filter="week">7天内 <span class="tab-count" data-count="week">0</span></button>
-        <button type="button" class="filter-btn" role="radio" aria-checked="false" data-filter="unconfirmed">待确认 <span class="tab-count" data-count="unconfirmed">0</span></button>
       </div>
       <div class="toolbar-right">
         <div class="view-switch" role="radiogroup" aria-label="视图切换">
@@ -234,7 +232,7 @@
         <label class="done-toggle" for="toggle-done">
           <input type="checkbox" id="toggle-done">
           <span class="toggle-track" aria-hidden="true"></span>
-          <span class="toggle-label">显示已完成 (<span id="done-count">0</span>)</span>
+          <span class="toggle-label"><span id="toggle-done-label">显示已完成</span> (<span id="done-count">0</span>)</span>
         </label>
       </div>
     </div>
@@ -418,7 +416,7 @@
         </label>
         <label>课程（可选）<input id="draft-course" placeholder="课程名称"></label>
         <label>截止时间（北京时间）<input id="draft-date" type="datetime-local" aria-describedby="draft-hint"></label>
-        <p id="draft-hint">时间留空会放入「待确认」，不导出到日历。</p>
+        <p id="draft-hint">时间留空会标记为「无截止时间」，不导出到日历。</p>
       </div>
       <button class="primary" type="submit">确认添加</button>
     </form>
