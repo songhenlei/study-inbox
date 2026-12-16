@@ -7,11 +7,13 @@ import socket
 import subprocess
 import sys
 import webbrowser
+from pathlib import Path
 from threading import Thread
 
 import uvicorn
 
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 HOST = "127.0.0.1"
 LAN_HOST = "0.0.0.0"
 _TAILSCALE_NET = ipaddress.IPv4Network("100.64.0.0/10")
@@ -96,6 +98,37 @@ def lan_banner_lines(port: int, lan_ips: list[str], tailscale_ip: str | None) ->
     return lines
 
 
+def open_in_isolated_edge(url: str) -> bool:
+    """Start a separate Edge profile so an elevated default instance cannot intercept the URL."""
+    if sys.platform != "win32":
+        return False
+
+    for name in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = os.environ.get(name)
+        if not base:
+            continue
+        exe = Path(base) / "Microsoft/Edge/Application/msedge.exe"
+        try:
+            if not exe.is_file():
+                continue
+            subprocess.Popen(
+                [
+                    str(exe),
+                    f"--user-data-dir={PROJECT_ROOT / '.cache' / 'ui-edge'}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--new-window",
+                    url,
+                ],
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                close_fds=True,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        return True
+    return False
+
+
 class LocalServer(uvicorn.Server):
     def __init__(self, config, *, url, open_browser=False):
         super().__init__(config)
@@ -108,6 +141,8 @@ class LocalServer(uvicorn.Server):
             Thread(target=self.open_page, daemon=True).start()
 
     def open_page(self):
+        if open_in_isolated_edge(self.url):
+            return
         try:
             if webbrowser.open(self.url):
                 return
