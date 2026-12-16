@@ -745,7 +745,7 @@ function filterTasks(tasks, now) {
         return false;
       }
       if (currentFilter === "week") {
-        return Number.isFinite(ex.refTime) && ex.refTime < later;
+        return !ex.isEnded && Number.isFinite(ex.refTime) && ex.refTime < later;
       }
       return true;
     }
@@ -776,7 +776,7 @@ function updateControls(tasks, now) {
       const ex = examLifecycle(task, now);
       if (ex.isEnded) doneTotal++;
       else unsubmittedTotal++;
-      if ((showDone || !ex.isEnded) && Number.isFinite(ex.refTime) && ex.refTime < later) {
+      if (!ex.isEnded && Number.isFinite(ex.refTime) && ex.refTime < later) {
         weekTotal++;
       }
     } else {

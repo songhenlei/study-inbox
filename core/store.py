@@ -139,12 +139,19 @@ def is_chapter_quiz_or_exercise(title: str | None, due_at: str | None = None) ->
     return False
 
 
+def _safe_int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def pick_next_online_item(chapters: list[dict]) -> dict | None:
     """按章节序号升序、章内顺序挑选最靠前的未完成视频或章节测验。"""
-    ordered = sorted(chapters, key=lambda ch: int(ch.get('no') or 0))
+    ordered = sorted(chapters, key=lambda ch: _safe_int(ch.get('no'), 0))
     fallback_unknown: dict | None = None
-    for ch in ordered:
-        ch_no = int(ch.get('no') or 0)
+    for idx, ch in enumerate(ordered, 1):
+        ch_no = _safe_int(ch.get('no'), idx)
         ch_title = str(ch.get('title') or '').strip()
         for item in ch.get('items') or []:
             kind = item.get('kind')

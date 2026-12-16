@@ -57,8 +57,20 @@ COURSE_API = "https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rs
 ONLINE_BUDGET = 40
 CARD_WORKERS = 8
 
-REMAIN = re.compile(r"剩余\s*(\d+)\s*小时\s*(\d+)\s*分")
-STATUS_MAP = {"未交": "todo", "待批阅": "done", "已提交": "done", "已完成": "done"}
+REMAIN = re.compile(
+    r"剩余\s*(?:(?P<d>\d+)\s*天\s*)?(?:(?P<h>\d+)\s*小时\s*)?(?:(?P<m>\d+)\s*分钟?)?"
+)
+STATUS_MAP = {
+    "未交": "todo",
+    "未提交": "todo",
+    "打回": "todo",
+    "已打回": "todo",
+    "重做": "todo",
+    "待批阅": "done",
+    "已提交": "done",
+    "已完成": "done",
+    "已批阅": "done",
+}
 
 LI = re.compile(r'<li\b[^>]*\bdata="([^"]+)"[^>]*>(.*?)</li>', re.S)
 TITLE = re.compile(r'<p class="overHidden2[^"]*"[^>]*>(.*?)</p>', re.S)
@@ -116,11 +128,20 @@ def list_courses(cookies: dict, cpi: str = "565065449") -> list[dict]:
 
 
 def _due_from_text(text: str, now: datetime | None = None) -> str | None:
-    m = REMAIN.search(text)
-    if not m:
-        return None
-    delta = timedelta(hours=int(m.group(1)), minutes=int(m.group(2)))
-    return ((now or datetime.now()) + delta).replace(second=0, microsecond=0).isoformat()
+    for m in REMAIN.finditer(text or ""):
+        d, h, mi = m.group("d"), m.group("h"), m.group("m")
+        if d is None and h is None and mi is None:
+            continue
+        delta = timedelta(days=int(d or 0), hours=int(h or 0), minutes=int(mi or 0))
+        return ((now or datetime.now()) + delta).replace(second=0, microsecond=0).isoformat()
+    return None
+
+
+def _safe_int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def map_row(row: dict, course: dict, now: datetime | None = None) -> dict | None:
@@ -136,7 +157,9 @@ def map_row(row: dict, course: dict, now: datetime | None = None) -> dict | None
     m = re.search(r"workId=(\d+)", row.get("url") or "")
     if m:
         work_id = m.group(1)
-    detail_url = html_lib.unescape(row.get("url") or "")
+    detail_url = html_lib.unescape((row.get("url") or "").strip())
+    if detail_url.startswith("/"):
+        detail_url = "https://mooc1.chaoxing.com" + detail_url
     if detail_url:
         url, url_kind = detail_url, "detail"
     else:
@@ -354,16 +377,17 @@ def build_online_course(
     clean_chapters: list[dict] = []
     items_total = 0
     items_done = 0
-    for ch in sorted(chapters, key=lambda c: int(c.get("no") or 0)):
+    for idx, ch in enumerate(sorted(chapters, key=lambda c: _safe_int(c.get("no"), 0)), 1):
         items = [it for it in (ch.get("items") or []) if it.get("kind") in ("video", "quiz")]
         if not items:
             continue
         items_total += len(items)
         items_done += sum(1 for it in items if it.get("status") == "done")
+        ch_no = _safe_int(ch.get("no"), idx)
         clean_chapters.append(
             {
-                "no": int(ch.get("no") or 0),
-                "title": str(ch.get("title") or "").strip() or f"第 {ch.get('no')} 章",
+                "no": ch_no,
+                "title": str(ch.get("title") or "").strip() or f"第 {ch_no} 章",
                 "items": items,
             }
         )

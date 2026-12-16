@@ -148,9 +148,9 @@ def parse_exam_time(kssj: str | None) -> tuple[str | None, str | None]:
     if not text or any(hint in text for hint in UNRELEASED_HINTS):
         return None, None
 
-    # 支持 YYYY-MM-DD(HH:MM-HH:MM)、YYYY-MM-DD 第1场(HH:MM-HH:MM)、YYYY-MM-DD HH:MM-HH:MM
+    # 支持 YYYY-MM-DD(HH:MM-HH:MM)、YYYY年MM月DD日(HH:MM-HH:MM)、YYYY-MM-DD 第1场(HH:MM-HH:MM)、全角冒号与括号
     m = re.search(
-        r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\s*第\d+场)?\s*[（(\s]?\s*(\d{1,2}):(\d{2})(?:\s*[-~至]\s*(\d{1,2}):(\d{2}))?",
+        r"(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:\s*第\d+场)?\s*[（(\s]?\s*(\d{1,2})[:：](\d{2})(?:\s*[-~至]\s*(\d{1,2})[:：](\d{2}))?",
         text,
     )
     if not m:
@@ -222,7 +222,10 @@ def parse_exams(
     if not isinstance(items, list):
         return []
     stamp = synced_at or _now_iso()
-    now_dt = datetime.fromisoformat(stamp)
+    now_dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    if now_dt.tzinfo is not None:
+        from datetime import timedelta, timezone
+        now_dt = now_dt.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
     graded_keys = _graded_course_keys(score_items)
     tasks: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
