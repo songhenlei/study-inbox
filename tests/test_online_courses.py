@@ -337,12 +337,19 @@ def test_store_and_api_online_courses_sorting_filtering_and_ignore(tmp_path, mon
     assert body["courses"][1]["items_total"] == 163
     assert body["courses"][2]["next"] is None
 
-    # 删除一门网课后彻底移除且再次同步不会复活
-    assert client.post("/api/delete", json={"source": "chaoxing", "course": "线性代数"}, headers=headers).status_code == 200
-    names_after = [c["name"] for c in client.get("/api/online-courses").json()["courses"]]
-    assert names_after == ["高等数学", "国家安全教育"]
+    # 忽略一门网课后可恢复（不删行）
+    assert client.post("/api/ignore", json={"source": "chaoxing", "course": "线性代数"}, headers=headers).status_code == 200
+    assert [c["name"] for c in client.get("/api/online-courses").json()["courses"]] == ["高等数学", "国家安全教育"]
+    assert client.delete("/api/ignore", params={"source": "chaoxing", "course": "线性代数"}, headers=headers).status_code == 200
+    assert [c["name"] for c in client.get("/api/online-courses").json()["courses"]] == ["线性代数", "高等数学", "国家安全教育"]
 
-    # 模拟下次同步重新推入「线性代数」，应被屏蔽不复活
+    # 在已忽略基础上彻底删除一门网课：删行 + 清忽略 + 再次同步不再复活
+    assert client.post("/api/ignore", json={"source": "chaoxing", "course": "线性代数"}, headers=headers).status_code == 200
+    assert client.post("/api/delete", json={"source": "chaoxing", "course": "线性代数"}, headers=headers).status_code == 200
+    assert [c["name"] for c in client.get("/api/online-courses").json()["courses"]] == ["高等数学", "国家安全教育"]
+    assert client.get("/api/ignore").json()["items"] == []
+
+    # 模拟下次同步重新推入「线性代数」，应被永久屏蔽不复活
     test_store.replace_online_courses(
         "chaoxing",
         [

@@ -1,7 +1,6 @@
-"""彻底删除 + 屏蔽键防复活 + 旧忽略迁移 + UI 静态检查测试。"""
+"""双重保险（可撤销「忽略」 + 已忽略页「彻底删除」）测试。"""
 
 import importlib
-import json
 import sqlite3
 from pathlib import Path
 
@@ -46,7 +45,7 @@ def _online_course(course_id="c1", name="线性代数"):
 
 @pytest.fixture
 def env_client(tmp_path, monkeypatch):
-    db_path = tmp_path / "delete.sqlite3"
+    db_path = tmp_path / "two_stage.sqlite3"
     monkeypatch.setenv("STUDY_INBOX_DB", str(db_path))
     monkeypatch.delenv("STUDY_INBOX_LAN", raising=False)
     module = importlib.import_module("server.app")
@@ -57,20 +56,51 @@ def env_client(tmp_path, monkeypatch):
         yield db_path, st, client
 
 
-def test_delete_task_removes_row_and_blocks_resurrection(env_client):
+def test_ignore_hides_without_deleting_row_and_can_restore(env_client):
+    db_path, st, client = env_client
+    st.upsert_many([_task("hw1", title="线代第一章"), _task("hw2", title="线代第二章")])
+
+    # 第一重：忽略单条任务 → 主列表隐藏，但 tasks 表仍保留该行，且 /api/ignore 带出真实标题
+    assert client.post("/api/ignore", json={"task_id": "chaoxing:hw1"}, headers={"Origin": ORIGIN}).status_code == 200
+    assert [t["id"] for t in client.get("/api/tasks").json()] == ["chaoxing:hw2"]
+    with sqlite3.connect(db_path) as db:
+        assert sorted(r[0] for r in db.execute("SELECT id FROM tasks").fetchall()) == ["chaoxing:hw1", "chaoxing:hw2"]
+
+    ignored_items = client.get("/api/ignore").json()["items"]
+    assert len(ignored_items) == 1
+    assert ignored_items[0]["kind"] == "task"
+    assert ignored_items[0]["ref"] == "chaoxing:hw1"
+    assert ignored_items[0]["title"] == "线代第一章"
+    assert ignored_items[0]["course"] == "线性代数"
+
+    # 被忽略的任务同步时仍可更新入库（不丢数据），依然对主列表隐藏
+    st.upsert_many([_task("hw1", title="线代第一章（新版）"), _task("hw2", title="线代第二章")])
+    assert [t["id"] for t in client.get("/api/tasks").json()] == ["chaoxing:hw2"]
+    assert client.get("/api/ignore").json()["items"][0]["title"] == "线代第一章（新版）"
+
+    # 恢复后重新出现在主列表
+    assert client.delete("/api/ignore", params={"task_id": "chaoxing:hw1"}, headers={"Origin": ORIGIN}).status_code == 200
+    assert [t["id"] for t in client.get("/api/tasks").json()] == ["chaoxing:hw1", "chaoxing:hw2"]
+    assert client.get("/api/ignore").json()["items"] == []
+
+
+def test_delete_task_from_ignored_purges_row_removes_ignore_and_blocks_resync(env_client):
     db_path, st, client = env_client
     st.upsert_many([_task("hw1", title="作业一"), _task("hw2", title="作业二")])
 
-    r = client.delete("/api/tasks/chaoxing:hw1", headers={"Origin": ORIGIN})
+    assert client.post("/api/ignore", json={"task_id": "chaoxing:hw1"}, headers={"Origin": ORIGIN}).status_code == 200
+    # 第二重：在已忽略页彻底删除
+    r = client.post("/api/delete", json={"task_id": "chaoxing:hw1"}, headers={"Origin": ORIGIN})
     assert r.status_code == 200
     assert r.json() == {"deleted": True, "removed": 1}
 
-    # 数据库 tasks 表中确实已无该行
     with sqlite3.connect(db_path) as db:
-        ids = [row[0] for row in db.execute("SELECT id FROM tasks").fetchall()]
-        tombstones = db.execute("SELECT kind, ref FROM ignored").fetchall()
-    assert ids == ["chaoxing:hw2"]
-    assert ("task", "chaoxing:hw1") in tombstones
+        assert [r[0] for r in db.execute("SELECT id FROM tasks").fetchall()] == ["chaoxing:hw2"]
+        assert db.execute("SELECT kind, ref FROM ignored").fetchall() == []
+        assert db.execute("SELECT kind, ref FROM deleted").fetchall() == [("task", "chaoxing:hw1")]
+
+    # 已忽略页也不再出现
+    assert client.get("/api/ignore").json()["items"] == []
 
     # 重新同步相同任务不会复活，也不再出现在 /api/tasks 与 /api/export/ics
     st.upsert_many([_task("hw1", title="作业一（重推）"), _task("hw2", title="作业二")])
@@ -79,10 +109,10 @@ def test_delete_task_removes_row_and_blocks_resurrection(env_client):
     assert "作业一" not in ics
     assert "作业二" in ics
     with sqlite3.connect(db_path) as db:
-        assert [row[0] for row in db.execute("SELECT id FROM tasks").fetchall()] == ["chaoxing:hw2"]
+        assert [r[0] for r in db.execute("SELECT id FROM tasks").fetchall()] == ["chaoxing:hw2"]
 
 
-def test_delete_course_removes_tasks_and_online_course_and_blocks_sync(env_client):
+def test_delete_course_from_ignored_purges_tasks_and_online_course_and_blocks_resync(env_client):
     db_path, st, client = env_client
     st.upsert_many([
         _task("hw1", course="线性代数", title="线代一"),
@@ -91,6 +121,15 @@ def test_delete_course_removes_tasks_and_online_course_and_blocks_sync(env_clien
     ])
     st.replace_online_courses("chaoxing", [_online_course("1", "线性代数"), _online_course("2", "高等数学")])
 
+    # 第一重：忽略整门课 → 隐藏但数据行仍在
+    assert client.post("/api/ignore", json={"source": "chaoxing", "course": "线性代数"}, headers={"Origin": ORIGIN}).status_code == 200
+    assert [t["id"] for t in client.get("/api/tasks").json()] == ["chaoxing:hw3"]
+    assert [c["name"] for c in client.get("/api/online-courses").json()["courses"]] == ["高等数学"]
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 3
+        assert db.execute("SELECT COUNT(*) FROM online_courses").fetchone()[0] == 2
+
+    # 第二重：彻底删除该课程 → 删 tasks/online_courses + 清 ignored + 写 deleted
     r = client.post(
         "/api/delete",
         json={"source": "chaoxing", "course": "线性代数"},
@@ -102,38 +141,30 @@ def test_delete_course_removes_tasks_and_online_course_and_blocks_sync(env_clien
     with sqlite3.connect(db_path) as db:
         assert [row[0] for row in db.execute("SELECT id FROM tasks").fetchall()] == ["chaoxing:hw3"]
         assert [row[0] for row in db.execute("SELECT name FROM online_courses").fetchall()] == ["高等数学"]
+        assert db.execute("SELECT kind, ref FROM ignored").fetchall() == []
+        assert db.execute("SELECT kind, ref FROM deleted").fetchall() == [("course", "chaoxing|线性代数")]
 
-    # 再次同步该课的新任务与网课记录，全部被屏蔽不入库
+    # 再次同步该课的新任务与网课记录，全部被永久屏蔽不入库
     st.upsert_many([_task("hw99", course="线性代数", title="线代新作业"), _task("hw3", course="高等数学", title="高数一")])
     st.replace_online_courses("chaoxing", [_online_course("1", "线性代数"), _online_course("2", "高等数学")])
     assert [t["id"] for t in client.get("/api/tasks").json()] == ["chaoxing:hw3"]
     assert [c["name"] for c in client.get("/api/online-courses").json()["courses"]] == ["高等数学"]
 
 
-def test_legacy_ignored_rows_are_purged_on_store_migration(tmp_path):
+def test_legacy_ignored_entries_remain_restorable_and_resyncable(tmp_path):
     db_path = tmp_path / "legacy.sqlite3"
     st1 = Store(db_path)
-    st1.upsert_many([
-        _task("old_task", course="离散数学", title="旧被忽略作业"),
-        _task("old_course_hw", course="已忽略课程", title="旧课作业"),
-        _task("keep_me", course="高等数学", title="保留作业"),
-    ])
-    st1.replace_online_courses("chaoxing", [_online_course("c1", "已忽略课程"), _online_course("c2", "高等数学")])
-
-    # 模拟旧版数据库：tasks/online_courses 里仍留存着已被 ignored 标记的行
+    st1.upsert_many([_task("keep_me", course="高等数学", title="保留作业")])
     with sqlite3.connect(db_path) as db:
-        db.execute("INSERT INTO ignored (kind, ref, created_at) VALUES ('task', 'chaoxing:old_task', '2026-12-14')")
-        db.execute("INSERT INTO ignored (kind, ref, created_at) VALUES ('course', 'chaoxing|已忽略课程', '2026-12-14')")
+        db.execute("INSERT INTO ignored (kind, ref, created_at) VALUES ('course', 'chaoxing|线性代数', '2026-12-14')")
 
-    # 重新打开 Store 时应自动清理旧的被忽略行，同时保留屏蔽键与无关数据
+    # 重新打开 Store 不删 ignored，也不阻止下次同步把旧忽略课程的数据同步回来（供恢复查看）
     st2 = Store(db_path)
-    with sqlite3.connect(db_path) as db:
-        task_ids = [r[0] for r in db.execute("SELECT id FROM tasks").fetchall()]
-        oc_names = [r[0] for r in db.execute("SELECT name FROM online_courses").fetchall()]
-    assert task_ids == ["chaoxing:keep_me"]
-    assert oc_names == ["高等数学"]
-    assert ("task", "chaoxing:old_task") in st2.ignored()
-    assert ("course", "chaoxing|已忽略课程") in st2.ignored()
+    assert ("course", "chaoxing|线性代数") in st2.ignored()
+    st2.upsert_many([_task("hw1", course="线性代数", title="线代一")])
+    assert [t["id"] for t in st2.list()] == ["chaoxing:keep_me"]
+    st2.unignore("course", "chaoxing|线性代数")
+    assert sorted(t["id"] for t in st2.list()) == ["chaoxing:hw1", "chaoxing:keep_me"]
 
 
 def test_delete_endpoints_enforce_local_origin_protection(env_client):
@@ -145,14 +176,27 @@ def test_delete_endpoints_enforce_local_origin_protection(env_client):
     assert len(client.get("/api/tasks").json()) == 1
 
 
-def test_frontend_removed_ignored_tab_and_uses_delete_buttons():
+def test_frontend_two_stage_ignore_and_delete_ui():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-    assert 'data-tab="ignored"' not in html
-    assert 'id="restore-ignored"' not in html
-    assert "恢复忽略" not in html
-    assert "renderIgnoredPanel" not in js
-    assert "refreshIgnoredButton" not in js
-    assert '"/api/delete"' in js
-    assert '"删除"' in js
-    assert '"删除此课程"' in js
+    # 侧栏、顶栏、移动端底栏恢复「已忽略」入口
+    assert 'data-tab="ignored"' in html
+    assert 'id="restore-ignored"' in html
+    assert "恢复忽略" in html
+
+    # 主卡片只提供「忽略」/「忽略此课程」，不直接提供删除按钮
+    make_card_src = js[js.index("function makeCard("):js.index("function statePanel(")]
+    assert 'card-ignore' in make_card_src
+    assert '"/api/ignore"' in make_card_src
+    assert '"/api/delete"' not in make_card_src
+
+    online_src = js[js.index("function renderOnlineCoursesPanel("):js.index("async function refreshOnlineCourses(")]
+    assert '"忽略此课程"' in online_src
+    assert '"/api/delete"' not in online_src
+
+    # 「已忽略」页同时提供「恢复」与「删除」（调用 /api/delete）
+    ignored_src = js[js.index("function renderIgnoredPanel("):js.index("function settingsStatus(")]
+    assert 'ignored-restore' in ignored_src
+    assert 'ignored-delete' in ignored_src
+    assert '"/api/delete"' in ignored_src
+    assert "window.confirm" in ignored_src
