@@ -333,6 +333,12 @@ def patch(task_id: str, update: PatchInput):
         raise HTTPException(404, 'Task not found')
     return result
 
+
+@app.delete('/api/tasks/{task_id}')
+def delete_task(task_id: str):
+    removed = store.delete_task(task_id)
+    return {'deleted': True, 'removed': removed}
+
 @app.post('/api/import/paste')
 def paste(body: PasteInput):
     return {'draft': parse(body.text)}
@@ -403,6 +409,18 @@ class IgnoreInput(BaseModel):
     task_id: str | None = None
     course: str | None = None
     source: str | None = None
+
+
+@app.post('/api/delete')
+def delete_item(body: IgnoreInput):
+    """彻底删除单条任务或整门课程，并写入屏蔽键防止同步复活。"""
+    if body.task_id:
+        removed = store.delete_task(body.task_id)
+        return {'deleted': True, 'removed': removed}
+    if body.course and body.source:
+        counts = store.delete_course(body.source, body.course)
+        return {'deleted': True, **counts}
+    raise HTTPException(400, '需要 task_id，或 course 与 source')
 
 
 def _visible_ignored():

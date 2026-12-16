@@ -278,6 +278,16 @@ class Store:
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (source, course_id)
             )''')
+            # 迁移：清理旧库中已被忽略（屏蔽）的任务行与网课行，只保留 ignored 中的最小屏蔽键防止同步复活。
+            db.execute("DELETE FROM tasks WHERE id IN (SELECT ref FROM ignored WHERE kind = 'task')")
+            db.execute(
+                "DELETE FROM tasks WHERE (source || '|' || COALESCE(course, '')) "
+                "IN (SELECT ref FROM ignored WHERE kind = 'course')"
+            )
+            db.execute(
+                "DELETE FROM online_courses WHERE (source || '|' || name) "
+                "IN (SELECT ref FROM ignored WHERE kind = 'course')"
+            )
 
     def connect(self):
         db = sqlite3.connect(self.path)
@@ -432,22 +442,30 @@ class Store:
         }
 
     def upsert(self, data, *, protect_manual_deadline=False, expected_deadline=None):
-        return self.upsert_many(
+        written = self.upsert_many(
             [data], protect_manual_deadline=protect_manual_deadline, expected_deadline=expected_deadline
-        )[0]
+        )
+        return written[0] if written else prepare(data)
 
     def upsert_many(self, items, *, protect_manual_deadline=False, expected_deadline=None):
         tasks = [prepare(item) for item in items]
+        written: list[dict] = []
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            for index, task in enumerate(tasks):
+            blocked = {(r['kind'], r['ref']) for r in db.execute('SELECT kind, ref FROM ignored')}
+            for task in tasks:
+                # 已删除（屏蔽）的任务或课程不再写入 tasks，防止同步/导入复活。
+                if ('task', task['id']) in blocked or (
+                    'course', f"{task['source']}|{task.get('course') or ''}"
+                ) in blocked:
+                    continue
                 previous = db.execute('SELECT * FROM tasks WHERE id = ?', (task['id'],)).fetchone()
                 if previous:
                     if protect_manual_deadline and task['source'] == previous['source'] == 'manual':
                         saved = previous['due_at'], previous['due_date_hint']
                         incoming = task['due_at'], task['due_date_hint']
                         if saved == incoming:
-                            tasks[index] = dict(previous)
+                            written.append(dict(previous))
                             continue
                         if saved != expected_deadline:
                             raise ManualDeadlineConflict(*saved)
@@ -459,7 +477,8 @@ class Store:
                         task['status'] = 'done'
                         task['confirmed_at'] = previous['confirmed_at']
                 db.execute('INSERT INTO tasks (' + ','.join(FIELDS) + ') VALUES (' + ','.join('?' for _ in FIELDS) + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in FIELDS if k not in ('id', 'created_at')), tuple(task[k] for k in FIELDS))
-        return tasks
+                written.append(task)
+        return written
 
     def prune_completed(self) -> int:
         """删掉「已完成且已过期」的作业/通知条目；考试历史与未到期条目保留。"""
@@ -471,8 +490,40 @@ class Store:
             )
             return cur.rowcount
 
-    def ignore(self, kind: str, ref: str) -> None:
+    def delete_task(self, task_id: str) -> int:
+        """彻底删除单条任务并写入屏蔽键，防止下次同步复活。"""
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            cur = db.execute('DELETE FROM tasks WHERE id = ?', (task_id,))
+            db.execute(
+                "INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES ('task', ?, ?)",
+                (task_id, now()),
+            )
+            return cur.rowcount
+
+    def delete_course(self, source: str, course: str) -> dict[str, int]:
+        """彻底删除整门课的全部任务与网课记录并写入课程屏蔽键，防止下次同步复活。"""
+        ref = f'{source}|{course}'
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            t_cur = db.execute('DELETE FROM tasks WHERE source = ? AND course = ?', (source, course))
+            oc_cur = db.execute('DELETE FROM online_courses WHERE source = ? AND name = ?', (source, course))
+            db.execute(
+                "INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES ('course', ?, ?)",
+                (ref, now()),
+            )
+            return {'tasks_deleted': t_cur.rowcount, 'online_courses_deleted': oc_cur.rowcount}
+
+    def ignore(self, kind: str, ref: str) -> None:
+        """忽略等同于彻底删除：清掉对应行并仅保留屏蔽键。"""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if kind == 'task':
+                db.execute('DELETE FROM tasks WHERE id = ?', (ref,))
+            elif kind == 'course' and '|' in ref:
+                source, course = ref.split('|', 1)
+                db.execute('DELETE FROM tasks WHERE source = ? AND course = ?', (source, course))
+                db.execute('DELETE FROM online_courses WHERE source = ? AND name = ?', (source, course))
             db.execute(
                 'INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES (?, ?, ?)',
                 (kind, ref, now()),
@@ -537,6 +588,10 @@ class Store:
             return []
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            blocked_courses = {
+                r['ref'] for r in db.execute("SELECT ref FROM ignored WHERE kind = 'course'")
+            }
+            valid = [c for c in valid if f"{source}|{c['name']}" not in blocked_courses]
             if complete:
                 db.execute('DELETE FROM online_courses WHERE source = ?', (source,))
             db.executemany(

@@ -494,25 +494,27 @@ function makeCard(task, now, hideCourse = false) {
       renderTasks(allTasks);
     }
   };
-  const ignore = element("button", "忽略", "card-action card-ignore");
-  ignore.type = "button";
-  ignore.title = "忽略后不再出现（可在「已忽略」里恢复）";
-  ignore.onclick = async () => {
-    ignore.disabled = true;
+  const del = element("button", "删除", "card-action card-delete");
+  del.type = "button";
+  del.disabled = demoMode;
+  del.title = demoMode ? "样例任务仅供预览" : "彻底删除，不再从平台同步回来";
+  del.onclick = async () => {
+    const label = task.title || "这条任务";
+    if (!window.confirm(`彻底删除「${label}」？\n删除后不再从平台同步回来。`)) return;
+    del.disabled = true;
     try {
-      await request(api + "/api/ignore", { task_id: task.id });
-      refreshIgnoredButton();
+      await request(api + "/api/delete", { task_id: task.id });
       await animateCardCollapse(card);
       allTasks = await taskList(await request(api + "/api/tasks"));
       saveCachedTasks(allTasks);
       renderTasks(allTasks);
-      showToast("已忽略", { type: "success", duration: 2000 });
+      showToast("已彻底删除", { type: "success", duration: 2000 });
     } catch {
-      ignore.disabled = false;
-      showToast("忽略失败，请重试", { type: "error", duration: 2500 });
+      del.disabled = false;
+      showToast("删除失败，请重试", { type: "error", duration: 2500 });
     }
   };
-  controls.append(toggle, ignore);
+  controls.append(toggle, del);
   content.append(controls);
 
   if (task.source_state === "needs_reauth") {
@@ -975,24 +977,25 @@ function renderOnlineCoursesPanel() {
       foot.append(toggleCh);
     }
 
-    const ign = element("button", "忽略此课程", "course-ignore");
-    ign.type = "button";
-    ign.onclick = async (event) => {
+    const delCourse = element("button", "删除此课程", "course-delete");
+    delCourse.type = "button";
+    delCourse.title = "彻底删除该课程及全部关联任务，不再从平台同步回来";
+    delCourse.onclick = async (event) => {
       event.stopPropagation();
-      ign.disabled = true;
+      if (!window.confirm(`彻底删除课程「${displayName}」？\n删除后不再从平台同步回来。`)) return;
+      delCourse.disabled = true;
       try {
-        await request(api + "/api/ignore", { course: course.name, source: course.source });
-        refreshIgnoredButton();
+        await request(api + "/api/delete", { course: course.name, source: course.source });
         await refreshOnlineCourses();
         allTasks = await taskList(await request(api + "/api/tasks"));
         saveCachedTasks(allTasks);
-        showToast("已忽略 " + displayName, { type: "success", duration: 2200 });
+        showToast("已彻底删除 " + displayName, { type: "success", duration: 2200 });
       } catch {
-        ign.disabled = false;
-        showToast("忽略失败，请重试", { type: "error", duration: 2500 });
+        delCourse.disabled = false;
+        showToast("删除失败，请重试", { type: "error", duration: 2500 });
       }
     };
-    foot.append(ign);
+    foot.append(delCourse);
     mainCol.append(foot);
 
     // 展开的章节列表
@@ -1130,24 +1133,25 @@ function renderCourseView(all, filtered, now) {
     heading.append(courseChip(course.name), element("span", `未交 ${course.unsubmittedCount} / 共 ${course.totalCount}`));
     const firstTask = course.active[0] || course.done[0];
     if (firstTask) {
-      const ign = element("button", "忽略此课程", "course-ignore");
-      ign.type = "button";
-      ign.title = "整门课的作业都不再出现（可在「已忽略」里恢复）";
-      ign.onclick = async () => {
-        ign.disabled = true;
+      const delCourse = element("button", "删除此课程", "course-delete");
+      delCourse.type = "button";
+      delCourse.title = "彻底删除整门课的作业，不再从平台同步回来";
+      delCourse.onclick = async () => {
+        if (!window.confirm(`彻底删除课程「${course.name}」的全部任务？\n删除后不再从平台同步回来。`)) return;
+        delCourse.disabled = true;
         try {
-          await request(api + "/api/ignore", { course: firstTask.course, source: firstTask.source });
-          refreshIgnoredButton();
+          await request(api + "/api/delete", { course: firstTask.course, source: firstTask.source });
+          await refreshOnlineCourses();
           allTasks = await taskList(await request(api + "/api/tasks"));
           saveCachedTasks(allTasks);
           renderTasks(allTasks);
-          showToast("已忽略 " + course.name, { type: "success", duration: 2200 });
+          showToast("已彻底删除 " + course.name, { type: "success", duration: 2200 });
         } catch {
-          ign.disabled = false;
-          showToast("忽略失败，请重试", { type: "error", duration: 2500 });
+          delCourse.disabled = false;
+          showToast("删除失败，请重试", { type: "error", duration: 2500 });
         }
       };
-      heading.append(ign);
+      heading.append(delCourse);
     }
     section.append(heading);
 
@@ -1335,55 +1339,6 @@ async function refreshGradesCount() {
   if (currentTab === "grades") renderGradesPanel();
 }
 
-let ignoredItems = [];
-
-function renderIgnoredPanel() {
-  if (!ignoredItems.length) {
-    inbox.replaceChildren(statePanel("没有忽略过的内容", "在作业卡片或网课里点「忽略」，它们会出现在这里，也可以随时恢复。", "empty"));
-    return;
-  }
-  const list = element("div", "", "card-list");
-  for (const item of ignoredItems) {
-    const row = element("article", "", "card");
-    const body = element("div", "", "card-body");
-    const label = item.kind === "course" ? item.ref.split("|").slice(1).join("|") : "单条作业";
-    if (item.kind === "course") addCourseTile(row, label);
-    body.append(element("h3", label, item.kind === "course" ? "course-title" : ""), element("div", "已忽略", "card-meta"));
-    const restore = element("button", "恢复", "card-action");
-    restore.type = "button";
-    restore.onclick = async () => {
-      if (restore.disabled) return;
-      restore.disabled = true;
-      restore.textContent = "恢复中…";
-      const params = new URLSearchParams();
-      if (item.kind === "task") {
-        params.set("task_id", item.ref);
-      } else {
-        const [source, ...rest] = item.ref.split("|");
-        params.set("source", source);
-        params.set("course", rest.join("|"));
-      }
-      try {
-        const res = await fetch(api + "/api/ignore?" + params.toString(), { method: "DELETE" });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        showToast("已恢复", { type: "success", duration: 2000 });
-        await loadTasks();
-      } catch {
-        restore.disabled = false;
-        restore.textContent = "恢复";
-        showToast("恢复失败，请重试", { type: "error", duration: 2500 });
-      }
-    };
-    const controls = element("div", "", "card-actions");
-    controls.append(restore);
-    const content = element("div", "", "card-content");
-    content.append(body, controls);
-    row.append(content);
-    list.append(row);
-  }
-  inbox.replaceChildren(list);
-}
-
 function settingsStatus(item) {
   const state = item.sync;
   if (loginErrors.has(item.platform)) return loginErrors.get(item.platform);
@@ -1454,7 +1409,6 @@ function renderTasks(allIn) {
   updateTabCounts(allIn);
   if (currentTab === "timetable") return;
   if (currentTab === "course") { renderOnlineCoursesPanel(); return; }
-  if (currentTab === "ignored") { renderIgnoredPanel(); return; }
   if (currentTab === "grades") { renderGradesPanel(); return; }
   if (currentTab === "settings") { renderSettingsPanel(); return; }
   const alive = visibleTasks(allIn, now);
@@ -1775,62 +1729,6 @@ function enqueueSync(items, silent = false) {
 }
 syncButton.onclick = () => enqueueSync(connected());
 
-const restoreIgnoredBtn = document.querySelector("#restore-ignored");
-async function refreshIgnoredButton() {
-  try {
-    const res = await request(api + "/api/ignore");
-    const data = await res.json();
-    const n = (data.items || []).length;
-    ignoredItems = data.items || [];
-    restoreIgnoredBtn.hidden = n === 0;
-    restoreIgnoredBtn.textContent = `恢复忽略 (${n})`;
-    setTabCount("ignored", n);
-    if (currentTab === "ignored") renderIgnoredPanel();
-  } catch {
-    restoreIgnoredBtn.hidden = true;
-    if (currentTab === "ignored") {
-      showToast("已忽略列表没有读到，请稍后重试。", { type: "error", duration: 3000 });
-    }
-  }
-}
-restoreIgnoredBtn.onclick = async () => {
-  if (restoreIgnoredBtn.disabled) return;
-  let items;
-  try {
-    const res = await request(api + "/api/ignore");
-    items = (await res.json()).items || [];
-  } catch {
-    showToast("已忽略列表没有读到，请稍后重试。", { type: "error", duration: 3000 });
-    return;
-  }
-  if (!items.length) return;
-  if (!window.confirm(`恢复 ${items.length} 条被忽略的课程/作业？`)) return;
-  restoreIgnoredBtn.disabled = true;
-  restoreIgnoredBtn.textContent = "恢复中…";
-  restoreIgnoredBtn.setAttribute("aria-busy", "true");
-  try {
-    await Promise.all(items.map(async (it) => {
-      const params = new URLSearchParams();
-      if (it.kind === "task") {
-        params.set("task_id", it.ref);
-      } else {
-        const [source, ...rest] = it.ref.split("|");
-        params.set("source", source);
-        params.set("course", rest.join("|"));
-      }
-      const res = await fetch(api + "/api/ignore?" + params.toString(), { method: "DELETE" });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-    }));
-    showToast("已恢复 " + items.length + " 条", { type: "success", duration: 2200 });
-    await loadTasks();
-  } catch {
-    showToast("恢复失败，请重试。", { type: "error", duration: 3000 });
-  } finally {
-    restoreIgnoredBtn.disabled = false;
-    restoreIgnoredBtn.removeAttribute("aria-busy");
-  }
-};
-
 // 后台静默同步：每 5 分钟一次，不碰按钮、不弹 toast；数据没变时 renderTasks 会跳过重绘
 async function silentSync(items) {
   try {
@@ -1913,7 +1811,6 @@ async function syncTasks(items) {
 
 async function loadTasks() {
   inbox.setAttribute("aria-busy", "true");
-  refreshIgnoredButton();
   refreshGradesCount();
   refreshOnlineCourses();
   if (!hasLoadedOnce) {
@@ -2004,7 +1901,7 @@ function setTab(tab, { promptImport = false } = {}) {
   document.body.classList.toggle("tab-timetable", isTimetable);
   inbox.hidden = isTimetable;
   document.querySelector("#tt-page").hidden = !isTimetable;
-  document.querySelector(".toolbar-wrap").hidden = ["ignored", "settings", "grades", "timetable", "course"].includes(tab);
+  document.querySelector(".toolbar-wrap").hidden = ["settings", "grades", "timetable", "course"].includes(tab);
   if (isTimetable) timetable.open({ promptImport });
   if (tab === "course") {
     currentView = "course";
