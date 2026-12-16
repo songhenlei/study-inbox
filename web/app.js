@@ -407,6 +407,84 @@ function compareByDueAsc(a, b) {
   return (a.title || "").localeCompare(b.title || "", "zh-CN");
 }
 
+const REMOTE_LINK_NOTICE = "手机浏览器打开平台页需要先在该浏览器登录平台账号；登录态保存在电脑上，不会带到手机。也可以复制链接到 App 里打开。";
+
+function makeRemoteNotice() {
+  const note = element("p", REMOTE_LINK_NOTICE, "remote-link-note");
+  note.setAttribute("role", "note");
+  return note;
+}
+
+async function copyLinkWithFallback(url) {
+  const safeUrl = httpUrl(url);
+  if (!safeUrl) return false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(safeUrl);
+      showToast("已复制，可粘贴到 App 里打开", { type: "success", duration: 2400 });
+      return true;
+    } catch {
+      // Fall through to execCommand / prompt for HTTP LAN pages where Clipboard API is restricted.
+    }
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = safeUrl;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.top = "-9999px";
+    area.style.left = "-9999px";
+    document.body.append(area);
+    area.focus();
+    area.select();
+    area.setSelectionRange(0, safeUrl.length);
+    const ok = document.execCommand("copy");
+    area.remove();
+    if (ok) {
+      showToast("已复制，可粘贴到 App 里打开", { type: "success", duration: 2400 });
+      return true;
+    }
+  } catch {
+    // Fall through to prompt fallback.
+  }
+  window.prompt("请长按或全选下方链接复制，粘贴到 App 里打开：", safeUrl);
+  return false;
+}
+
+function makeCopyLinkButton(url, className = "card-action card-copy-link", label = "复制链接") {
+  const btn = element("button", label, className);
+  btn.type = "button";
+  btn.dataset.copyUrl = url;
+  btn.title = "复制链接到剪贴板，可粘贴到 App 里打开";
+  btn.onclick = (event) => {
+    event.stopPropagation();
+    copyLinkWithFallback(url);
+  };
+  return btn;
+}
+
+function makeExternalControl({ label, url, platform, className, disabled = false, title = "" }) {
+  const safeUrl = httpUrl(url);
+  if (isRemoteViewer && !disabled && safeUrl) {
+    const link = element("a", label, className + " is-external-link");
+    link.href = safeUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    if (title) link.title = title;
+    link.addEventListener("click", (event) => event.stopPropagation());
+    return link;
+  }
+  const btn = element("button", label, className);
+  btn.type = "button";
+  btn.disabled = disabled || !safeUrl;
+  if (title) btn.title = title;
+  if (!btn.disabled) {
+    btn.dataset.openUrl = safeUrl;
+    btn.dataset.openPlatform = platform;
+  }
+  return btn;
+}
+
 function makeCard(task, now, hideCourse = false) {
   const card = element("article", "", "card");
   card.tabIndex = 0;
@@ -452,17 +530,23 @@ function makeCard(task, now, hideCourse = false) {
     const navLabel = kind === "notice" && type === "exam" ? "查看考试通知"
       : kind === "detail" && type === "homework" ? "打开作业"
       : actions[kind];
-    const button = element("button", url && !examDetail ? navLabel : actions.none, "card-action");
-    button.type = "button";
-    button.disabled = serverDemo || examDetail || task.source_state === "needs_reauth" || kind === "none" || !url;
-    if (examDetail) button.title = "只打开考试通知或课程页";
-    if (!button.disabled) {
-      button.dataset.openUrl = url;
-      button.dataset.openPlatform = task.source;
-      if (isRemoteViewer) button.title = "直接打开原链接（带登录态免扫码直达请用电脑）";
+    const navDisabled = serverDemo || examDetail || task.source_state === "needs_reauth" || kind === "none" || !url;
+    const navTitle = examDetail ? "只打开考试通知或课程页"
+      : task.source_state === "needs_reauth" ? "登录已失效，重新授权后可打开"
+      : isRemoteViewer && !navDisabled ? "在手机浏览器打开原页面（需在手机浏览器登录）"
+      : "";
+    const navEl = makeExternalControl({
+      label: url && !examDetail ? navLabel : actions.none,
+      url,
+      platform: task.source,
+      className: "card-action card-open-link",
+      disabled: navDisabled,
+      title: navTitle,
+    });
+    controls.append(navEl);
+    if (isRemoteViewer && !navDisabled && url) {
+      controls.append(makeCopyLinkButton(url, "card-action card-copy-link"));
     }
-    if (task.source_state === "needs_reauth") button.title = "登录已失效，重新授权后可打开";
-    controls.append(button);
   }
   const toggle = element("button", isDone ? "撤销" : "完成", "card-action");
   toggle.type = "button";
@@ -820,8 +904,15 @@ async function openExternalUrl(platform, url) {
     return;
   }
   if (isRemoteViewer) {
-    const opened = window.open(safeUrl, "_blank", "noopener,noreferrer");
-    if (!opened) showToast("没能打开新页面，请在浏览器中允许弹窗，或在电脑端打开。", { duration: 3000 });
+    // 远程/手机端使用真 <a> 触发导航，避免 iOS Safari 拦截异步 window.open 弹窗。
+    const anchor = document.createElement("a");
+    anchor.href = safeUrl;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.style.display = "none";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
     return;
   }
   try {
@@ -866,6 +957,9 @@ function renderOnlineCoursesPanel() {
   }
 
   const fragment = document.createDocumentFragment();
+  if (isRemoteViewer) {
+    fragment.append(makeRemoteNotice());
+  }
   for (const course of courses) {
     const displayName = normalizeCourse(course.name);
     const total = Math.max(0, Number(course.items_total || 0));
@@ -875,24 +969,26 @@ function renderOnlineCoursesPanel() {
     const courseKeyId = `${course.source}:${course.course_id || displayName}`;
     const isExpanded = expandedOnlineCourses.has(courseKeyId);
 
-    const card = element("section", "", "course-card online-course-card" + (openUrl ? " is-clickable" : ""));
+    const card = element("section", "", "course-card online-course-card" + (openUrl && !isRemoteViewer ? " is-clickable" : ""));
     if (openUrl) {
-      card.tabIndex = 0;
-      card.setAttribute("role", "link");
-      card.setAttribute("aria-label", `打开网课 ${displayName}`);
       card.dataset.courseOpenUrl = openUrl;
       card.dataset.courseOpenPlatform = course.source;
-      card.addEventListener("click", (event) => {
-        if (event.target.closest("button, a, [data-open-url], .online-chapters")) return;
-        openExternalUrl(course.source, openUrl);
-      });
-      card.addEventListener("keydown", (event) => {
-        if (event.target !== card) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
+      if (!isRemoteViewer) {
+        card.tabIndex = 0;
+        card.setAttribute("role", "link");
+        card.setAttribute("aria-label", `打开网课 ${displayName}`);
+        card.addEventListener("click", (event) => {
+          if (event.target.closest("button, a, [data-open-url], .online-chapters")) return;
           openExternalUrl(course.source, openUrl);
-        }
-      });
+        });
+        card.addEventListener("keydown", (event) => {
+          if (event.target !== card) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openExternalUrl(course.source, openUrl);
+          }
+        });
+      }
     }
 
     addCourseTile(card, displayName);
@@ -907,8 +1003,16 @@ function renderOnlineCoursesPanel() {
       element("span", sources[course.source] || course.source, "source-name online-source-pill")
     );
     if (openUrl) {
-      const openHint = element("span", "打开课程 ›", "online-open-hint");
-      head.append(openHint);
+      if (isRemoteViewer && !serverDemo) {
+        const openLink = element("a", "打开课程 ›", "online-open-hint is-external-link");
+        openLink.href = openUrl;
+        openLink.target = "_blank";
+        openLink.rel = "noopener noreferrer";
+        openLink.title = "在手机浏览器打开课程页";
+        head.append(openLink);
+      } else {
+        head.append(element("span", "打开课程 ›", "online-open-hint"));
+      }
     }
 
     const meta = element("div", "", "course-card-meta");
@@ -934,28 +1038,38 @@ function renderOnlineCoursesPanel() {
         element("span", next.kind === "quiz" ? "测验" : "视频", "online-kind-badge " + (next.kind === "quiz" ? "is-quiz" : "is-video")),
         element("span", formatOnlineNextLabel(next), "online-next-text")
       );
-      const goBtn = element("button", "去完成", "primary online-go-btn");
-      goBtn.type = "button";
       const nextUrl = httpUrl(next.url) || openUrl;
-      goBtn.disabled = serverDemo || !nextUrl;
-      if (nextUrl && !serverDemo) {
-        goBtn.dataset.openUrl = nextUrl;
-        goBtn.dataset.openPlatform = course.source;
+      const nextActions = element("div", "", "online-next-actions");
+      const goEl = makeExternalControl({
+        label: "去完成",
+        url: nextUrl,
+        platform: course.source,
+        className: "primary online-go-btn",
+        disabled: serverDemo || !nextUrl,
+      });
+      nextActions.append(goEl);
+      if (isRemoteViewer && !serverDemo && nextUrl) {
+        nextActions.append(makeCopyLinkButton(nextUrl, "secondary online-copy-btn"));
       }
-      nextRow.append(nextInfo, goBtn);
+      nextRow.append(nextInfo, nextActions);
       mainCol.append(nextRow);
     } else {
       const doneRow = element("div", "", "online-next-row is-all-done");
       doneRow.append(element("span", "全部视频与章节测验已完成", "online-all-done-text"));
       if (openUrl) {
-        const openBtn = element("button", "进入课程", "secondary online-go-btn");
-        openBtn.type = "button";
-        openBtn.disabled = serverDemo;
-        if (!serverDemo) {
-          openBtn.dataset.openUrl = openUrl;
-          openBtn.dataset.openPlatform = course.source;
+        const doneActions = element("div", "", "online-next-actions");
+        const openEl = makeExternalControl({
+          label: "进入课程",
+          url: openUrl,
+          platform: course.source,
+          className: "secondary online-go-btn",
+          disabled: serverDemo,
+        });
+        doneActions.append(openEl);
+        if (isRemoteViewer && !serverDemo) {
+          doneActions.append(makeCopyLinkButton(openUrl, "secondary online-copy-btn"));
         }
-        doneRow.append(openBtn);
+        doneRow.append(doneActions);
       }
       mainCol.append(doneRow);
     }
@@ -1019,16 +1133,16 @@ function renderOnlineCoursesPanel() {
           const kindBadge = element("span", it.kind === "quiz" ? "测验" : "视频", "online-kind-mini " + (it.kind === "quiz" ? "is-quiz" : "is-video"));
           const label = (it.section_no ? it.section_no + " " : "") + (it.title || "");
           const itUrl = httpUrl(it.url) || openUrl;
-          const itemBtn = element("button", label, "online-item-link");
-          itemBtn.type = "button";
-          itemBtn.title = label;
-          itemBtn.disabled = serverDemo || !itUrl;
-          if (itUrl && !serverDemo) {
-            itemBtn.dataset.openUrl = itUrl;
-            itemBtn.dataset.openPlatform = course.source;
-          }
+          const itemEl = makeExternalControl({
+            label,
+            url: itUrl,
+            platform: course.source,
+            className: "online-item-link",
+            disabled: serverDemo || !itUrl,
+            title: label,
+          });
           const stText = it.status === "done" ? "已完成" : it.status === "todo" ? "未完成" : "待确认";
-          li.append(dot, kindBadge, itemBtn, element("span", stText, "online-item-status"));
+          li.append(dot, kindBadge, itemEl, element("span", stText, "online-item-status"));
           chList.append(li);
         }
         chSec.append(chList);
@@ -1536,6 +1650,9 @@ function renderTasks(allIn) {
     renderCourseView(tasks, filtered, now);
   } else {
     renderTimeView(filtered, now);
+  }
+  if (isRemoteViewer && (currentTab === "homework" || currentTab === "exam")) {
+    inbox.prepend(makeRemoteNotice());
   }
   const endText = currentTab === "course"
     ? `共 ${inbox.querySelectorAll(".course-card").length} 门课`

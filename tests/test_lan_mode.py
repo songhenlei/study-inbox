@@ -188,3 +188,57 @@ console.log(JSON.stringify({
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
     res = json.loads(proc.stdout.strip())
     assert res == {"loopback": True, "localhost": True, "lan": False, "ts": False}
+
+
+def test_frontend_remote_external_control_uses_real_anchor_and_local_keeps_button():
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    app_js = (Path(__file__).resolve().parents[1] / "web" / "app.js").read_text(encoding="utf-8")
+
+    # 远程模式下 openExternalUrl 不再调用 window.open（防 iOS Safari 拦截）
+    open_fn = app_js[app_js.index("async function openExternalUrl("):app_js.index("function renderOnlineCoursesPanel(")]
+    remote_branch = open_fn[open_fn.index("if (isRemoteViewer)"):open_fn.index("try {")]
+    assert "window.open(" not in remote_branch
+    assert 'anchor.rel = "noopener noreferrer"' in remote_branch
+    assert 'anchor.target = "_blank"' in remote_branch
+    assert "已复制，可粘贴到 App 里打开" in app_js
+    assert "登录态保存在电脑上，不会带到手机" in app_js
+
+    # 用最小 DOM mock 实测 makeExternalControl 在远程 vs 本地两种模式的输出
+    fn_start = app_js.index("function makeExternalControl(")
+    fn_end = app_js.index("function makeCard(")
+    fn_src = app_js[fn_start:fn_end]
+    script = (
+        """
+function element(tag, text, cls) {
+  return { tag, textContent: text || "", className: cls || "", dataset: {}, listeners: {},
+    addEventListener(ev, fn) { this.listeners[ev] = fn; } };
+}
+function httpUrl(v) {
+  try { const u = new URL(v); return (u.protocol === "http:" || u.protocol === "https:") ? u.href : ""; } catch { return ""; }
+}
+let isRemoteViewer = true;
+"""
+        + fn_src
+        + """
+const remoteEl = makeExternalControl({ label: "去完成", url: "https://mooc1.chaoxing.com/a", platform: "chaoxing", className: "primary online-go-btn" });
+isRemoteViewer = false;
+const localEl = makeExternalControl({ label: "去完成", url: "https://mooc1.chaoxing.com/a", platform: "chaoxing", className: "primary online-go-btn" });
+console.log(JSON.stringify({ remoteEl, localEl }));
+"""
+    )
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+    res = json.loads(proc.stdout.strip())
+    assert res["remoteEl"]["tag"] == "a"
+    assert res["remoteEl"]["href"] == "https://mooc1.chaoxing.com/a"
+    assert res["remoteEl"]["target"] == "_blank"
+    assert res["remoteEl"]["rel"] == "noopener noreferrer"
+    assert "openUrl" not in res["remoteEl"]["dataset"]
+
+    assert res["localEl"]["tag"] == "button"
+    assert res["localEl"]["dataset"]["openUrl"] == "https://mooc1.chaoxing.com/a"
+    assert res["localEl"]["dataset"]["openPlatform"] == "chaoxing"
+
