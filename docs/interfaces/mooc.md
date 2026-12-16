@@ -1,6 +1,7 @@
 # 中国大学 MOOC（icourse163.org）接口与适配器说明
 
-> 更新日期：2026-12-16 | 状态：**已接入并实测同步，新版深链 `/mooc/learn/{slug}/content/{lessonId}?tid=...&unitId=...&chapterId=...` 与 `/assessments` 已验证可用**
+> 更新日期：2026-12-16 | 状态：适配器已注册。当天的接口说明写过实测同步，**同日复查时本机 MOOC cookie 已过期**（见第 1 节）。文档刷新没有再登录复测，不能把「已实测」理解成现在还能同步。
+> 深链形式：`/mooc/learn/{slug}/content/{lessonId}?tid=...&unitId=...&chapterId=...` 与 `/assessments`。
 
 ## 1. 登录与会话判据
 
