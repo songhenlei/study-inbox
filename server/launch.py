@@ -6,6 +6,7 @@ import os
 import socket
 import subprocess
 import sys
+import urllib.request
 import webbrowser
 from pathlib import Path
 from threading import Thread
@@ -151,9 +152,25 @@ class LocalServer(uvicorn.Server):
         print(f"Open {self.url} in your browser.", file=sys.stderr, flush=True)
 
 
+def already_running(port: int) -> bool:
+    """True only when our own server answers on the port."""
+    try:
+        with urllib.request.urlopen(f"http://{HOST}:{port}/api/health", timeout=1.5) as response:
+            return response.status == 200
+    except (OSError, ValueError, urllib.error.URLError):
+        return False
+
+
 def serve(port, *, open_browser=False, lan=None):
     use_lan = is_lan_enabled(bool(lan)) if lan is not None else is_lan_enabled(False)
     url = f"http://{HOST}:{port}/web/"
+    if already_running(port):
+        # 双击多次时不要起第二个服务（第二个会绑端口失败或让页面空白）。
+        print(f"Study Inbox 已在运行：{url}", flush=True)
+        if open_browser:
+            if not open_in_isolated_edge(url):
+                webbrowser.open(url)
+        return 0
     prev_lan_env = os.environ.get("STUDY_INBOX_LAN")
     if use_lan:
         os.environ["STUDY_INBOX_LAN"] = "1"
