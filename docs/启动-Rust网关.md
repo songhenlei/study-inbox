@@ -1,8 +1,10 @@
 # 启动说明（Rust 网关 + Python worker）
 
-对照仓库里的 `install.cmd`、`start.cmd`、`start-hidden.vbs`、`stop.cmd`、`server/launch.py`、`server/demo.py`、`rust-core/launcher.py`、`rust-core/src/main.rs`。正常双击走 Rust 网关；`lan` 和 `demo` 仍走 Python。页面地址是 `http://127.0.0.1:8789/web/`。
+对照仓库里的 `install.cmd`、`start.cmd`、`start-hidden.vbs`、`stop.cmd`、`server/launch.py`、`server/demo.py`、`rust-core/launcher.py`、`rust-core/src/main.rs`。双击 `start.cmd` 走 Rust 网关；`lan` 和 `demo` 仍走 Python。页面地址是 `http://127.0.0.1:8789/web/`。
 
-更早的「用 `.cache\ui-edge` 开一个独立 Edge 窗口当主界面」已经不用了。主界面交给系统默认浏览器。Edge 仍要装，因为登录和同步走 Playwright 的 `channel=msedge`。
+更早的「用 `.cache\ui-edge` 开一个独立 Edge 窗口当主界面」已经不用了。`start.cmd` 用系统默认浏览器打开页面。桌面图标经 `start-app.vbs` 打开 WebView2 应用，详见 [桌面应用壳](应用壳-WebView2.md)。Edge 仍要装，因为登录和同步走 Playwright 的 `channel=msedge`。
+
+独立 Rust 预览用 `start-native.cmd` 或 `start-native.cmd demo`，需要先构建 release。平台同步和登录使用兼容入口。预览模式的功能见 [Rust 平台适配](Rust平台适配-第一轮.md)。
 
 ## 安装
 
@@ -16,7 +18,7 @@
 
 双击 `start.cmd`（不要加参数）：
 
-1. 已有 `rust-core\bin\study-inbox-gateway.exe`（没有则找 `rust-core\target\release\study-inbox-gateway.exe`）时走网关。仓库里跟踪的是前者：Windows x64 GUI 程序，2,874,368 字节，随 `98d2b3f` 提交。`.gitignore` 写了 `*.exe`，这份文件是例外、已经在 git 里。
+1. 已有 `rust-core\bin\study-inbox-gateway.exe`（没有则找 `rust-core\target\release\study-inbox-gateway.exe`）时走网关。仓库里跟踪的是前者：Windows x64 GUI 程序。`.gitignore` 写了 `*.exe`，这份文件是例外、已经在 git 里。
 2. 虚拟环境或 fastapi / uvicorn / requests / playwright / pymupdf / httpx 缺了，会先跑 `install.cmd -y`。安装失败只打印警告，网关仍会尝试起来，这时写操作可能不可用。
 3. `start.cmd` 再用 `start-hidden.vbs` 隐藏启动 `start.cmd hidden`。正常双击**没有要留着的黑窗口**，也不能靠关掉某个窗口退出。
 4. 隐藏进程先请求 `http://127.0.0.1:8789/api/health`。已经是自己的服务（正文里有 `ok`）就执行 `start "" http://127.0.0.1:8789/web/` 并退出，不会再抢日志文件。
@@ -24,7 +26,7 @@
    - 网关听 `127.0.0.1:8789`（可用 `STUDY_INBOX_PORT` 改）。
    - 网关直接读 SQLite，回答 6 个 GET：`/api/health`、`/api/tasks`、`/api/online-courses`、`/api/grades`、`/api/timetable`、`/api/calendar`，并托管 `/web/`。
    - 其余 `/api/*`（同步、登录、打开链接、忽略、删除、导入、导出、SSE）反代到 Python worker。worker 端口默认 **8790**（`STUDY_INBOX_WORKER_PORT`）。网关把这个端口写到管道，由 launcher 拉起 uvicorn。不是每次扫描一个空闲端口。
-   - 网关用 `cmd.exe /c start "" <url>` 打开**默认浏览器**。提交里的 exe 含有 `cmd.exe` 与 `start`，没有 `explorer.exe` 字符串。
+   - 网关用 `cmd.exe /c start "" <url>` 打开**默认浏览器**。
 6. 网关文件不存在，或上面的启动失败，才退回 Python：`python -m rust-core.launcher`（没有 `rust-core/launcher.py` 时是 `python -m server.launch`），仍是本机 8789。
 
 日志追加在 `.cache\tmp\gateway.log` 和 `.cache\tmp\worker.log`。
