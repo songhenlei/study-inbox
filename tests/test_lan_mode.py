@@ -100,12 +100,25 @@ def test_lan_mode_allows_private_and_tailscale_write_origins(app_client, monkeyp
     "http://192.168.0.100:9999",
     "https://192.168.0.100",
     "http://192.168.0.100:8789/extra",
+    "http://[invalid",
+    "http://@192.168.0.100:8789",
 ])
 def test_lan_mode_rejects_public_and_wrong_port_write_origins(app_client, monkeypatch, bad_origin):
     _, client = app_client
     monkeypatch.setenv("STUDY_INBOX_LAN", "1")
     r = client.post("/api/tasks", json=MANUAL, headers={"Origin": bad_origin})
     assert r.status_code == 403
+
+
+def test_exam_start_and_end_share_beijing_clock(app_client):
+    _, client = app_client
+    exam = dict(MANUAL, type="exam", start_at="2026-12-15T20:00:00-05:00", due_at="2026-12-16T03:00Z")
+    result = client.post("/api/tasks", json=exam)
+    assert result.status_code == 201
+    assert result.json()["start_at"] == "2026-12-16T09:00:00"
+    assert result.json()["due_at"] == "2026-12-16T11:00:00"
+    assert client.post("/api/tasks", json=dict(exam, start_at="2026-02-30T09:00")).status_code == 422
+    assert client.get("/api/tasks").json() == [result.json()]
 
 
 def test_launch_parse_args_and_lan_binding(monkeypatch, capsys):

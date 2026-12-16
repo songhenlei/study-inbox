@@ -7,18 +7,24 @@ set "TEMP=%TMP%"
 if not exist "%TMP%\" mkdir "%TMP%" 2>nul
 
 if not exist "%VENV_PY%" goto install
-rem Check presence without loading the PDF engine on every launch.
-"%VENV_PY%" -c "import sys; from importlib.util import find_spec; sys.exit(sys.version_info < (3, 10) or any(find_spec(mod) is None for mod in 'fastapi uvicorn requests playwright.sync_api pymupdf httpx pytest'.split()))" >nul 2>&1 && goto launch
-
-:install
-call install.cmd -y || goto failed
+rem Single preflight check: Python version + required packages + writable .cache\tmp (avoids 2nd Python spawn).
+"%VENV_PY%" -c "import os, sys, tempfile; from importlib.util import find_spec; mods='fastapi uvicorn requests playwright.sync_api pymupdf httpx pytest'.split(); sys.exit(1 if (sys.version_info < (3, 10) or any(find_spec(m) is None for m in mods)) else 0); tempfile.TemporaryFile(dir=os.environ['TEMP']).close()" >nul 2>&1
+if errorlevel 1 goto install
 
 :launch
-"%VENV_PY%" -c "import os, tempfile; tempfile.TemporaryFile(dir=os.environ['TEMP']).close()" >nul 2>&1
+rem Verify .cache\tmp is writable without spawning an extra Python interpreter.
+(type nul > "%TMP%\.write_check") 2>nul && del /q "%TMP%\.write_check" 2>nul
 if errorlevel 1 (
     echo ERROR: Cannot write to .cache\tmp. Extract the project to a writable folder.
     goto failed
 )
+goto run
+
+:install
+call install.cmd -y || goto failed
+goto launch
+
+:run
 
 set "DEMO_ARG="
 set "LAN_ARG="

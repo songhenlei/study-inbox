@@ -488,7 +488,7 @@ const script = [
   extractFn("filterTasks"),
   extractFn("filterOnlineCourses"),
   `
-  const now = new Date(INPUT.now).getTime();
+  const now = Date.parse(INPUT.now + "+08:00");
   // 1) 验证 48 条合成考试生命周期样例 100% 命中预期 phase & label
   const mismatches = [];
   for (const c of INPUT.exam_cases) {

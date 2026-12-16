@@ -713,14 +713,18 @@ def sync(cookies: list[dict]) -> dict:
         # 网课视频/章节测验抓取（按课程平分剩余预算，避免单门大课耗尽时间）
         sess.headers.update({"Referer": "https://mooc1.chaoxing.com/"})
         candidates = [(idx, c, _chapter_html(idx)) for idx, c in enumerate(courses) if _chapter_html(idx)]
+        online_complete = bool(courses) and len(candidates) == len(courses)
         global_deadline = monotonic() + ONLINE_BUDGET
         for pos, (idx, course, ch_html) in enumerate(candidates):
             remaining_courses = max(1, len(candidates) - pos)
             rem_time = global_deadline - monotonic()
             if rem_time <= 0:
+                online_complete = False
                 break
-            course_deadline = monotonic() + max(8.0, rem_time / remaining_courses)
-            oc = _fetch_course_online(sess, course, ch_html, min(global_deadline, course_deadline))
+            course_deadline = min(global_deadline, monotonic() + max(8.0, rem_time / remaining_courses))
+            oc = _fetch_course_online(sess, course, ch_html, course_deadline)
+            if oc is None and monotonic() >= course_deadline:
+                online_complete = False
             if oc is not None:
                 online_courses.append(oc)
     finally:
@@ -729,7 +733,7 @@ def sync(cookies: list[dict]) -> dict:
     return {
         "tasks": items,
         "online_courses": online_courses,
-        "online_courses_complete": bool(courses) and any(_chapter_html(i) for i in range(len(courses))),
+        "online_courses_complete": online_complete,
     }
 
 

@@ -448,6 +448,7 @@ def test_frontend_online_courses_filter_and_next_label():
 const out = filterOnlineCourses([
   { name: "高等数学", items_total: 163, chapters: [{ no: 2, items: [{ kind: "video" }] }] },
   { name: "离散数学B", items_total: 0, chapters: [{ no: 1, items: [{ kind: "document" }] }] },
+  { name: "只统计了课件", items_total: 3, chapters: [{ no: 1, items: [{ kind: "document" }] }] },
   { name: "空课", items_total: 0, chapters: [] },
   { name: "只有测验", items_total: 0, chapters: [{ no: 1, items: [{ kind: "quiz" }] }] },
 ]);
