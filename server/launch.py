@@ -99,34 +99,55 @@ def lan_banner_lines(port: int, lan_ips: list[str], tailscale_ip: str | None) ->
     return lines
 
 
+def _launch_browser(exe: Path, args: list[str]) -> None:
+    """Start the browser like Explorer would (ShellExecute); direct CreateProcess from Python can make Chrome exit immediately."""
+    if sys.platform == "win32":
+        import ctypes
+
+        result = ctypes.windll.shell32.ShellExecuteW(
+            None, "open", str(exe), subprocess.list2cmdline(args), None, 1
+        )
+        if result <= 32:
+            raise OSError(f"ShellExecuteW failed: {result}")
+        return
+    subprocess.Popen(
+        [str(exe), *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
+
+
 def open_in_isolated_edge(url: str) -> bool:
-    """Start a separate Edge profile so an elevated default instance cannot intercept the URL."""
+    """Start a dedicated Chrome/Edge app window so a user's elevated browser is never touched."""
     if sys.platform != "win32":
         return False
 
-    for name in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
-        base = os.environ.get(name)
-        if not base:
-            continue
-        exe = Path(base) / "Microsoft/Edge/Application/msedge.exe"
-        try:
-            if not exe.is_file():
+    candidates = (
+        ("Google/Chrome/Application/chrome.exe", "ui-chrome"),
+        ("Microsoft/Edge/Application/msedge.exe", "ui-edge"),
+    )
+    for relative, profile_name in candidates:
+        for name in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+            base = os.environ.get(name)
+            if not base:
                 continue
-            subprocess.Popen(
-                [
-                    str(exe),
-                    f"--user-data-dir={PROJECT_ROOT / '.cache' / 'ui-edge'}",
+            exe = Path(base) / relative
+            try:
+                if not exe.is_file():
+                    continue
+                args = [
+                    f"--user-data-dir={PROJECT_ROOT / '.cache' / profile_name}",
                     "--no-first-run",
                     "--no-default-browser-check",
-                    "--new-window",
-                    url,
-                ],
-                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                close_fds=True,
-            )
-        except (OSError, ValueError, subprocess.SubprocessError):
-            continue
-        return True
+                    f"--app={url}",
+                    "--window-size=1200,880",
+                ]
+                _launch_browser(exe, args)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            return True
     return False
 
 
@@ -142,8 +163,13 @@ class LocalServer(uvicorn.Server):
             Thread(target=self.open_page, daemon=True).start()
 
     def open_page(self):
-        if open_in_isolated_edge(self.url):
-            return
+        # 通过 Explorer 打开，保证浏览器以普通权限运行（直接 spawn 的浏览器在我们的后台环境里会被回收或继承提权）。
+        if sys.platform == "win32":
+            try:
+                subprocess.Popen(["explorer.exe", self.url], close_fds=True)
+                return
+            except OSError:
+                pass
         try:
             if webbrowser.open(self.url):
                 return
