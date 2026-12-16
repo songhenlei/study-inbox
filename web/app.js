@@ -69,6 +69,11 @@ const apiPortParam = new URLSearchParams(location.search).get("apiPort");
 const apiPort = Number(apiPortParam);
 const apiPortResolved = Number.isInteger(apiPort) && apiPort > 0 && apiPort <= 65535 ? apiPort : 8788;
 const isFilePreview = location.protocol === "file:";
+function isLocalHostname(hostname) {
+  const h = String(hostname || "").toLowerCase();
+  return h === "" || h === "127.0.0.1" || h === "localhost" || h === "::1";
+}
+const isRemoteViewer = !isFilePreview && !isLocalHostname(location.hostname);
 const api = apiPortParam
   ? (location.port === String(apiPortResolved) ? "" : "http://127.0.0.1:" + apiPortResolved)
   : (isFilePreview ? "http://127.0.0.1:" + apiPortResolved : "");
@@ -454,6 +459,7 @@ function makeCard(task, now, hideCourse = false) {
     if (!button.disabled) {
       button.dataset.openUrl = url;
       button.dataset.openPlatform = task.source;
+      if (isRemoteViewer) button.title = "直接打开原链接（带登录态免扫码直达请用电脑）";
     }
     if (task.source_state === "needs_reauth") button.title = "登录已失效，重新授权后可打开";
     controls.append(button);
@@ -810,6 +816,11 @@ async function openExternalUrl(platform, url) {
   if (!safeUrl) return;
   if (serverDemo) {
     showToast("演示模式不打开外部学习平台。", { duration: 2200 });
+    return;
+  }
+  if (isRemoteViewer) {
+    const opened = window.open(safeUrl, "_blank", "noopener,noreferrer");
+    if (!opened) showToast("没能打开新页面，请在浏览器中允许弹窗，或在电脑端打开。", { duration: 3000 });
     return;
   }
   try {
@@ -1395,7 +1406,13 @@ function renderSettingsPanel() {
   }
   const wrap = element("div", "", "settings-panel");
   wrap.append(element("h2", "平台", "group-heading"));
-  wrap.append(element("p", "登录后会自动同步作业、考试和成绩。登录过期时，点「重新登录」。", "settings-lead"));
+  wrap.append(element(
+    "p",
+    isRemoteViewer
+      ? "当前为手机/局域网查看模式：登录授权需要在电脑端完成，点「全部同步」会由电脑后台执行。"
+      : "登录后会自动同步作业、考试和成绩。登录过期时，点「重新登录」。",
+    "settings-lead"
+  ));
   const list = element("div", "", "card-list");
   for (const item of adapters) {
     const waiting = pending.get(item.platform);
@@ -1412,11 +1429,12 @@ function renderSettingsPanel() {
     body.append(element("h3", item.label || item.platform), status);
     const button = element(
       "button",
-      waiting ? "等待扫码…" : item.logged_in ? "重新登录" : "登录",
-      needsAction ? "primary" : "text-button"
+      isRemoteViewer ? "请在电脑端登录" : waiting ? "等待扫码…" : item.logged_in ? "重新登录" : "登录",
+      !isRemoteViewer && needsAction ? "primary" : "text-button"
     );
     button.type = "button";
-    button.disabled = !!waiting;
+    button.disabled = isRemoteViewer || !!waiting;
+    if (isRemoteViewer) button.title = "登录弹窗仅在电脑端运行";
     if (waiting) button.setAttribute("aria-busy", "true");
     button.onclick = () => login(item);
     const controls = element("div", "", "card-actions");
@@ -1611,10 +1629,14 @@ function renderConnections() {
     else if (item.sync?.state === "error" || loginErrors.has(platform)) row.classList.add("is-error");
     const status = loginErrors.get(platform) || platformStatus(item);
     const expired = item.sync?.state === "needs_reauth";
-    const button = element("button", state ? "等待扫码…" : logged_in ? "重新登录" : "登录",
-      !logged_in || expired ? "primary" : "text-button");
+    const button = element(
+      "button",
+      isRemoteViewer ? "在电脑上登录" : state ? "等待扫码…" : logged_in ? "重新登录" : "登录",
+      !isRemoteViewer && (!logged_in || expired) ? "primary" : "text-button"
+    );
     button.type = "button";
-    button.disabled = !!state;
+    button.disabled = isRemoteViewer || !!state;
+    if (isRemoteViewer) button.title = "登录弹窗仅在电脑端运行";
     if (state) button.setAttribute("aria-busy", "true");
     button.onclick = () => login(item);
     row.append(element("strong", label), element("span", status, item.sync?.state === "ok" ? "connected" : ""), button);
@@ -1656,6 +1678,10 @@ async function checkConnection(silent = false) {
 }
 
 async function login({ platform, logged_in }) {
+  if (isRemoteViewer) {
+    showToast("登录授权需要在电脑端完成。", { duration: 2500 });
+    return;
+  }
   if (pending.has(platform)) return;
   const state = { confirm: logged_in, started: false };
   pending.set(platform, state);

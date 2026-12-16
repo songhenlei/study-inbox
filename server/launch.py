@@ -1,6 +1,10 @@
-"""Run the page and API in one foreground loopback server."""
+"""Run the page and API in one foreground server (loopback by default, optional LAN)."""
 
 import argparse
+import ipaddress
+import os
+import socket
+import subprocess
 import sys
 import webbrowser
 from threading import Thread
@@ -9,6 +13,87 @@ import uvicorn
 
 
 HOST = "127.0.0.1"
+LAN_HOST = "0.0.0.0"
+_TAILSCALE_NET = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def _is_usable_lan_ipv4(addr: str) -> bool:
+    try:
+        ip = ipaddress.IPv4Address(addr)
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return False
+    return ip.is_private and ip not in _TAILSCALE_NET
+
+
+def detect_lan_ipv4s() -> list[str]:
+    """枚举本机可用的局域网 IPv4（首选默认出网网卡地址）。"""
+    found: list[str] = []
+
+    def add(addr: str) -> None:
+        if _is_usable_lan_ipv4(addr) and addr not in found:
+            found.append(addr)
+
+    # 先通过 UDP connect（不发包）拿默认路由接口的本地地址
+    for target in (("223.5.5.5", 80), ("192.0.2.1", 80)):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(target)
+            add(sock.getsockname()[0])
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+        for info in infos:
+            add(info[4][0])
+    except OSError:
+        pass
+    return found
+
+
+def detect_tailscale_ipv4() -> str | None:
+    """如果本机安装了 Tailscale 且在线，返回其 IPv4；否则返回 None。"""
+    try:
+        proc = subprocess.run(
+            ["tailscale", "ip", "-4"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in (proc.stdout or "").splitlines():
+        candidate = line.strip()
+        try:
+            ip = ipaddress.IPv4Address(candidate)
+            if not ip.is_loopback:
+                return candidate
+        except ValueError:
+            continue
+    return None
+
+
+def is_lan_enabled(cli_lan: bool = False) -> bool:
+    return bool(cli_lan or os.environ.get("STUDY_INBOX_LAN") == "1")
+
+
+def lan_banner_lines(port: int, lan_ips: list[str], tailscale_ip: str | None) -> list[str]:
+    lines = [f"Study Inbox (本机): http://{HOST}:{port}/web/ (Ctrl+C to stop)"]
+    if lan_ips:
+        for ip in lan_ips:
+            lines.append(f"Study Inbox (局域网/iPhone): http://{ip}:{port}/web/")
+    else:
+        lines.append(f"Study Inbox (局域网): 未检测到私网 IPv4，请在本机运行 ipconfig 查看后访问 http://<本机IP>:{port}/web/")
+    if tailscale_ip:
+        lines.append(f"Study Inbox (Tailscale): http://{tailscale_ip}:{port}/web/")
+    lines.append("[安全提示] 已开启局域网访问模式，同一 Wi-Fi / 局域网内的设备均可查看本机数据，用完请按 Ctrl+C 关闭。")
+    return lines
 
 
 class LocalServer(uvicorn.Server):
@@ -31,27 +116,45 @@ class LocalServer(uvicorn.Server):
         print(f"Open {self.url} in your browser.", file=sys.stderr, flush=True)
 
 
-def serve(port, *, open_browser=False):
+def serve(port, *, open_browser=False, lan=None):
+    use_lan = is_lan_enabled(bool(lan)) if lan is not None else is_lan_enabled(False)
     url = f"http://{HOST}:{port}/web/"
-    print(f"Study Inbox: {url} (Ctrl+C to stop)", flush=True)
-    config = uvicorn.Config("server.app:app", host=HOST, port=port, proxy_headers=False)
+    prev_lan_env = os.environ.get("STUDY_INBOX_LAN")
+    if use_lan:
+        os.environ["STUDY_INBOX_LAN"] = "1"
+        bind_host = LAN_HOST
+        for line in lan_banner_lines(port, detect_lan_ipv4s(), detect_tailscale_ipv4()):
+            print(line, flush=True)
+    else:
+        bind_host = HOST
+        print(f"Study Inbox: {url} (Ctrl+C to stop)", flush=True)
+    config = uvicorn.Config("server.app:app", host=bind_host, port=port, proxy_headers=False)
     server = LocalServer(config, url=url, open_browser=open_browser)
     try:
         server.run()
     except KeyboardInterrupt:
         return 0
+    finally:
+        if use_lan and prev_lan_env is None:
+            os.environ.pop("STUDY_INBOX_LAN", None)
     return 0 if server.started else 1
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--open-browser", action="store_true")
     parser.add_argument("--demo", action="store_true", help="temporary synthetic data only")
-    args = parser.parse_args()
+    parser.add_argument("--lan", action="store_true", help="bind 0.0.0.0 for same-Wi-Fi / Tailscale phone access")
+    parser.add_argument("--port", type=int, default=8789)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
     if args.demo:
         from server.demo import main as demo_main
         return demo_main(open_browser=args.open_browser)
-    return serve(8789, open_browser=args.open_browser)
+    return serve(args.port, open_browser=args.open_browser, lan=args.lan)
 
 
 if __name__ == "__main__":

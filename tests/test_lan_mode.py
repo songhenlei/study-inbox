@@ -1,0 +1,190 @@
+"""LAN / iPhone 访问模式（STUDY_INBOX_LAN=1）的 Host、Origin 与启动参数测试。"""
+
+import importlib
+import json
+import shutil
+import subprocess
+
+import pytest
+from fastapi.testclient import TestClient
+
+from core.store import Store
+from server import launch
+
+MANUAL = {
+    "source": "manual",
+    "title": "LAN 测试作业",
+    "course": "合成课程",
+    "type": "homework",
+    "status": "unknown",
+    "url_kind": "none",
+    "source_state": "manual",
+}
+
+
+@pytest.fixture
+def app_client(tmp_path, monkeypatch):
+    db_path = tmp_path / "lan.db"
+    monkeypatch.setenv("STUDY_INBOX_DB", str(db_path))
+    monkeypatch.delenv("STUDY_INBOX_LAN", raising=False)
+    module = importlib.import_module("server.app")
+    monkeypatch.setattr(module, "store", Store(db_path))
+    monkeypatch.setattr(module, "DEMO_MODE", False)
+    with TestClient(module.app, base_url="http://127.0.0.1:8789") as client:
+        yield module, client
+
+
+def test_default_mode_blocks_lan_host_and_origin(app_client):
+    _, client = app_client
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/health", headers={"Host": "192.168.0.100:8789"}).status_code == 400
+    assert client.get("/api/health", headers={"Host": "my-pc.tail1234.ts.net:8789"}).status_code == 400
+    denied = client.post("/api/tasks", json=MANUAL, headers={"Origin": "http://192.168.0.100:8789"})
+    assert denied.status_code == 403
+
+
+@pytest.mark.parametrize("lan_host", [
+    "127.0.0.1:8789",
+    "localhost:8789",
+    "192.168.0.100:8789",
+    "10.12.34.56:8789",
+    "172.16.0.1:8789",
+    "172.31.255.254:8789",
+    "100.64.10.20:8789",
+    "my-laptop.tail9a1b.ts.net:8789",
+])
+def test_lan_mode_allows_private_and_tailscale_hosts(app_client, monkeypatch, lan_host):
+    _, client = app_client
+    monkeypatch.setenv("STUDY_INBOX_LAN", "1")
+    r = client.get("/api/health", headers={"Host": lan_host})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True}
+
+
+@pytest.mark.parametrize("bad_host", [
+    "evil.example:8789",
+    "8.8.8.8:8789",
+    "172.32.0.1:8789",
+    "172.15.255.255:8789",
+    "100.128.0.1:8789",
+    "evil.ts.net.attacker.com:8789",
+    "192.168.0.100:99999",
+    "bad host:8789",
+])
+def test_lan_mode_still_rejects_public_and_invalid_hosts(app_client, monkeypatch, bad_host):
+    _, client = app_client
+    monkeypatch.setenv("STUDY_INBOX_LAN", "1")
+    r = client.get("/api/health", headers={"Host": bad_host})
+    assert r.status_code == 400
+
+
+@pytest.mark.parametrize("lan_origin", [
+    "http://192.168.0.100:8789",
+    "http://10.0.0.8:8789",
+    "http://172.20.10.2:8789",
+    "http://100.80.1.2:8789",
+    "http://my-pc.tail9a1b.ts.net:8789",
+    "https://my-pc.tail9a1b.ts.net",
+])
+def test_lan_mode_allows_private_and_tailscale_write_origins(app_client, monkeypatch, lan_origin):
+    _, client = app_client
+    monkeypatch.setenv("STUDY_INBOX_LAN", "1")
+    r = client.post("/api/tasks", json=MANUAL, headers={"Origin": lan_origin})
+    assert r.status_code == 201
+
+
+@pytest.mark.parametrize("bad_origin", [
+    "https://evil.example",
+    "http://evil.example:8789",
+    "http://8.8.8.8:8789",
+    "http://192.168.0.100:9999",
+    "https://192.168.0.100",
+    "http://192.168.0.100:8789/extra",
+])
+def test_lan_mode_rejects_public_and_wrong_port_write_origins(app_client, monkeypatch, bad_origin):
+    _, client = app_client
+    monkeypatch.setenv("STUDY_INBOX_LAN", "1")
+    r = client.post("/api/tasks", json=MANUAL, headers={"Origin": bad_origin})
+    assert r.status_code == 403
+
+
+def test_launch_parse_args_and_lan_binding(monkeypatch, capsys):
+    args = launch.parse_args(["--lan", "--open-browser", "--port", "8789"])
+    assert args.lan is True
+    assert args.open_browser is True
+    assert args.port == 8789
+
+    captured = {}
+
+    def fake_run(server):
+        captured["host"] = server.config.host
+        captured["port"] = server.config.port
+        captured["url"] = server.url
+        captured["env_lan"] = launch.os.environ.get("STUDY_INBOX_LAN")
+        server.started = True
+
+    monkeypatch.delenv("STUDY_INBOX_LAN", raising=False)
+    monkeypatch.setattr(launch.LocalServer, "run", fake_run)
+    monkeypatch.setattr(launch, "detect_lan_ipv4s", lambda: ["192.168.1.42"])
+    monkeypatch.setattr(launch, "detect_tailscale_ipv4", lambda: "100.64.0.9")
+
+    assert launch.serve(8789, open_browser=False, lan=True) == 0
+    assert captured == {
+        "host": "0.0.0.0",
+        "port": 8789,
+        "url": "http://127.0.0.1:8789/web/",
+        "env_lan": "1",
+    }
+    out = capsys.readouterr().out
+    assert "http://192.168.1.42:8789/web/" in out
+    assert "http://100.64.0.9:8789/web/" in out
+    assert "安全提示" in out
+
+
+def test_launch_env_var_enables_lan(monkeypatch):
+    captured = {}
+
+    def fake_run(server):
+        captured["host"] = server.config.host
+        server.started = True
+
+    monkeypatch.setenv("STUDY_INBOX_LAN", "1")
+    monkeypatch.setattr(launch.LocalServer, "run", fake_run)
+    monkeypatch.setattr(launch, "detect_lan_ipv4s", lambda: ["10.0.0.12"])
+    monkeypatch.setattr(launch, "detect_tailscale_ipv4", lambda: None)
+    assert launch.serve(8789, open_browser=False) == 0
+    assert captured["host"] == "0.0.0.0"
+
+
+def test_detect_tailscale_missing_binary_returns_none(monkeypatch):
+    def raise_not_found(*args, **kwargs):
+        raise FileNotFoundError("tailscale not found")
+
+    monkeypatch.setattr(launch.subprocess, "run", raise_not_found)
+    assert launch.detect_tailscale_ipv4() is None
+
+
+def test_frontend_is_local_hostname_detection():
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    app_js = (Path(__file__).resolve().parents[1] / "web" / "app.js").read_text(encoding="utf-8")
+    start = app_js.index("function isLocalHostname(")
+    end = app_js.index("const isRemoteViewer =")
+    snippet = app_js[start:end]
+    script = (
+        snippet
+        + """
+console.log(JSON.stringify({
+  loopback: isLocalHostname("127.0.0.1"),
+  localhost: isLocalHostname("localhost"),
+  lan: isLocalHostname("192.168.1.10"),
+  ts: isLocalHostname("my-pc.tail123.ts.net"),
+}));
+"""
+    )
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+    res = json.loads(proc.stdout.strip())
+    assert res == {"loopback": True, "localhost": True, "lan": False, "ts": False}
