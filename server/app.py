@@ -169,7 +169,7 @@ sync_state: dict[str, dict] = {}
 
 class TaskInput(BaseModel):
     id: str | None = None
-    source: Literal['chaoxing', 'yiban', 'yuketang', 'jw', 'manual']
+    source: Literal['chaoxing', 'yiban', 'yuketang', 'jw', 'mooc', 'manual']
     native_id: str | None = None
     type: Literal['homework', 'exam', 'course', 'notice']
     title: str
