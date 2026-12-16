@@ -52,3 +52,14 @@ def test_parse_exam_html_marks_doable_exam_and_completed_exam():
     assert "/exam/test/look?" in done["url"]
     assert "examId=11318006" in done["url"]
     assert "examAnswerId=172544806" in done["url"]
+
+
+def test_submit_time_from_look_page_uses_answer_time_not_page_clock():
+    html = (
+        "<div>当前时间 2026-12-16 19:22:12</div>"
+        "<div>领取时间： 2026-08-26 14:47</div>"
+        "<div>提交时间： 2026-08-26 14:59</div>"
+        "<div>考试用时： 12 分钟</div>"
+    )
+    assert chaoxing._submit_time_from_html(html) == "2026-08-26T14:59:00"
+    assert chaoxing._submit_time_from_html("<div>提交时间： 考试用时： 分钟</div>") is None

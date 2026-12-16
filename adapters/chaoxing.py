@@ -171,6 +171,17 @@ def _exam_time_iso(text: str | None) -> str | None:
         return None
 
 
+def _submit_time_from_html(page_html: str | None) -> str | None:
+    """从学习通已完成考试的 look 页提取「提交时间」（不能取页头的当前时间）。"""
+    text = TAGS.sub(" ", html_lib.unescape(page_html or ""))
+    text = re.sub(r"\s+", " ", text)
+    match = re.search(
+        r"提交时间[：:]\s*(\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)",
+        text,
+    )
+    return _exam_time_iso(match.group(1)) if match else None
+
+
 def _exam_list_url(course: dict, page_html: str) -> str | None:
     fields = _hidden_inputs(page_html or "")
     exam_enc = fields.get("examEnc") or ""
@@ -1121,9 +1132,34 @@ def sync(cookies: list[dict]) -> dict:
 
         with ThreadPoolExecutor(max_workers=12) as pool:
             exam_pages = list(pool.map(fetch_exams, range(len(courses))))
+        exam_items: list[dict] = []
         for course, exam_html in zip(courses, exam_pages):
             if exam_html:
-                items.extend(parse_exam_html(exam_html, course, now=now))
+                exam_items.extend(parse_exam_html(exam_html, course, now=now))
+
+        # 已完成考试的列表页只有「已完成」没有结束时间。逐个抓 look 页的
+        # 「提交时间」作为 due_at，供考试 7 天保留规则计算结束日期；取不到就保留原值。
+        done_items = [
+            item for item in exam_items
+            if item.get("status") == "done" and "/exam/test/look" in str(item.get("url") or "")
+        ]
+
+        def fetch_submit_time(item: dict) -> str | None:
+            try:
+                response = sess.get(item["url"], timeout=20, allow_redirects=True)
+                if response.status_code == 200 and not _is_reauth_url(response.url or ""):
+                    return _submit_time_from_html(response.text or "")
+            except requests.RequestException:
+                pass
+            return None
+
+        if done_items:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                submit_times = list(pool.map(fetch_submit_time, done_items))
+            for item, submit_time in zip(done_items, submit_times):
+                if submit_time:
+                    item["due_at"] = submit_time
+        items.extend(exam_items)
     finally:
         sess.close()
 
