@@ -126,7 +126,113 @@ def test_parse_term_dto_chapter_order_types_and_next():
     assert nxt["kind"] == "video"
     assert nxt["title"] == "2.1.3 革命过程"
     assert nxt["status"] == "todo"
-    assert "type=detail&id=20013&cid=2001" in nxt["url"]
+    assert (
+        nxt["url"]
+        == "https://www.icourse163.org/mooc/learn/ZSTU-1002603073/content/2001?tid=1488478444&unitId=20013&chapterId=200"
+    )
+    quiz_items = [it for it in oc["chapters"][1]["items"] if it["kind"] == "quiz"]
+    assert len(quiz_items) == 1
+    assert quiz_items[0]["url"] == "https://www.icourse163.org/mooc/learn/ZSTU-1002603073/assessments?tid=1488478444"
+
+
+def test_parse_term_dto_real_mooc_deep_links_and_nested_quiz_status():
+    """验证真实 getLastLearnedMocTermDto 结构（unit.lessonId/chapterId 与 quiz.test.userScore/viewStatus）。"""
+    payload = {
+        "code": 0,
+        "result": {
+            "mocTermDto": {
+                "id": 1488478444,
+                "courseName": "中国近现代史纲要",
+                "chapters": [
+                    {
+                        "id": 1252987070,
+                        "position": 5,
+                        "name": "第五讲",
+                        "lessons": [
+                            {
+                                "id": 1279352441,
+                                "position": 3,
+                                "name": "三、毛泽东领袖地位的形成",
+                                "units": [
+                                    {
+                                        "id": 1322144020,
+                                        "lessonId": 1279352441,
+                                        "chapterId": 1252987070,
+                                        "position": 1,
+                                        "name": "毛泽东领袖地位的形成",
+                                        "contentType": 1,
+                                        "viewStatus": 5,
+                                    }
+                                ],
+                            }
+                        ],
+                        "quizs": [
+                            {
+                                "id": 1279352443,
+                                "contentId": 1258874880,
+                                "chapterId": 1252987070,
+                                "name": "第五章 单元测验",
+                                "viewStatus": 5,
+                                "test": {"id": 1258874880, "usedTryCount": 1, "userScore": 21.0, "totalScore": 23.0},
+                            }
+                        ],
+                    },
+                    {
+                        "id": 1252987071,
+                        "position": 6,
+                        "name": "第六讲",
+                        "lessons": [
+                            {
+                                "id": 1279352444,
+                                "position": 1,
+                                "name": "一、从局部抗战到全国性抗战",
+                                "units": [
+                                    {
+                                        "id": 1322144027,
+                                        "lessonId": 1279352444,
+                                        "chapterId": 1252987071,
+                                        "position": 3,
+                                        "name": "千人坑累累白骨—侵华日军罪行滔滔",
+                                        "contentType": 1,
+                                        "viewStatus": 0,
+                                    }
+                                ],
+                            }
+                        ],
+                        "quizs": [
+                            {
+                                "id": 1279352448,
+                                "contentId": 1258871899,
+                                "chapterId": 1252987071,
+                                "name": "第六章 单元测验",
+                                "viewStatus": 0,
+                                "test": {"id": 1258871899, "usedTryCount": 0, "userScore": None, "totalScore": 23.0},
+                            }
+                        ],
+                    },
+                ],
+            }
+        },
+    }
+    oc = mooc.parse_term_dto("ZSTU-1002603073", "中国近现代史纲要", payload)
+    assert oc is not None
+    assert oc["items_total"] == 4
+    assert oc["items_done"] == 2
+    assert oc["chapters"][0]["items"][0]["url"] == (
+        "https://www.icourse163.org/mooc/learn/ZSTU-1002603073/content/1279352441"
+        "?tid=1488478444&unitId=1322144020&chapterId=1252987070"
+    )
+    assert oc["chapters"][0]["items"][1]["status"] == "done"
+    assert oc["chapters"][1]["items"][1]["status"] == "todo"
+    assert oc["chapters"][1]["items"][1]["url"] == (
+        "https://www.icourse163.org/mooc/learn/ZSTU-1002603073/assessments?tid=1488478444"
+    )
+    assert oc["next"] is not None
+    assert oc["next"]["title"] == "千人坑累累白骨—侵华日军罪行滔滔"
+    assert oc["next"]["url"] == (
+        "https://www.icourse163.org/mooc/learn/ZSTU-1002603073/content/1279352444"
+        "?tid=1488478444&unitId=1322144027&chapterId=1252987071"
+    )
 
 
 def test_parse_term_dto_retains_fully_completed_course():

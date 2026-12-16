@@ -1,6 +1,6 @@
 # 中国大学 MOOC（icourse163.org）接口与适配器说明
 
-> 更新日期：2026-12-16 | 状态：**适配器已接入注册（待用户重新扫码生成有效 `.cache/mooc-cookies.json` 后可一键同步）**
+> 更新日期：2026-12-16 | 状态：**已接入并实测同步，新版深链 `/mooc/learn/{slug}/content/{lessonId}?tid=...&unitId=...&chapterId=...` 与 `/assessments` 已验证可用**
 
 ## 1. 登录与会话判据
 
@@ -37,11 +37,13 @@
 
 | 原始字段 | 映射 |
 |---|---|
-| `unit.contentType == 1` | `kind = "video"`；深链 `#/learn/content?type=detail&id={unitId}&cid={lessonId}` |
-| `unit.contentType == 5` 或 `chapter.quizs[]` | `kind = "quiz"`；深链 `#/learn/testlist`（安全列表页，不自动进入作答） |
+| `unit.contentType == 1` | `kind = "video"`；新版深链 `/mooc/learn/{slug}/content/{lessonId}?tid={tid}&unitId={unitId}&chapterId={chapterId}`（其中 `lessonId` 取 `unit.lessonId \|\| lesson.id`，`unitId` 取 `unit.id`，`chapterId` 取 `unit.chapterId \|\| chapter.id`） |
+| `unit.contentType == 5` 或 `chapter.quizs[]` | `kind = "quiz"`；新版列表页 `/mooc/learn/{slug}/assessments?tid={tid}`（安全只读列表，不自动进入作答；实测直接跳 `/content/{quiz.id}` 会提示「真实课件详情缺少 contentId、contentType 或 unitId」） |
 | `contentType ∈ {3, 4, 6}`（文档 / 富文本 / 讨论） | 忽略，不计入视频/章节测验 |
-| 完成状态 | `finished=true` / `viewStatus>=5` / `learnProgress>=100` / `learnStatus=1` / `submitted=true` / `userScore!=null` → `done`；明确未完成字段 → `todo`；字段缺失 → `unknown`（不编造） |
+| 完成状态 | 视频/测验：`finished=true` / `viewStatus>=5` / `learnProgress>=100` / `learnStatus=1` / `submitted=true` / `userScore!=null` / `quiz.test.userScore!=null` / `quiz.test.usedTryCount>0` → `done`；明确未完成字段（含 `viewStatus<5`、`usedTryCount==0`）→ `todo`；字段缺失 → `unknown`（不编造） |
 | 过滤与保留 | 仅保留含至少 1 个视频或章节测验的课程；**全部刷完的课程同样保留显示**（`next = null`，网课页显示「全部视频与章节测验已完成」） |
+
+> **深链排错记录（2026-12-16）**：旧版 hash 路由 `#/learn/content?type=detail&id={id}&cid={cid}` 中 `id` 为 `lessonId`、`cid` 为 `unitId`；此前误将 `id` 填成 `unitId` 会导致页面弹出「该课时数据不存在」。新版智慧慕课已统一使用 `/mooc/learn/{slug}/content/{lessonId}?tid={tid}&unitId={unitId}&chapterId={chapterId}`，直接打开即可精准落到指定视频小节。
 
 ## 5. 适配器用法
 
