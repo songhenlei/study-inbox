@@ -37,6 +37,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from adapters.zstu_net import make_session, playwright_host_rules
+from core.store import BEIJING_TZ
 from core.timetable import _entry as validate_timetable_entry
 
 JW_BASE = "https://jwglxt.zstu.edu.cn"
@@ -71,7 +72,7 @@ class NeedsVpnError(RuntimeError):
 
 
 def _now_iso() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return datetime.now(BEIJING_TZ).replace(tzinfo=None).isoformat(timespec="seconds")
 
 
 def _clean(value: Any) -> str:
@@ -204,6 +205,15 @@ def _match_batch_sessions(ksmc: str, batch_sessions: dict[str, list[str]] | None
     return []
 
 
+def _exam_ended(start: str | None, end: str | None, now: datetime) -> bool:
+    if not start:
+        return False
+    if end and end > start:
+        return datetime.fromisoformat(end) <= now
+    # 只有开考时间时，当天仍可能在考试。与页面的次日零点边界一致。
+    return datetime.fromisoformat(start).date() < now.date()
+
+
 def parse_exams(
     items: list[dict[str, Any]] | None,
     *,
@@ -214,7 +224,7 @@ def parse_exams(
     """把正方考试查询 `items[]` 转成 Study Inbox 标准任务列表。
 
     已完成（`status='done'`）判定依据（满足其一即可）：
-    1. 考试时间 `kssj` 可解析且结束/开始时间早于当前时刻；
+    1. 已到明确的结束时间，或只知道开始时间且已过开考当日；
     2. 同课程同学期在成绩接口（`cjcx_cxXsgrcj.html`）已有未作废的正式成绩（`jxbmc`/`kch`/`kcmc` 匹配）；
     3. 当 `kssj` 为「未放开不可查」时，若该考试所属批次（`kscx_cxKssjByKsmc.html`）的**全部**场次均已结束
        （如全校期中考试仅 1 场且已过），则判定该批次考试已完成（单场次时同时回填精确开始时间）。
@@ -224,8 +234,7 @@ def parse_exams(
     stamp = synced_at or _now_iso()
     now_dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     if now_dt.tzinfo is not None:
-        from datetime import timedelta, timezone
-        now_dt = now_dt.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
+        now_dt = now_dt.astimezone(BEIJING_TZ).replace(tzinfo=None)
     graded_keys = _graded_course_keys(score_items)
     tasks: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -243,14 +252,7 @@ def parse_exams(
         due_at = start_iso
 
         # 依据 1：kssj 明确时间已过
-        ref_iso = end_iso or start_iso
-        status = "todo"
-        if ref_iso:
-            try:
-                if datetime.fromisoformat(ref_iso) < now_dt:
-                    status = "done"
-            except ValueError:
-                pass
+        status = "done" if _exam_ended(start_iso, end_iso, now_dt) else "todo"
 
         # 依据 2：同课程同学期已出正式成绩（未作废）
         if status != "done" and graded_keys:
@@ -266,21 +268,13 @@ def parse_exams(
                     break
 
         # 依据 3：kssj 未放开，但所属考试批次（ksmc）全部场次均已结束
-        if status != "done" and not ref_iso and batch_sessions:
+        if status != "done" and not start_iso and batch_sessions:
             sessions = _match_batch_sessions(ksmc, batch_sessions)
             parsed_sessions = [parse_exam_time(s) for s in sessions]
-            valid_ends = []
-            for s_iso, e_iso in parsed_sessions:
-                r = e_iso or s_iso
-                if r:
-                    try:
-                        valid_ends.append((s_iso, datetime.fromisoformat(r)))
-                    except ValueError:
-                        pass
-            if sessions and len(valid_ends) == len(sessions) and all(dt < now_dt for _, dt in valid_ends):
+            if parsed_sessions and all(_exam_ended(s, e, now_dt) for s, e in parsed_sessions):
                 status = "done"
-                if len(valid_ends) == 1 and valid_ends[0][0]:
-                    start_iso = valid_ends[0][0]
+                if len(parsed_sessions) == 1:
+                    start_iso = parsed_sessions[0][0]
                     due_at = start_iso
 
         sjbh = _clean(item.get("sjbh"))

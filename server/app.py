@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import json
 import os
@@ -16,7 +17,8 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel
 from core.paste import parse
@@ -98,18 +100,18 @@ def is_allowed_origin(origin: str, request_url, *, lan_mode: bool) -> bool:
         return True
     if not lan_mode:
         return False
-    parsed = urlparse(origin)
-    if parsed.scheme not in {'http', 'https'}:
-        return False
-    if parsed.username or parsed.password or parsed.path or parsed.params or parsed.query or parsed.fragment:
-        return False
-    hostname = (parsed.hostname or '').lower()
-    if not is_private_or_tailscale_host(hostname):
-        return False
     try:
+        parsed = urlparse(origin)
         port = parsed.port
     except ValueError:
         return False
+    if parsed.scheme not in {'http', 'https'}:
+        return False
+    if parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return False
+    if not is_allowed_host_header(parsed.netloc, lan_mode=lan_mode):
+        return False
+    hostname = (parsed.hostname or '').lower()
     allowed_ports = {8788, 8789}
     if request_url.port is not None:
         allowed_ports.add(request_url.port)
@@ -160,9 +162,15 @@ async def require_local_browser_origin(request: Request, call_next):
     response = await call_next(request)
     if DEMO_MODE and path.startswith('/api/'):
         response.headers['X-Study-Inbox-Demo'] = '1'
+    if path.startswith('/web/'):
+        if request.query_params.get('v') and path.endswith(('.js', '.css')):
+            response.headers.setdefault('Cache-Control', 'public, max-age=86400')
+        elif path in ('/web/', '/web/index.html'):
+            response.headers.setdefault('Cache-Control', 'no-cache')
     return response
 
 
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(LOCAL_BROWSER_ORIGINS),
@@ -176,6 +184,70 @@ DueDateHint = Annotated[str | None, AfterValidator(normalize_date_hint)]
 sync_lock = Lock()
 sync_state: dict[str, dict] = {}
 
+# 轻量只读响应缓存（按 Store 实例 + 写版本号 + SQLite/WAL 文件签名自动失效）
+_read_cache_lock = Lock()
+_read_cache: dict[str, tuple[tuple, bytes]] = {}
+
+# 轻量 SSE 实时事件广播（本机/局域网多端同步完成或编辑后自动刷新，无需手动 F5）
+_events_lock = Lock()
+_event_rev = 0
+_event_subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = set()
+MAX_SSE_SUBSCRIBERS = 32
+
+
+def _db_file_sig(path_str: str) -> tuple[int, int, int, int]:
+    try:
+        st = os.stat(path_str)
+        db_sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        db_sig = (0, 0)
+    try:
+        wst = os.stat(path_str + '-wal')
+        wal_sig = (wst.st_mtime_ns, wst.st_size)
+    except OSError:
+        wal_sig = (0, 0)
+    return db_sig + wal_sig
+
+
+def _cached_json_bytes(name: str, builder, *, extra_key=None) -> tuple[bytes, int]:
+    ver = getattr(store, 'version', 0)
+    key = (id(store), ver, _db_file_sig(store.path), extra_key)
+    with _read_cache_lock:
+        hit = _read_cache.get(name)
+        if hit is not None and hit[0] == key:
+            return hit[1], ver
+    data = builder()
+    raw = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    with _read_cache_lock:
+        _read_cache[name] = (key, raw)
+    return raw, ver
+
+
+def _notify_change(reason: str) -> int:
+    global _event_rev
+    payload = {'reason': reason, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+    with _events_lock:
+        _event_rev += 1
+        rev = _event_rev
+        payload['rev'] = rev
+        subs = list(_event_subscribers)
+    for loop, queue in subs:
+        def _push(q=queue, msg=payload):
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                q.put_nowait(msg)
+            except asyncio.QueueFull:
+                pass
+        try:
+            loop.call_soon_threadsafe(_push)
+        except RuntimeError:
+            pass
+    return rev
+
 class TaskInput(BaseModel):
     id: str | None = None
     source: Literal['chaoxing', 'yiban', 'yuketang', 'jw', 'mooc', 'manual']
@@ -183,7 +255,7 @@ class TaskInput(BaseModel):
     type: Literal['homework', 'exam', 'course', 'notice']
     title: str
     course: str | None = None
-    start_at: str | None = None
+    start_at: Due = None
     due_at: Due = None
     due_date_hint: DueDateHint = None
     status: Literal['todo', 'done', 'unknown']
@@ -216,34 +288,84 @@ class PasteInput(BaseModel):
 def health():
     return {'ok': True}
 
+
+@app.get('/api/revision')
+def revision():
+    with _events_lock:
+        rev = _event_rev
+    return {'rev': rev, 'store_version': getattr(store, 'version', 0)}
+
+
+@app.get('/api/events')
+async def events(request: Request, once: int = 0):
+    """Server-Sent Events：任一平台同步或任务变更后即刻推送修订号给所有已打开页面（含局域网手机）。"""
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=16)
+
+    async def stream():
+        with _events_lock:
+            init_rev = _event_rev
+            if not once and len(_event_subscribers) < MAX_SSE_SUBSCRIBERS:
+                _event_subscribers.add((loop, queue))
+        try:
+            yield f'event: ready\ndata: {json.dumps({"rev": init_rev})}\n\n'
+            if once:
+                return
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    yield f'event: update\ndata: {json.dumps(msg, ensure_ascii=False)}\n\n'
+                except asyncio.TimeoutError:
+                    yield ': keepalive\n\n'
+        finally:
+            with _events_lock:
+                _event_subscribers.discard((loop, queue))
+
+    return StreamingResponse(
+        stream(),
+        media_type='text/event-stream',
+        headers={'Cache-Control': 'no-cache', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no'},
+    )
+
+
 @app.get('/api/tasks')
-def tasks():
-    return store.list()
+def tasks(request: Request):
+    raw, ver = _cached_json_bytes('tasks', store.list)
+    etag = f'"t-{ver}-{len(raw)}"'
+    if request.headers.get('if-none-match') == etag:
+        return Response(status_code=304, headers={'ETag': etag})
+    return Response(content=raw, media_type='application/json', headers={'ETag': etag})
 
 
 @app.get('/api/grades')
-def grades(response: Response):
-    response.headers['Cache-Control'] = 'no-store'
-    return store.list_scores()
+def grades():
+    raw, _ = _cached_json_bytes('grades', store.list_scores)
+    return Response(content=raw, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 
 @app.get('/api/online-courses')
-def online_courses(response: Response):
-    response.headers['Cache-Control'] = 'no-store'
-    courses, generated_at = store.list_online_courses()
-    return {'courses': courses, 'generated_at': generated_at}
+def online_courses():
+    def _build():
+        courses, generated_at = store.list_online_courses()
+        return {'courses': courses, 'generated_at': generated_at}
+    raw, _ = _cached_json_bytes('online_courses', _build)
+    return Response(content=raw, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 
 @app.get('/api/timetable')
-def timetable(response: Response):
-    response.headers['Cache-Control'] = 'no-store'
-    return timetable_entries(store.list_timetable())
+def timetable():
+    raw, _ = _cached_json_bytes('timetable', lambda: timetable_entries(store.list_timetable()))
+    return Response(content=raw, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 
 @app.post('/api/timetable', status_code=201)
 def add_timetable_entry(row: dict):
     try:
-        return store.add_timetable_entry(row)
+        res = store.add_timetable_entry(row)
+        _notify_change('timetable')
+        return res
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
 
@@ -256,6 +378,7 @@ def update_timetable_entry(entry_id: int, fields: dict):
         raise HTTPException(422, str(exc)) from None
     if row is None:
         raise HTTPException(404, '未找到这条课程记录')
+    _notify_change('timetable')
     return row
 
 
@@ -263,18 +386,21 @@ def update_timetable_entry(entry_id: int, fields: dict):
 def delete_timetable_entry(entry_id: int):
     if not store.delete_timetable_entry(entry_id):
         raise HTTPException(404, '未找到这条课程记录')
+    _notify_change('timetable')
     return {'deleted': True}
 
 
 @app.get('/api/calendar')
-def calendar(response: Response):
-    response.headers['Cache-Control'] = 'no-store'
-    return store.get_calendar()
+def calendar():
+    today_key = datetime.now().date().isoformat()
+    raw, _ = _cached_json_bytes('calendar', store.get_calendar, extra_key=today_key)
+    return Response(content=raw, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 
 @app.delete('/api/timetable')
 def clear_timetable():
     store.clear_timetable()
+    _notify_change('timetable')
     return {'count': 0}
 
 
@@ -315,18 +441,24 @@ async def import_timetable(request: Request):
         if len(body) + len(chunk) > 10 * 1024 * 1024:
             raise HTTPException(413, '导入内容过大，请使用小于 10 MB 的课表')
         body.extend(chunk)
-    return await run_in_threadpool(_import_timetable, request.headers.get('content-type', ''), bytes(body))
+    res = await run_in_threadpool(_import_timetable, request.headers.get('content-type', ''), bytes(body))
+    _notify_change('timetable')
+    return res
 
 
 @app.post('/api/tasks', status_code=201)
 def create(task: TaskCreateInput):
     approval = task.replace_manual_deadline
     try:
-        return store.upsert(
+        saved = store.upsert(
             task.model_dump(exclude={'replace_manual_deadline'}),
             protect_manual_deadline=True,
             expected_deadline=(approval.due_at, approval.due_date_hint) if approval else None,
         )
+        if saved is None:
+            raise HTTPException(409, detail={'code': 'permanently_deleted'})
+        _notify_change('tasks')
+        return saved
     except ManualDeadlineConflict as exc:
         raise HTTPException(409, detail={
             'code': 'manual_deadline_conflict', 'due_at': exc.due_at, 'due_date_hint': exc.due_date_hint,
@@ -340,12 +472,14 @@ def patch(task_id: str, update: PatchInput):
     result = store.patch(task_id, values)
     if result is None:
         raise HTTPException(404, 'Task not found')
+    _notify_change('tasks')
     return result
 
 
 @app.delete('/api/tasks/{task_id}')
 def delete_task(task_id: str):
     removed = store.delete_task(task_id)
+    _notify_change('tasks')
     return {'deleted': True, 'removed': removed}
 
 @app.post('/api/import/paste')
@@ -425,9 +559,11 @@ def delete_item(body: IgnoreInput):
     """彻底删除单条任务或整门课程：删除数据行、移除已忽略条目并写入永久屏蔽。"""
     if body.task_id:
         removed = store.delete_task(body.task_id)
+        _notify_change('delete')
         return {'deleted': True, 'removed': removed}
     if body.course and body.source:
         counts = store.delete_course(body.source, body.course)
+        _notify_change('delete')
         return {'deleted': True, **counts}
     raise HTTPException(400, '需要 task_id，或 course 与 source')
 
@@ -445,11 +581,14 @@ def list_ignored():
 @app.post('/api/ignore')
 def add_ignored(body: IgnoreInput):
     if body.task_id:
-        store.ignore('task', body.task_id)
+        accepted = store.ignore('task', body.task_id)
     elif body.course and body.source:
-        store.ignore('course', f'{body.source}|{body.course}')
+        accepted = store.ignore('course', f'{body.source}|{body.course}')
     else:
         raise HTTPException(400, '需要 task_id，或 course 与 source')
+    if not accepted:
+        raise HTTPException(409, detail={'code': 'permanently_deleted'})
+    _notify_change('ignore')
     return {'ignored': len(_visible_ignored())}
 
 
@@ -461,6 +600,7 @@ def drop_ignored(task_id: str | None = None, course: str | None = None, source: 
         removed = store.unignore('course', f'{source}|{course}')
     else:
         raise HTTPException(400, '需要 task_id，或 course 与 source')
+    _notify_change('ignore')
     return {'removed': removed}
 
 
@@ -549,6 +689,7 @@ def sync_platform(platform: str):
             state, state='ok', last_success_at=datetime.now(timezone.utc).isoformat(timespec='seconds'),
             count=result['synced'],
         )
+    _notify_change(f'sync:{platform}')
     return result
 
 

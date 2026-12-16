@@ -1,7 +1,9 @@
 """双重保险（可撤销「忽略」 + 已忽略页「彻底删除」）测试。"""
 
 import importlib
+import json
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -174,6 +176,88 @@ def test_delete_endpoints_enforce_local_origin_protection(env_client):
     assert client.delete("/api/tasks/chaoxing:hw1", headers={"Origin": "https://evil.example"}).status_code == 403
     assert client.post("/api/delete", json={}, headers={"Origin": ORIGIN}).status_code == 400
     assert len(client.get("/api/tasks").json()) == 1
+
+
+def test_delete_course_clears_only_its_own_ignored_tasks(env_client):
+    _, store, client = env_client
+    store.upsert_many([_task("one"), _task("two", source="mooc"), _task("three", course="英语")])
+    for row in store.list():
+        store.ignore("task", row["id"])
+    course = {"source": "chaoxing", "course": "线性代数"}
+    client.post("/api/ignore", json=course)
+    assert client.post("/api/delete", json=course).json()["tasks_deleted"] == 1
+    assert store.ignored() == {("task", "mooc:two"), ("task", "chaoxing:three")}
+    assert store.upsert_many([_task("one"), _task("four")]) == []
+
+
+def test_deleted_items_cannot_be_readded_or_offered_for_restore(env_client):
+    _, store, client = env_client
+    task = _task("manual1", source="manual")
+    row = client.post("/api/tasks", json=task).json()
+    ref = {"task_id": row["id"]}
+    assert client.post("/api/delete", json=ref).status_code == 200
+    response = client.post("/api/tasks", json=task)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "permanently_deleted"
+    assert client.post("/api/ignore", json=ref).status_code == 409
+    course = {"source": "chaoxing", "course": "线性代数"}
+    client.post("/api/delete", json=course)
+    assert client.post("/api/tasks", json=_task()).status_code == 409
+    assert client.post("/api/ignore", json=course).status_code == 409
+    assert store.list() == [] and store.ignored() == set()
+
+
+def test_sync_prune_preserves_ignored_title_until_restored(env_client):
+    _, store, client = env_client
+    row = store.upsert(dict(_task(due_at="2020-01-01T10:00:00"), status="done"))
+    ref = {"task_id": row["id"]}
+    client.post("/api/ignore", json=ref)
+    assert store.prune_completed() == 0
+    assert client.get("/api/ignore").json()["items"][0]["title"] == row["title"]
+    assert client.delete("/api/ignore", params=ref).json() == {"removed": 1}
+    assert store.list() == [row]
+    assert store.prune_completed() == 1
+
+
+def test_api_sync_keeps_ignored_updates_and_suppresses_deletions(env_client, monkeypatch, tmp_path):
+    from server import app
+
+    _, store, client = env_client
+    monkeypatch.setattr(app, "ROOT", tmp_path)
+    monkeypatch.setattr(app, "sync_state", {})
+    fixture = tmp_path / "offline.json"
+    fixture.write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("STUDY_INBOX_COOKIES", str(fixture))
+    rows = [_task("hidden", course="英语"), _task("removed", course="英语"), _task("course")]
+    payload = {"tasks": rows, "online_courses": [_online_course()]}
+
+    def offline_sync(cmd, **kwargs):
+        Path(cmd[-1]).write_text(json.dumps(payload), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(app.subprocess, "run", offline_sync)
+    sync = "/api/sync/chaoxing"
+    assert client.post(sync).status_code == 200
+    hidden = {"task_id": "chaoxing:hidden"}
+    removed = {"task_id": "chaoxing:removed"}
+    course = {"source": "chaoxing", "course": "线性代数"}
+    for ref in (hidden, removed, course):
+        assert client.post("/api/ignore", json=ref).status_code == 200
+    for ref in (removed, course):
+        assert client.post("/api/delete", json=ref).status_code == 200
+    rows[0].update(title="可恢复的更新", status="done", due_at="2020-01-01T00:00")
+    rows.append(_task("new-under-deleted-course"))
+    assert client.post(sync).status_code == 200
+    assert client.get("/api/tasks").json() == []
+    assert client.get("/api/online-courses").json()["courses"] == []
+    ignored, = client.get("/api/ignore").json()["items"]
+    assert ignored["title"] == "可恢复的更新"
+    assert client.delete("/api/ignore", params=hidden).json()["removed"] == 1
+    rows[0].update(status="todo", due_at=None)
+    assert client.post(sync).status_code == 200
+    restored, = store.list()
+    assert (restored["id"], restored["status"], restored["confirmed_at"]) == ("chaoxing:hidden", "todo", None)
+    assert store.list_online_courses()[0] == []
 
 
 def test_frontend_two_stage_ignore_and_delete_ui():

@@ -120,7 +120,7 @@ def parse_exams(page: str) -> list[dict]:
         period = ""
         for m in re.finditer(r'<p class="bgc[^"]*"[^>]*>(.*?)</p>', block, re.S):
             text = _clean(m.group(1))
-            if " - " in text:
+            if PERIOD.search(text):
                 period = text
                 break
         rows.append(

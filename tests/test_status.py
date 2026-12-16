@@ -43,3 +43,21 @@ def test_platform_done_sets_done(tmp_path):
     store = Store(tmp_path / "t.db")
     store.upsert(_task(status="done"))
     assert store.list()[0]["status"] == "done"
+
+
+def test_local_confirmation_survives_platform_done_then_reopen(tmp_path):
+    store = Store(tmp_path / "t.db")
+    store.upsert(_task())
+    stamp = store.patch("chaoxing:x1", {"status": "done"})["confirmed_at"]
+    store.upsert(_task(status="done", confirmed_at=None))
+    for status in ("unknown", "todo"):
+        row = store.upsert(_task(status=status, title="平台更新标题"))
+        assert (row["status"], row["confirmed_at"], row["title"]) == ("done", stamp, "平台更新标题")
+
+
+def test_deadline_patch_does_not_pin_platform_done(tmp_path):
+    store = Store(tmp_path / "t.db")
+    row = store.upsert(_task(status="done"))
+    patched = store.patch(row["id"], {"due_at": None})
+    assert patched["confirmed_at"] is None
+    assert store.upsert(_task(status="todo"))["status"] == "todo"

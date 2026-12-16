@@ -25,7 +25,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from core.store import pick_next_online_item
+from core.store import BEIJING_TZ, pick_next_online_item
 
 CACHE = ROOT / ".cache"
 (CACHE / "tmp").mkdir(parents=True, exist_ok=True)
@@ -54,7 +54,7 @@ def _iso_ms(value) -> str | None:
     if ts > 1e11:
         ts /= 1000.0
     try:
-        return datetime.fromtimestamp(ts).isoformat(timespec="minutes")
+        return datetime.fromtimestamp(ts, BEIJING_TZ).replace(tzinfo=None).isoformat(timespec="minutes")
     except (OSError, OverflowError, ValueError):
         return None
 
@@ -170,6 +170,15 @@ def _mooc_assessments_url(course_slug: str, term_id: str | int | None) -> str:
     return f"{BASE}/mooc/learn/{course_slug}/assessments"
 
 
+def _term_dto(payload: dict | None) -> dict:
+    if not isinstance(payload, dict):
+        return {}
+    dto = payload.get("result", payload)
+    if isinstance(dto, dict) and isinstance(dto.get("mocTermDto"), dict):
+        dto = dto["mocTermDto"]
+    return dto if isinstance(dto, dict) else {}
+
+
 def parse_term_dto(
     course_slug: str,
     course_name: str,
@@ -183,13 +192,7 @@ def parse_term_dto(
     - 文档（3）/ 富文本（4）/ 讨论（6）自动忽略
     - 无任何视频/测验的课程返回 None；全部完成的课程保留（next=None）
     """
-    if not isinstance(payload, dict):
-        return None
-    dto = payload.get("result", payload)
-    if isinstance(dto, dict) and isinstance(dto.get("mocTermDto"), dict):
-        dto = dto["mocTermDto"]
-    if not isinstance(dto, dict):
-        return None
+    dto = _term_dto(payload)
 
     tid = term_id or dto.get("id") or dto.get("termId")
     name = (course_name or dto.get("courseName") or "").strip()
@@ -369,7 +372,7 @@ def _collect_live(cookies: list[dict]) -> dict:
         raise RuntimeError("NEEDS_REAUTH")
 
     jar = {c["name"]: c["value"] for c in cookies if isinstance(c, dict) and c.get("name")}
-    now_iso = datetime.now().replace(second=0, microsecond=0).isoformat(timespec="minutes")
+    now_iso = datetime.now(BEIJING_TZ).replace(tzinfo=None).isoformat(timespec="minutes")
     csrf_key = jar.get("NTESSTUDYSI", "")
     online_courses: list[dict] = []
     tasks: list[dict] = []
@@ -439,6 +442,7 @@ def _collect_live(cookies: list[dict]) -> dict:
                 raise RuntimeError("NEEDS_REAUTH")
 
             discovered = extract_home_courses(home_state.get("myLinks") or [])
+            online_complete = True
             # 同步更新 cookie jar（拿最新 NTESSTUDYSI）
             fresh_jar = {c["name"]: c["value"] for c in ctx.cookies() if c.get("name")}
             if not csrf_key:
@@ -473,6 +477,7 @@ def _collect_live(cookies: list[dict]) -> dict:
                             page.wait_for_timeout(2000)
 
                     if "/learn/" not in page.url:
+                        online_complete = False
                         continue
 
                     qs = parse_qs(urlparse(page.url).query)
@@ -518,6 +523,8 @@ def _collect_live(cookies: list[dict]) -> dict:
                         except (requests.RequestException, ValueError):
                             pass
 
+                    if not isinstance(_term_dto(term_dto_payload).get("chapters"), list):
+                        online_complete = False
                     oc = parse_term_dto(slug, name, term_dto_payload, term_id=tid)
                     if oc is not None:
                         online_courses.append(oc)
@@ -531,7 +538,7 @@ def _collect_live(cookies: list[dict]) -> dict:
         "tasks": tasks,
         "scores": [],
         "online_courses": online_courses,
-        "online_courses_complete": True,
+        "online_courses_complete": online_complete,
     }
 
 

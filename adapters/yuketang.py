@@ -26,7 +26,7 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from core.store import is_chapter_quiz_or_exercise, pick_next_online_item
+from core.store import BEIJING_TZ, is_chapter_quiz_or_exercise, normalize_due, pick_next_online_item
 
 BASE = "https://www.yuketang.cn"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141.0 Safari/537.36"
@@ -58,18 +58,40 @@ def _iso(value) -> str | None:
         if ts > 1e11:  # 雨课堂接口常返回毫秒级时间戳
             ts /= 1000.0
         try:
-            return datetime.fromtimestamp(ts).isoformat(timespec="minutes")
+            return datetime.fromtimestamp(ts, BEIJING_TZ).replace(tzinfo=None).isoformat(timespec="minutes")
         except (OSError, OverflowError, ValueError):
             return None
     text = str(value).strip()
     if text.isdigit():
         return _iso(int(text))
+    try:
+        normalized = normalize_due(text)
+        return normalized[:16] if normalized else None
+    except ValueError:
+        pass
+    # 兼容未补零的月、日、小时，不截掉时区后再将原始时刻当作北京时间。
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"):
         try:
-            return datetime.strptime(text[:19], fmt).isoformat(timespec="minutes")
+            return datetime.strptime(text, fmt).isoformat(timespec="minutes")
         except ValueError:
             continue
     return None
+
+
+def _exam_start(row: dict) -> str | None:
+    # 创建和发布公告的时间不能用来判断开考。
+    return _iso(row.get("start_time") or row.get("exam_start_time") or row.get("startTime"))
+
+
+def _type_code(value) -> int | None:
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return value if type(value) is int else None
 
 
 def _data(response) -> dict:
@@ -174,7 +196,7 @@ def _map_todo_item(cid: str, display: str, item: dict, now: str) -> tuple[dict |
 
     leaf_id = _identifier(item.get("leaf_id"))
     leaf_type_id = _identifier(item.get("leaf_type_id"))
-    raw_type = item.get("type")
+    raw_type = _type_code(item.get("type"))
     fallback_url = _course_url(cid)
 
     if raw_type in (5, 20):
@@ -192,7 +214,11 @@ def _map_todo_item(cid: str, display: str, item: dict, now: str) -> tuple[dict |
         url, url_kind = _safe_detail_url(item.get("link_url"), fallback_url)
 
     due = _iso(item.get("score_deadline_ts") or item.get("score_deadline"))
-    start_at = _iso(item.get("publish_time_ts") or item.get("publish_time"))
+    if task_type == "exam":
+        start_at = _exam_start(item)
+        due = due or _iso(item.get("end_time") or item.get("exam_end_time") or item.get("endTime"))
+    else:
+        start_at = _iso(item.get("publish_time_ts") or item.get("publish_time"))
     native_id = f"todo:{cid}:{leaf_id or leaf_type_id or name}"
     dedup_key = leaf_type_id or leaf_id or None
 
@@ -226,7 +252,7 @@ def _map_log_activity(cid: str, display: str, act: dict, now: str) -> tuple[dict
 
     act_id = _identifier(act.get("id"))
     cw_id = _identifier(act.get("courseware_id"))
-    raw_type = act.get("type")
+    raw_type = _type_code(act.get("type"))
     fallback_url = _course_url(cid)
     due = _iso(act.get("end_time") or act.get("deadline") or act.get("score_deadline"))
     start_at = _iso(act.get("create_time"))
@@ -234,6 +260,8 @@ def _map_log_activity(cid: str, display: str, act: dict, now: str) -> tuple[dict
     if raw_type in (3, 5, 20):
         # 试卷/测验考试
         task_type = "exam"
+        start_at = _exam_start(act)
+        due = due or _iso(act.get("exam_end_time") or act.get("endTime"))
         url, url_kind = fallback_url, "notice"
         finished = act.get("is_finished")
         status = "done" if finished is True else ("todo" if finished is False else "unknown")
@@ -498,7 +526,7 @@ def parse_online_course(
         ch_title = str(ch.get("name") or "").strip() or f"第 {idx} 章"
         ch_items: list[dict] = []
         for leaf in _iter_chapter_leaves(ch):
-            leaf_type = leaf.get("leaf_type")
+            leaf_type = _type_code(leaf.get("leaf_type"))
             # leaf_type: 0=视频, 4/6=习题作业测验, 5=考试试卷; 8=课堂PPT/授课课件(忽略)
             if leaf_type == 0:
                 kind = "video"
@@ -509,11 +537,11 @@ def parse_online_course(
             leaf_id = _identifier(leaf.get("id"))
             title = str(leaf.get("name") or "").strip() or ("视频" if kind == "video" else "章节测验")
             sched_val = schedules.get(leaf_id) if leaf_id else None
-            if isinstance(sched_val, (int, float)):
-                status = "done" if sched_val >= 1 else "todo"
-            elif isinstance(sched_val, dict):
+            if isinstance(sched_val, dict):
+                sched_val = sched_val.get("s")
+            if isinstance(sched_val, (int, float, str)):
                 try:
-                    s_num = float(sched_val.get("s") or 0)
+                    s_num = float(sched_val)
                 except (TypeError, ValueError):
                     s_num = 0.0
                 status = "done" if s_num >= 1 else "todo"
@@ -562,9 +590,9 @@ def _collect_online_courses(
     session: requests.Session | None = None,
 ) -> tuple[list[dict], bool]:
     """并发拉取各课堂的 mooc chapter/schedule，只产出含视频或章节测验的课程。"""
-    if not classrooms or not sku_by_cid or SCORE_BUDGET <= 0:
+    if not classrooms or not sku_by_cid:
         return [], True
-    if session is None and not jar.get("sessionid"):
+    if SCORE_BUDGET <= 0 or (session is None and not jar.get("sessionid")):
         return [], False
 
     budget = min(SCORE_BUDGET, 20)
@@ -584,10 +612,10 @@ def _collect_online_courses(
         ch_resp = _get_sess(sess, f"/mooc-api/v1/lms/learn/course/chapter?cid={cid}&sign={sku}", cid, sku)
         ch_data = _data(ch_resp)
         raw_chapters = ch_data.get("course_chapter")
-        if not isinstance(raw_chapters, list) or not raw_chapters:
-            return None, True
+        if not isinstance(raw_chapters, list):
+            return None, False
         has_media_or_quiz = any(
-            lf.get("leaf_type") in (0, 4, 5, 6)
+            _type_code(lf.get("leaf_type")) in (0, 4, 5, 6)
             for ch in raw_chapters
             if isinstance(ch, dict)
             for lf in _iter_chapter_leaves(ch)
@@ -630,7 +658,7 @@ def course_scores(jar: dict) -> list[dict]:
 
 def sync(cookies: list[dict], *, activity_session: requests.Session | None = None) -> dict:
     jar = {c["name"]: c["value"] for c in cookies if isinstance(c, dict) and c.get("name")}
-    now = datetime.now().replace(second=0, microsecond=0).isoformat(timespec="minutes")
+    now = datetime.now(BEIJING_TZ).replace(tzinfo=None).isoformat(timespec="minutes")
     items: list[dict] = []
 
     # 1) 我听的课（identity=2）。课程本身作为 type=course 落库，
@@ -659,11 +687,7 @@ def sync(cookies: list[dict], *, activity_session: requests.Session | None = Non
         title = str(exam.get("title") or exam.get("name") or exam.get("exam_name") or "").strip()
         if not title:
             continue
-        start_at = _iso(
-            exam.get("start_time")
-            or exam.get("exam_start_time")
-            or exam.get("startTime")
-        )
+        start_at = _exam_start(exam)
         due = _iso(
             exam.get("end_time")
             or exam.get("exam_end_time")
@@ -697,6 +721,9 @@ def sync(cookies: list[dict], *, activity_session: requests.Session | None = Non
     online_courses, online_complete = _collect_online_courses(
         jar, classrooms, sku_by_cid, session=activity_session
     )
+    # 课程列表或部分课堂 SKU 未取到时，只更新成功读取的网课。
+    if rows is None or len(rows) != len(classrooms) or (not complete and len(sku_by_cid) < len(classrooms)):
+        online_complete = False
 
     result = {
         "tasks": items,

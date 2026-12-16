@@ -510,9 +510,6 @@ section.task-group + section.task-group {
 .group-toggle[aria-expanded="true"] .chevron {
   transform: rotate(90deg);
 }
-.group-unconfirmed .card-list {
-  margin-top: 8px;
-}
 
 .course-done-wrap { margin-top: 8px; }
 .course-done-wrap:first-of-type { margin-top: 0; }
@@ -675,7 +672,7 @@ section.task-group + section.task-group {
   color: var(--muted);
 }
 
-/* Card Actions: Blue Text "打开详情" + Gray Capsule "完成" */
+/* 卡片操作 */
 .card-actions {
   flex-shrink: 0;
   display: flex;
@@ -1828,16 +1825,6 @@ a.card-action.card-open-link {
 }
 a.card-action.card-open-link:hover {
   background: var(--blue-soft);
-}
-.card-action.card-copy-link {
-  background: var(--bg);
-  color: #3c3c43;
-  border-radius: var(--radius-btn);
-  padding: 6px 10px;
-  font-size: var(--f13);
-}
-.card-action.card-copy-link:hover:not(:disabled) {
-  background: var(--fill-hover);
 }
 .online-next-actions {
   display: flex;

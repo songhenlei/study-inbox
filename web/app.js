@@ -86,6 +86,8 @@ const draftTitle = document.querySelector("#draft-title");
 const draftCourse = document.querySelector("#draft-course");
 const draftType = document.querySelector("#draft-type");
 const draftDate = document.querySelector("#draft-date");
+const draftHint = document.querySelector("#draft-hint");
+const defaultDraftHint = draftHint.textContent;
 const message = document.querySelector("#import-message");
 const filterBar = document.querySelector(".filter-bar");
 const viewSwitch = document.querySelector(".view-switch");
@@ -345,26 +347,27 @@ function courseChip(name) {
   return chip;
 }
 
+// 库内无时区的时间均为北京时间。手机不在东八区时也用同一时刻、同一天分组。
 function timestamp(value) {
-  return value ? new Date(value).getTime() : NaN;
+  if (!value) return NaN;
+  const iso = String(value).replace(" ", "T");
+  return Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso : iso + "+08:00");
 }
 
 function getBounds(now) {
-  const tomorrow = new Date(now);
-  tomorrow.setHours(24, 0, 0, 0);
-  const later = new Date(tomorrow);
-  later.setDate(later.getDate() + 7);
-  return { tomorrow: tomorrow.getTime(), later: later.getTime() };
+  const offset = 8 * hour;
+  const tomorrow = (Math.floor((now + offset) / day) + 1) * day - offset;
+  return { tomorrow, later: tomorrow + 7 * day };
 }
 
 function shortDate(deadline) {
-  const date = new Date(deadline);
-  return String(date.getMonth() + 1).padStart(2, "0") + "." + String(date.getDate()).padStart(2, "0");
+  const date = new Date(deadline + 8 * hour);
+  return String(date.getUTCMonth() + 1).padStart(2, "0") + "." + String(date.getUTCDate()).padStart(2, "0");
 }
 
 function shortTime(value) {
-  const date = new Date(value);
-  return String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+  const date = new Date(value + 8 * hour);
+  return String(date.getUTCHours()).padStart(2, "0") + ":" + String(date.getUTCMinutes()).padStart(2, "0");
 }
 
 function countdown(deadline, now) {
@@ -384,7 +387,7 @@ function examLifecycle(task, now) {
   // 2) 同时有 start_at 与 due_at 且 end > start：now < start 待考，start <= now < end 正在进行，now >= end 已结束；
   // 3) 仅有 start_at（或 due_at <= start_at）：now < start 待考，当天 23:59:59 前视为正在进行，次日 00:00 后已结束；
   // 4) 仅有 due_at：now < due 待考，now >= due 已结束；
-  // 5) 均无时间（如教务 kssj 未公布）：直接归为待考（时间未公布），不使用「待确认」。
+  // 5) 均无时间（如教务 kssj 未公布）：归为待考（时间未公布）。
   const start = timestamp(task.start_at);
   const due = timestamp(task.due_at);
   const hasStart = Number.isFinite(start);
@@ -400,10 +403,8 @@ function examLifecycle(task, now) {
     else if (now < due) phase = "ongoing";
     else phase = "ended";
   } else if (hasStart) {
-    const endOfDay = new Date(start);
-    endOfDay.setHours(23, 59, 59, 999);
     if (now < start) phase = "upcoming";
-    else if (now <= endOfDay.getTime()) phase = "ongoing";
+    else if (now < getBounds(start).tomorrow) phase = "ongoing";
     else phase = "ended";
   } else if (hasDue) {
     phase = now < due ? "upcoming" : "ended";
@@ -414,7 +415,7 @@ function examLifecycle(task, now) {
   const label = phase === "ongoing" ? "正在进行" : phase === "ended" ? "已结束" : "待考";
   let timeText = "";
   if (hasRange) {
-    const sameDay = shortDate(start) === shortDate(due);
+    const sameDay = getBounds(start).tomorrow === getBounds(due).tomorrow;
     const span = sameDay
       ? `${shortDate(start)} ${shortTime(start)}–${shortTime(due)}`
       : `${shortDate(start)} ${shortTime(start)} – ${shortDate(due)} ${shortTime(due)}`;
@@ -466,13 +467,7 @@ function httpUrl(value) {
 function localDateInput(value) {
   const time = timestamp(value);
   if (!Number.isFinite(time)) return "";
-  return new Date(time - new Date(time).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-}
-
-function draftDateValue(item) {
-  const exact = localDateInput(item?.due_at);
-  if (exact) return exact;
-  return /^\d{4}-\d{2}-\d{2}$/.test(item?.due_date_hint || "") ? item.due_date_hint + "T00:00" : "";
+  return new Date(time + 8 * hour).toISOString().slice(0, 16);
 }
 
 function compareByDueAsc(a, b) {
@@ -484,6 +479,12 @@ function compareByDueAsc(a, b) {
   if (fa) return -1;
   if (fb) return 1;
   return (a.title || "").localeCompare(b.title || "", "zh-CN");
+}
+
+function compareExams(a, b, now) {
+  const ta = examLifecycle(a, now).sortAt;
+  const tb = examLifecycle(b, now).sortAt;
+  return ta === tb ? (a.title || "").localeCompare(b.title || "", "zh-CN") : ta - tb;
 }
 
 const REMOTE_LINK_NOTICE = "手机浏览器打开平台页需要先在该浏览器登录平台账号；登录态保存在电脑上，不会带到手机。";
@@ -710,7 +711,10 @@ function emptyTaskPanel(hasTasks) {
       week: isExamTab ? "未来 7 天没有考试" : "未来 7 天没有要交的",
       all: isExamTab ? "已结束的考试先收起来了" : "已完成的先收起来了"
     }[currentFilter] || "暂无事务";
-    panel = statePanel(title, isExamTab ? "切到「全部」或打开「显示已结束」，可以看到往期考试。" : "切到「全部」，可以看到已完成的任务。", "empty");
+    const detail = currentFilter === "week"
+      ? "切到「全部」，可以查看其他时间的事项。"
+      : isExamTab ? "切到「全部」或打开「显示已结束」，可以看到往期考试。" : "切到「全部」，可以看到已完成的任务。";
+    panel = statePanel(title, detail, "empty");
     action("查看全部事务", "resetFilter");
     if (hasConnected) action("全部同步", "syncAll");
     else action("手动导入", "import");
@@ -863,12 +867,7 @@ function renderTimeView(filtered, now) {
     const { key, name, items } = group;
     if (!items.length) continue;
     if (isExamTab) {
-      items.sort((a, b) => {
-        const ea = examLifecycle(a, now).sortAt;
-        const eb = examLifecycle(b, now).sortAt;
-        if (ea !== eb) return ea - eb;
-        return (a.title || "").localeCompare(b.title || "", "zh-CN");
-      });
+      items.sort((a, b) => compareExams(a, b, now));
     } else {
       items.sort(compareByDueAsc);
     }
@@ -926,8 +925,6 @@ function filterOnlineCourses(courses) {
   if (!Array.isArray(courses)) return [];
   return courses.filter((c) => {
     if (!c || typeof c !== "object") return false;
-    const total = Number(c.items_total || 0);
-    if (total > 0) return true;
     const chs = Array.isArray(c.chapters) ? c.chapters : [];
     return chs.some((ch) =>
       Array.isArray(ch?.items) && ch.items.some((it) => it && (it.kind === "video" || it.kind === "quiz"))
@@ -976,7 +973,7 @@ function renderOnlineCoursesPanel() {
       "还没有含视频或测验的网课",
       hasConnected
         ? "这里只显示有视频或章节测验的网课。点「全部同步」拉取最新章节进度。"
-        : "先连接学习通或雨课堂，有视频或章节测验的网课会自动出现在这里。",
+        : "先连接学习通、雨课堂或中国大学 MOOC，有视频或章节测验的网课会自动出现在这里。",
       "empty"
     );
     const actionsEl = element("div", "", "state-actions");
@@ -1135,6 +1132,7 @@ function renderOnlineCoursesPanel() {
         await refreshOnlineCourses();
         allTasks = await taskList(await request(api + "/api/tasks"));
         saveCachedTasks(allTasks);
+        renderTasks(allTasks);
         showToast("已忽略 " + displayName, { type: "success", duration: 2200 });
       } catch {
         ign.disabled = false;
@@ -1216,13 +1214,15 @@ function renderCourseOverview(all, now) {
 function renderCourseView(all, filtered, now) {
   const isExamTab = currentTab === "exam";
   const isDoneTask = (t) => (isExamTab ? examLifecycle(t, now).isEnded : t.status === "done");
+  // 整课忽略和删除均按平台、原课名定位，同名课不能共用一个操作按钮。
+  const groupKey = (task) => `${task.source}|${task.course || ""}`;
   const fullTotals = new Map();
   for (const task of all) {
-    const name = normalizeCourse(task.course);
-    let stat = fullTotals.get(name);
+    const key = groupKey(task);
+    let stat = fullTotals.get(key);
     if (!stat) {
       stat = { total: 0, unsubmitted: 0 };
-      fullTotals.set(name, stat);
+      fullTotals.set(key, stat);
     }
     stat.total++;
     if (!isDoneTask(task)) stat.unsubmitted++;
@@ -1230,11 +1230,11 @@ function renderCourseView(all, filtered, now) {
 
   const courseMap = new Map();
   for (const task of filtered) {
-    const name = normalizeCourse(task.course);
-    let group = courseMap.get(name);
+    const key = groupKey(task);
+    let group = courseMap.get(key);
     if (!group) {
-      group = { name, active: [], done: [], nearestActiveDue: Infinity, nearestAnyDue: Infinity };
-      courseMap.set(name, group);
+      group = { key, name: normalizeCourse(task.course), active: [], done: [], nearestActiveDue: Infinity, nearestAnyDue: Infinity };
+      courseMap.set(key, group);
     }
     const deadline = isExamTab ? examLifecycle(task, now).refTime : timestamp(task.due_at);
     if (Number.isFinite(deadline) && deadline < group.nearestAnyDue) {
@@ -1252,7 +1252,7 @@ function renderCourseView(all, filtered, now) {
 
   const useFullTotals = currentFilter === "all" || currentFilter === "unsubmitted";
   const courses = Array.from(courseMap.values()).map((group) => {
-    const full = fullTotals.get(group.name) || { total: 0, unsubmitted: 0 };
+    const full = fullTotals.get(group.key) || { total: 0, unsubmitted: 0 };
     const unsubmittedCount = useFullTotals ? full.unsubmitted : group.active.length;
     const totalCount = useFullTotals ? full.total : (group.active.length + group.done.length);
     const nearestDue = Number.isFinite(group.nearestActiveDue) ? group.nearestActiveDue : group.nearestAnyDue;
@@ -1270,9 +1270,10 @@ function renderCourseView(all, filtered, now) {
   });
 
   const fragment = document.createDocumentFragment();
+  const compareTasks = isExamTab ? (a, b) => compareExams(a, b, now) : compareByDueAsc;
   courses.forEach((course, index) => {
-    course.active.sort(compareByDueAsc);
-    course.done.sort(compareByDueAsc);
+    course.active.sort(compareTasks);
+    course.done.sort(compareTasks);
 
     const section = element("section", "", "task-group course-group" + (course.unsubmittedCount === 0 ? " course-all-done" : ""));
     section.dataset.course = course.name;
@@ -1280,10 +1281,11 @@ function renderCourseView(all, filtered, now) {
     applyCourseColors(heading, courseIdentity(course.name));
     heading.append(courseChip(course.name), element("span", `${isExamTab ? "待考" : "未交"} ${course.unsubmittedCount} / 共 ${course.totalCount}`));
     const firstTask = course.active[0] || course.done[0];
-    if (firstTask) {
+    if (firstTask?.course?.trim() && firstTask.source) {
       const ign = element("button", "忽略此课程", "course-ignore");
       ign.type = "button";
-      ign.title = "隐藏整门课的作业（可在「已忽略」里恢复或彻底删除）";
+      ign.disabled = demoMode;
+      ign.title = `隐藏${sources[firstTask.source] || firstTask.source}的这门课（可在「已忽略」里恢复或彻底删除）`;
       ign.onclick = async () => {
         ign.disabled = true;
         try {
@@ -1311,12 +1313,12 @@ function renderCourseView(all, filtered, now) {
 
     if (course.done.length) {
       const doneWrap = element("div", "", "course-done-wrap");
-      const expanded = expandedCourseDone.has(course.name);
+      const expanded = expandedCourseDone.has(course.key);
       const listId = `course-done-list-${index}`;
 
       const toggle = element("button", "", "group-toggle course-done-toggle");
       toggle.type = "button";
-      toggle.dataset.toggleCourseDone = course.name;
+      toggle.dataset.toggleCourseDone = course.key;
       toggle.setAttribute("aria-expanded", String(expanded));
       toggle.setAttribute("aria-controls", listId);
       toggle.append(
@@ -1516,6 +1518,7 @@ function renderIgnoredPanel() {
     restore.onclick = async () => {
       if (restore.disabled) return;
       restore.disabled = true;
+      del.disabled = true;
       restore.textContent = "恢复中…";
       const params = new URLSearchParams();
       if (item.kind === "task") {
@@ -1531,6 +1534,7 @@ function renderIgnoredPanel() {
         await loadTasks();
       } catch {
         restore.disabled = false;
+        del.disabled = false;
         restore.textContent = "恢复";
         showToast("恢复失败，请重试", { type: "error", duration: 2500 });
       }
@@ -1574,7 +1578,7 @@ function renderIgnoredPanel() {
 function settingsStatus(item) {
   const state = item.sync;
   if (loginErrors.has(item.platform)) return loginErrors.get(item.platform);
-  if (!item.logged_in) return "未登录。点「登录」，在弹出的窗口里完成授权。";
+  if (!item.logged_in) return isRemoteViewer ? "未登录。请在电脑端完成授权。" : "未登录。点「登录」，在弹出的窗口里完成授权。";
   if (state?.state === "needs_reauth") return "登录已过期。旧记录还在，重新登录后会继续同步。";
   if (state?.state === "running") return "正在同步";
   if (state?.state === "ok" || state?.state === "error") return platformStatus(item);
@@ -1596,8 +1600,8 @@ function renderSettingsPanel() {
   wrap.append(element(
     "p",
     isRemoteViewer
-      ? "当前为手机/局域网查看模式：登录授权需要在电脑端完成，点「全部同步」会由电脑后台执行。"
-      : "登录后会自动同步作业、考试和成绩。登录过期时，点「重新登录」。",
+      ? "当前为手机/局域网查看模式：登录授权需要在电脑端完成，电脑同步完成后本页会自动实时刷新。"
+      : "登录后会自动同步作业、考试和成绩（轻量平台每 2 分钟轮询，重量平台每 8 分钟轮询；同步完成后通过实时事件自动刷新各端页面）。登录过期时，点「重新登录」。",
     "settings-lead"
   ));
   const list = element("div", "", "card-list");
@@ -1638,7 +1642,7 @@ function renderSettingsPanel() {
 function renderTasks(allIn) {
   const fromSkeleton = !!inbox.querySelector(".skeleton-list");
   const now = Date.now();
-  updateTabCounts(allIn);
+  updateTabCounts(allIn, now);
   if (currentTab === "timetable") return;
   if (currentTab === "course") { renderOnlineCoursesPanel(); return; }
   if (currentTab === "ignored") { renderIgnoredPanel(); return; }
@@ -1650,7 +1654,7 @@ function renderTasks(allIn) {
     : currentTab === "exam"
       ? alive.filter((t) => t.type === "exam")
       : alive;
-  // 数据没变就不重绘，避免自动刷新时整页闪一下
+  // 时段、倒计时和跨日分组也会在数据不变时改变。
   const renderKey = JSON.stringify([
     currentTab,
     currentFilter,
@@ -1660,7 +1664,9 @@ function renderTasks(allIn) {
     connected().length,
     demoMode,
     serverDemo,
-    tasks.map((task) => [task.id, task.status, task.due_at, task.due_date_hint,
+    getBounds(now).tomorrow,
+    tasks.map((task) => [task.id, task.status, task.start_at, task.due_at, task.due_date_hint,
+      task.type === "exam" ? examLifecycle(task, now) : countdown(timestamp(task.due_at), now),
       task.title, task.course, task.type, task.source, task.source_state, task.url, task.url_kind]),
   ]);
   if (!fromSkeleton && renderKey === lastRenderKey && inbox.childElementCount) {
@@ -1700,6 +1706,15 @@ function renderTasks(allIn) {
 function restoreScroll(y) {
   requestAnimationFrame(() => window.scrollTo(0, y));
 }
+
+// 平台没有新数据时也要切换考试状态。手机回到前台后立即校准。
+function refreshTaskClock() {
+  if (!hasLoadedOnce || document.visibilityState !== "visible") return;
+  if (currentTab === "exam" || currentTab === "homework") renderTasks(allTasks);
+  else updateTabCounts(allTasks);
+}
+setInterval(refreshTaskClock, 60000);
+document.addEventListener("visibilitychange", refreshTaskClock);
 
 async function request(url, body, method = "POST") {
   const options = { signal: AbortSignal.timeout(5000), cache: "no-store" };
@@ -1755,7 +1770,7 @@ function showStatus(tasks, demo) {
 function relativeTime(time) {
   const now = new Date();
   const minutes = Math.max(0, Math.floor((now - time) / 60000));
-  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(time).setHours(0, 0, 0, 0)) / day);
+  const days = (getBounds(now.getTime()).tomorrow - getBounds(time).tomorrow) / day;
   if (days === 1) return "昨天";
   if (days > 1) return days + " 天前";
   if (!minutes) return "刚刚";
@@ -1802,7 +1817,9 @@ function renderConnections() {
   loginBanner.replaceChildren();
   let container = loginBanner;
   if (!active.length) {
-    loginBanner.append(element("p", "选择一个平台，点「登录」，在弹出的 Edge 窗口扫码或输入账号密码。登录成功后会自动同步。"));
+    loginBanner.append(element("p", isRemoteViewer
+      ? "请在电脑端登录学习平台，登录成功后会自动同步。"
+      : "选择一个平台，点「登录」，在弹出的 Edge 窗口扫码或输入账号密码。登录成功后会自动同步。"));
   } else if (active.length === adapters.length && !pending.size && !loginErrors.size) {
     container = element("details");
     const needsAttention = active.some(item => ["needs_reauth", "needs_vpn", "error"].includes(item.sync?.state));
@@ -1853,7 +1870,7 @@ async function checkConnection(silent = false) {
   try {
     adapters = await readAdapters();
     renderConnections();
-    if (currentTab === "settings") renderSettingsPanel();
+    if (hasLoadedOnce && inbox.querySelector(".empty")) renderTasks(allTasks);
   } catch {
     loginBanner.hidden = true;
     if (currentTab === "settings") renderSettingsPanel();
@@ -1981,20 +1998,77 @@ async function refreshIgnoredButton() {
   }
 }
 
-// 后台静默同步：每 5 分钟一次，不碰按钮、不弹 toast；数据没变时 renderTasks 会跳过重绘
+// 后台自适应静默轮询（仅本机电脑端触发，避免手机端重复发起同步）：
+// - 轻量平台（易班/教务，耗时 ~3s）：默认每 2 分钟
+// - 重量平台（学习通/雨课堂/MOOC，耗时 14–54s）：默认每 8 分钟，避免触发平台频控
+const FAST_PLATFORMS = new Set(["yiban", "jw"]);
+const POLL_DEFAULTS_MS = { fast: 2 * 60 * 1000, heavy: 8 * 60 * 1000 };
+const lastAutoSyncAt = new Map();
+
+function readPollIntervalsMs() {
+  try {
+    const raw = localStorage.getItem("study-inbox:poll-intervals");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        fast: Math.max(60 * 1000, Number(parsed?.fast) || POLL_DEFAULTS_MS.fast),
+        heavy: Math.max(5 * 60 * 1000, Number(parsed?.heavy) || POLL_DEFAULTS_MS.heavy),
+      };
+    }
+  } catch {
+    // Ignore malformed custom poll config.
+  }
+  return POLL_DEFAULTS_MS;
+}
+
 async function silentSync(items) {
   try {
+    const nowMs = Date.now();
+    for (const it of items) lastAutoSyncAt.set(it.platform, nowMs);
     const results = await Promise.allSettled(items.map(item => syncPlatform(item.platform)));
     if (results.some(result => result.status === "fulfilled")) await loadTasks();
   } finally {
     await checkConnection(true);
   }
 }
+
 setInterval(() => {
-  if (!demoMode && document.visibilityState === "visible") {
-    enqueueSync(connected().filter(item => item.sync?.state !== "needs_reauth"), true);
+  if (demoMode || serverDemo || isRemoteViewer || document.visibilityState !== "visible") return;
+  const intervals = readPollIntervalsMs();
+  const nowMs = Date.now();
+  const dueItems = connected().filter((item) => {
+    if (item.sync?.state === "needs_reauth" || item.sync?.state === "needs_vpn") return false;
+    const interval = FAST_PLATFORMS.has(item.platform) ? intervals.fast : intervals.heavy;
+    const prev = lastAutoSyncAt.get(item.platform) || 0;
+    return nowMs - prev >= interval;
+  });
+  if (dueItems.length) enqueueSync(dueItems, true);
+}, 60 * 1000);
+
+// 实时事件订阅（SSE /api/events）：任一端同步或编辑后自动无感刷新本页
+let eventSource = null;
+let sseRefreshTimer = null;
+function connectEventStream() {
+  if (isFilePreview || serverDemo || demoMode || typeof EventSource !== "function") return;
+  if (eventSource) return;
+  try {
+    const es = new EventSource(api + "/api/events");
+    eventSource = es;
+    es.addEventListener("update", () => {
+      if (sseRefreshTimer) clearTimeout(sseRefreshTimer);
+      sseRefreshTimer = setTimeout(() => {
+        sseRefreshTimer = null;
+        void loadTasks();
+        void checkConnection(true);
+      }, 150);
+    });
+    es.onerror = () => {
+      // EventSource 自动重连；本地服务关闭时不弹干扰提示。
+    };
+  } catch {
+    eventSource = null;
   }
-}, 5 * 60 * 1000);
+}
 
 async function syncPlatform(platform) {
   const response = await fetch(api + "/api/sync/" + encodeURIComponent(platform), { method: "POST", signal: AbortSignal.timeout(240000) });
@@ -2039,6 +2113,7 @@ async function syncTasks(items) {
       }
     }));
     if (results.some(Boolean)) {
+      refreshIgnoredButton();
       refreshGradesCount();
       refreshOnlineCourses();
       allTasks = await taskList(await request(api + "/api/tasks"));
@@ -2061,15 +2136,19 @@ async function syncTasks(items) {
   }
 }
 
-async function loadTasks() {
-  inbox.setAttribute("aria-busy", "true");
+function refreshSecondaryMeta() {
   refreshIgnoredButton();
   refreshGradesCount();
   refreshOnlineCourses();
+}
+
+async function loadTasks() {
+  inbox.setAttribute("aria-busy", "true");
   if (!hasLoadedOnce) {
     inbox.replaceChildren(makeSkeleton());
   }
   try {
+    // 首屏优先拉取核心 /api/tasks 并立刻渲染，再异步补齐侧栏角标计数，减少首屏请求争抢。
     const response = await request(api + "/api/tasks");
     serverDemo = response.headers.get("X-Study-Inbox-Demo") === "1";
     const tasks = await taskList(response);
@@ -2081,6 +2160,8 @@ async function loadTasks() {
     hideNetworkError();
     renderTasks(allTasks);
     showStatus(allTasks, false);
+    if (!serverDemo) setTimeout(connectEventStream, 600);
+    setTimeout(refreshSecondaryMeta, 0);
   } catch {
     if (hasLoadedOnce) {
       showNetworkError("无法连接本地服务（" + api + "），已保留上次渲染的事务列表。");
@@ -2140,6 +2221,7 @@ function setTab(tab, { promptImport = false } = {}) {
   currentTab = tab;
   if (tab === "grades") refreshGradesCount();
   if (tab === "course") refreshOnlineCourses();
+  if (tab === "ignored") refreshIgnoredButton();
   // 管理面板替换了列表的 DOM，返回同一列表时也要重新渲染。
   lastRenderKey = "";
   for (const btn of document.querySelectorAll("[data-tab]")) {
@@ -2340,7 +2422,10 @@ parseForm.addEventListener("submit", async (event) => {
     draftTitle.value = draft.title ?? "";
     draftCourse.value = draft.course ?? "";
     draftType.value = draft.type;
-    draftDate.value = draftDateValue(draft);
+    draftDate.value = localDateInput(draft.due_at);
+    draftHint.textContent = draft.due_date_hint
+      ? `只识别到日期 ${draft.due_date_hint}，留空会保留日期提示，补充具体时间后才会导出到日历。`
+      : defaultDraftHint;
     draftForm.hidden = false;
     setMessage("");
     draftTitle.focus();
@@ -2417,7 +2502,9 @@ draftForm.addEventListener("submit", async (event) => {
     await loadTasks().catch(showLoadFailure);
   } catch (error) {
     if (session === importSession) {
-      const reason = error.status === 409 ? "已有事项刚刚更新；未覆盖，请重新确认。" : "添加失败，请确认服务已启动后重试。";
+      const reason = error.detail?.code === "permanently_deleted"
+        ? "该事项或所属课程已彻底删除，无法重新添加。"
+        : error.status === 409 ? "已有事项刚刚更新，未覆盖，请重新确认。" : "添加失败，请确认服务已启动后重试。";
       setMessage(reason);
       showToast(reason, { type: "error", duration: 3000 });
     }

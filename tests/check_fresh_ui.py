@@ -70,12 +70,13 @@ def check_empty(page):
         assert page.request.get(f'{API}/api/{endpoint}').json() == []
     platforms = page.request.get(API + '/api/adapters').json()
     print('平台', platforms)
-    assert len(platforms) == 4 and not any(p['logged_in'] for p in platforms)
+    assert {'chaoxing', 'yiban', 'yuketang', 'jw', 'mooc'} <= {p['platform'] for p in platforms}
+    assert not any(p['logged_in'] for p in platforms)
     page.goto(WEB + '?apiPort=8796')
     empty = page.locator('#inbox .empty')
     expect(empty).to_contain_text('还没有作业或考试')
     login = page.locator('#login-banner')
-    expect(login.locator('.platform-row button')).to_have_text(['登录'] * 4)
+    expect(login.locator('.platform-row button')).to_have_text(['登录'] * len(platforms))
     expect(login).to_contain_text('教务')
     expect(login).to_contain_text('自动同步')
     print('首页', empty.inner_text().splitlines(), login.inner_text().splitlines())
@@ -99,13 +100,14 @@ def check_empty(page):
 
 def check_pastes(page):
     today = date.today()
+    future = today + timedelta(days=3)
     cases = [
-        ('第二章练习 2026-12-18', '第二章练习', 'homework', '', '2026-12-18T00:00'),
-        ('12月20日前提交 实验报告', '实验报告', 'homework', '', f'{today.year}-12-20T00:00'),
-        ('明天 交 英语作业', '英语作业', 'homework', '', f'{today + timedelta(days=1)}T00:00'),
-        ('《大学物理》期末考试 2026-12-22 09:00', '期末考试', 'exam', '大学物理', '2026-12-22T09:00'),
-        ('课程：高数，第三章作业 截止：12月19日 18:00', '第三章作业', 'homework', '高数', f'{today.year}-12-19T18:00'),
-        ('截止时间：12月21日 15:30 数据结构作业', '数据结构作业', 'homework', '', f'{today.year}-12-21T15:30'),
+        ('第二章练习 2026-12-18', '第二章练习', 'homework', '', '2026-12-18'),
+        ('12月20日前提交 实验报告', '实验报告', 'homework', '', f'{today.year}-12-20'),
+        ('明天 交 英语作业', '英语作业', 'homework', '', str(today + timedelta(days=1))),
+        (f'《大学物理》期末考试 {future} 09:00', '期末考试', 'exam', '大学物理', f'{future}T09:00'),
+        (f'课程：高数，第三章作业 截止：{future} 18:00', '第三章作业', 'homework', '高数', f'{future}T18:00'),
+        (f'截止时间：{future} 15:30 数据结构作业', '数据结构作业', 'homework', '', f'{future}T15:30'),
         ('乱写一行', '乱写一行', 'notice', '', ''),
     ]
     for i, (text, title, kind, course, due) in enumerate(cases):
@@ -116,11 +118,16 @@ def check_pastes(page):
         expect(page.locator('#draft-title')).to_have_value(title)
         expect(page.locator('#draft-type')).to_have_value(kind)
         expect(page.locator('#draft-course')).to_have_value(course)
-        expect(page.locator('#draft-date')).to_have_value(due)
+        exact = 'T' in due
+        expect(page.locator('#draft-date')).to_have_value(due if exact else '')
+        if due and not exact:
+            expect(page.locator('#draft-hint')).to_contain_text(due)
         with page.expect_response(lambda r: r.url == API + '/api/tasks' and r.request.method == 'POST') as result:
             page.locator('#draft-form button').click()
         row = result.value.json()
         assert result.value.status == 201 and row['status'] == 'todo'
+        assert row['due_at'] == (due + ':00' if exact else None)
+        assert row['due_date_hint'] == (due if due and not exact else None)
         print(text, '→', result.value.status, row['title'], row['type'], row['course'], row['due_at'], row['status'])
         expect(page.locator('#inbox').get_by_role('heading', name=title, exact=True)).to_be_visible()
         if i == 0:
@@ -136,8 +143,11 @@ def check_pastes(page):
     data = download.value.path().read_text(encoding='utf-8')
     print(download.value.suggested_filename, data.count('BEGIN:VEVENT'), '个事件')
     print('\n'.join(line for line in data.splitlines() if line.startswith(('DTSTART', 'SUMMARY'))))
-    assert data.count('BEGIN:VEVENT') == len(cases) - 1 and '乱写一行' not in data
-    for _, title, _, course, due in cases[:-1]:
+    assert data.count('BEGIN:VEVENT') == sum('T' in due for *_, due in cases)
+    for _, title, _, course, due in cases:
+        if 'T' not in due:
+            assert title not in data
+            continue
         stamp = due.replace('-', '').replace(':', '') + '00'
         summary = title + (f'（{course}）' if course else '')
         assert f'DTSTART;TZID=Asia/Shanghai:{stamp}\nSUMMARY:{summary}\n' in data

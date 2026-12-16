@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from core.timetable import _entry, fingerprint
 
+BEIJING_TZ = timezone(timedelta(hours=8))
 FIELDS = ('id', 'source', 'native_id', 'type', 'title', 'course', 'start_at', 'due_at', 'due_date_hint', 'status', 'url', 'url_kind', 'source_state', 'last_synced_at', 'confirmed_at', 'created_at', 'updated_at')
 TIMETABLE_FIELDS = ('day', 'start', 'end', 'name', 'weeks', 'room', 'teacher', 'kch', 'credit')
 TIMETABLE_COLUMNS = ', '.join((*TIMETABLE_FIELDS, 'source', 'updated_at'))
@@ -31,7 +32,7 @@ def normalize_due(value):
     dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if dt.tzinfo:
         try:
-            dt = dt.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
+            dt = dt.astimezone(BEIJING_TZ).replace(tzinfo=None)
         except OverflowError as exc:
             raise ValueError('Date out of range') from exc
     return dt.isoformat(timespec='seconds')
@@ -51,7 +52,7 @@ class ManualDeadlineConflict(Exception):
 
 
 def now():
-    return datetime.now().isoformat(timespec='seconds')
+    return datetime.now(BEIJING_TZ).replace(tzinfo=None).isoformat(timespec='seconds')
 
 def make_id(task):
     if task.get('native_id') is not None and str(task['native_id']).strip():
@@ -61,6 +62,7 @@ def make_id(task):
 
 def prepare(data):
     task = {k: data.get(k) for k in FIELDS}
+    task['start_at'] = normalize_due(task['start_at'])
     task['due_at'] = normalize_due(task['due_at'])
     task['due_date_hint'] = None if task['due_at'] else normalize_date_hint(task['due_date_hint'])
     task['id'] = data.get('id') or make_id(task)
@@ -271,7 +273,11 @@ def _normalize_online_course(source: str, row: dict) -> dict | None:
 class Store:
     def __init__(self, path):
         self.path = str(path)
+        self._version = 0
         with self.connect() as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA synchronous=NORMAL')
+            db.execute('PRAGMA temp_store=MEMORY')
             db.execute('BEGIN IMMEDIATE')
             db.execute('CREATE TABLE IF NOT EXISTS tasks (' + ', '.join(f'{k} TEXT' + (' PRIMARY KEY' if k == 'id' else '') for k in FIELDS) + ')')
             if 'due_date_hint' not in {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}:
@@ -318,9 +324,18 @@ class Store:
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (source, course_id)
             )''')
+            db.execute('CREATE INDEX IF NOT EXISTS idx_tasks_source_type ON tasks (source, type)')
+            db.execute('CREATE INDEX IF NOT EXISTS idx_tasks_status_due ON tasks (status, due_at)')
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    def _bump(self) -> None:
+        self._version += 1
 
     def connect(self):
-        db = sqlite3.connect(self.path)
+        db = sqlite3.connect(self.path, timeout=5.0)
         db.row_factory = sqlite3.Row
         return db
 
@@ -334,9 +349,11 @@ class Store:
         values = {'kch': None, 'credit': None, **_entry(row),
                   'source': 'manual', 'updated_at': now(), 'source_ref': None}
         with self.connect() as db:
-            return dict(db.execute(
+            res = dict(db.execute(
                 TIMETABLE_INSERT + f' RETURNING id, {TIMETABLE_COLUMNS}', values
             ).fetchone())
+        self._bump()
+        return res
 
     def update_timetable_entry(self, entry_id: int, fields: dict) -> dict | None:
         with self.connect() as db:
@@ -350,11 +367,13 @@ class Store:
             if row['source'] != 'manual' and not ref:
                 ref = _timetable_ref(row)
             assignments = ', '.join(f'{k}=:{k}' for k in TIMETABLE_FIELDS)
-            return dict(db.execute(
+            res = dict(db.execute(
                 f'UPDATE timetable SET {assignments}, updated_at=:updated_at, source_ref=:source_ref '
                 f'WHERE id=:id RETURNING id, {TIMETABLE_COLUMNS}',
                 dict(values, id=entry_id, updated_at=now(), source_ref=ref),
             ).fetchone())
+        self._bump()
+        return res
 
     def delete_timetable_entry(self, entry_id: int) -> bool:
         with self.connect() as db:
@@ -366,7 +385,8 @@ class Store:
                     "INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES ('timetable', ?, ?)",
                     (row['source_ref'] or _timetable_ref(row), now()),
                 )
-            return True
+        self._bump()
+        return True
 
     def replace_timetable(self, rows: list[dict], source: str = 'import') -> list[dict]:
         stamp = now()
@@ -394,12 +414,14 @@ class Store:
                     if loose(existing) in incoming:
                         db.execute('DELETE FROM timetable WHERE id = ?', (existing['id'],))
             db.executemany(TIMETABLE_INSERT, accepted)
+        self._bump()
         return accepted
 
     def clear_timetable(self) -> None:
         with self.connect() as db:
             db.execute('DELETE FROM timetable')
             db.execute("DELETE FROM ignored WHERE kind = 'timetable'")
+        self._bump()
 
     def set_meta(self, key: str, value: str) -> None:
         with self.connect() as db:
@@ -408,6 +430,7 @@ class Store:
                 'ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at',
                 (key, str(value), now()),
             )
+        self._bump()
 
     def get_meta(self, key: str, default: str | None = None) -> str | None:
         with self.connect() as db:
@@ -440,6 +463,7 @@ class Store:
                     'ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at',
                     (k, v, stamp),
                 )
+        self._bump()
         return {'start': start, 'end': end, 'weeks': weeks}
 
     def get_calendar(self, *, today: date | None = None) -> dict:
@@ -475,7 +499,7 @@ class Store:
         written = self.upsert_many(
             [data], protect_manual_deadline=protect_manual_deadline, expected_deadline=expected_deadline
         )
-        return written[0] if written else prepare(data)
+        return written[0] if written else None
 
     def upsert_many(self, items, *, protect_manual_deadline=False, expected_deadline=None):
         tasks = [prepare(item) for item in items]
@@ -502,23 +526,31 @@ class Store:
                         task['status'], task['confirmed_at'] = previous['status'], previous['confirmed_at']
                     task['created_at'] = previous['created_at']
                     task['updated_at'] = now()
-                    # 本地确认过的「已完成」优先于平台状态：用户勾了就不再被同步改回未交
-                    if previous['confirmed_at'] and previous['status'] == 'done' and task['status'] != 'done':
+                    # 平台也报 done 时仍保留历史本地确认，后续同步才不会覆盖它。
+                    if previous['confirmed_at'] and previous['status'] == 'done':
                         task['status'] = 'done'
                         task['confirmed_at'] = previous['confirmed_at']
                 db.execute('INSERT INTO tasks (' + ','.join(FIELDS) + ') VALUES (' + ','.join('?' for _ in FIELDS) + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in FIELDS if k not in ('id', 'created_at')), tuple(task[k] for k in FIELDS))
                 written.append(task)
+        if written:
+            self._bump()
         return written
 
     def prune_completed(self) -> int:
-        """删掉「已完成且已过期」的作业/通知条目；考试历史与未到期条目保留。"""
+        """清理已完成且过期的作业和通知，保留考试历史和可恢复的忽略项。"""
         cutoff = now()
         with self.connect() as db:
             cur = db.execute(
-                "DELETE FROM tasks WHERE status='done' AND type IN ('homework', 'notice') AND due_at IS NOT NULL AND due_at < ?",
+                """DELETE FROM tasks WHERE status='done' AND type IN ('homework', 'notice')
+                   AND due_at < ?
+                   AND NOT EXISTS (SELECT 1 FROM ignored WHERE kind='task' AND ref=tasks.id)
+                   AND NOT EXISTS (SELECT 1 FROM ignored WHERE kind='course' AND ref=tasks.source || '|' || tasks.course)""",
                 (cutoff,),
             )
-            return cur.rowcount
+            removed = cur.rowcount
+        if removed:
+            self._bump()
+        return removed
 
     def prune_non_homework_quizzes(self, source: str | None = None) -> int:
         """清理学习通/雨课堂历史库中误落入 homework 的章节测验/无截止练习条目。"""
@@ -539,7 +571,9 @@ class Store:
             if not to_delete:
                 return 0
             db.executemany('DELETE FROM tasks WHERE id = ?', to_delete)
-            return len(to_delete)
+            removed = len(to_delete)
+        self._bump()
+        return removed
 
     def delete_task(self, task_id: str) -> int:
         """彻底删除单条任务：删 tasks 行、移除 ignored 记录、写入 deleted 永久屏蔽键。"""
@@ -551,13 +585,19 @@ class Store:
                 "INSERT OR IGNORE INTO deleted (kind, ref, created_at) VALUES ('task', ?, ?)",
                 (task_id, now()),
             )
-            return cur.rowcount
+            removed = cur.rowcount
+        self._bump()
+        return removed
 
     def delete_course(self, source: str, course: str) -> dict[str, int]:
         """彻底删除整门课：删 tasks/online_courses 行、移除 ignored 记录、写入 deleted 永久屏蔽键。"""
         ref = f'{source}|{course}'
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            db.execute(
+                "DELETE FROM ignored WHERE kind = 'task' AND ref IN "
+                "(SELECT id FROM tasks WHERE source = ? AND course = ?)", (source, course),
+            )
             t_cur = db.execute('DELETE FROM tasks WHERE source = ? AND course = ?', (source, course))
             oc_cur = db.execute('DELETE FROM online_courses WHERE source = ? AND name = ?', (source, course))
             db.execute("DELETE FROM ignored WHERE kind = 'course' AND ref = ?", (ref,))
@@ -565,24 +605,34 @@ class Store:
                 "INSERT OR IGNORE INTO deleted (kind, ref, created_at) VALUES ('course', ?, ?)",
                 (ref, now()),
             )
-            return {'tasks_deleted': t_cur.rowcount, 'online_courses_deleted': oc_cur.rowcount}
+            res = {'tasks_deleted': t_cur.rowcount, 'online_courses_deleted': oc_cur.rowcount}
+        self._bump()
+        return res
 
     def deleted(self) -> set[tuple[str, str]]:
         with self.connect() as db:
             return {(row['kind'], row['ref']) for row in db.execute('SELECT kind, ref FROM deleted')}
 
-    def ignore(self, kind: str, ref: str) -> None:
-        """可撤销隐藏：仅记录在 ignored 表，保留原任务/网课行以便展示标题与随时恢复。"""
+    def ignore(self, kind: str, ref: str) -> bool:
+        """可撤销隐藏。已彻底删除的项不能重新进入恢复列表。"""
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if db.execute('SELECT 1 FROM deleted WHERE kind = ? AND ref = ?', (kind, ref)).fetchone():
+                return False
             db.execute(
                 'INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES (?, ?, ?)',
                 (kind, ref, now()),
             )
+        self._bump()
+        return True
 
     def unignore(self, kind: str, ref: str) -> int:
         with self.connect() as db:
             cur = db.execute('DELETE FROM ignored WHERE kind = ? AND ref = ?', (kind, ref))
-            return cur.rowcount
+            removed = cur.rowcount
+        if removed:
+            self._bump()
+        return removed
 
     def ignored(self) -> set[tuple[str, str]]:
         with self.connect() as db:
@@ -627,6 +677,7 @@ class Store:
                 'VALUES (:source, :course, :score, :max_score, :class_avg, :attendance, :gpa, :gpa_credit, :credit, :updated_at)',
                 valid,
             )
+        self._bump()
 
     def list_scores(self) -> list[dict]:
         with self.connect() as db:
@@ -666,14 +717,21 @@ class Store:
                     for c in valid
                 ],
             )
+        self._bump()
         return valid
 
     def list_online_courses(self) -> tuple[list[dict], str | None]:
-        """返回未忽略且未删除、含视频/章节测验的网课列表与最近更新时间。"""
-        hidden = self.ignored() | self.deleted()
+        """返回未忽略且未删除、含视频/章节测验的网课列表与最近更新时间（单连接读取）。"""
         courses: list[dict] = []
         latest: str | None = None
         with self.connect() as db:
+            hidden = {
+                (r['kind'], r['ref'])
+                for r in db.execute(
+                    "SELECT kind, ref FROM ignored WHERE kind = 'course' "
+                    "UNION SELECT kind, ref FROM deleted WHERE kind = 'course'"
+                )
+            }
             rows = db.execute('SELECT source, course_id, name, data, updated_at FROM online_courses').fetchall()
         for row in rows:
             if ('course', f"{row['source']}|{row['name']}") in hidden:
@@ -700,8 +758,14 @@ class Store:
         return courses, latest
 
     def list(self):
-        hidden = self.ignored() | self.deleted()
         with self.connect() as db:
+            hidden = {
+                (r['kind'], r['ref'])
+                for r in db.execute(
+                    "SELECT kind, ref FROM ignored WHERE kind IN ('task', 'course') "
+                    "UNION SELECT kind, ref FROM deleted WHERE kind IN ('task', 'course')"
+                )
+            }
             rows = [dict(row) for row in db.execute('SELECT * FROM tasks ORDER BY due_at IS NULL, due_at ASC, id ASC')]
         if not hidden:
             return rows
@@ -721,13 +785,14 @@ class Store:
             task['due_at'] = normalize_due(task['due_at'])
             if task['due_at']:
                 task['due_date_hint'] = None
-            if task['status'] == 'done' and not task.get('confirmed_at'):
+            if updates.get('status') == 'done' and not task.get('confirmed_at'):
                 task['confirmed_at'] = now()
-            elif task['status'] == 'todo':
+            elif task['status'] != 'done':
                 task['confirmed_at'] = None
             task['updated_at'] = now()
             db.execute(
                 'UPDATE tasks SET status=?, due_at=?, due_date_hint=?, confirmed_at=?, updated_at=? WHERE id=?',
                 (task['status'], task['due_at'], task['due_date_hint'], task['confirmed_at'], task['updated_at'], task_id),
             )
-            return task
+        self._bump()
+        return task

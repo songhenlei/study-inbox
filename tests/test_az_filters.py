@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from adapters import chaoxing, yuketang
@@ -189,12 +192,16 @@ def test_frontend_removed_redundant_ui_and_exam_lifecycle():
     assert "待确认" not in html
     assert "复制链接" not in app_js
     assert "isUnconfirmedTask" not in app_js
+    assert '"PATCH"' not in app_js and "'PATCH'" not in app_js
     make_card_src = app_js[app_js.index("function makeCard("):app_js.index("function statePanel(")]
     assert '"完成"' not in make_card_src
     assert '"撤销"' not in make_card_src
     assert "手动导入 · 完成后可忽略" in make_card_src
 
     # 用 Node 实测 examLifecycle 与 filterTasks（考试生命周期 + 无截止作业）
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
     node_code = r"""
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[1], "utf8");
@@ -226,7 +233,12 @@ const script = [
   extractFn("examLifecycle"),
   extractFn("filterTasks"),
   `
-  const now = new Date("2026-12-16T10:00:00").getTime();
+  const now = Date.parse("2026-12-16T10:00:00+08:00");
+  const mixed = examLifecycle({start_at:"2026-12-16T01:00Z", due_at:"2026-12-16T11:00:00"}, now);
+  const midnight = Date.parse("2026-12-16T16:00:00Z");
+  const onlyStart = {start_at:"2026-12-16T15:00:00Z"};
+  const boundary = [midnight - 1, midnight].map(t => examLifecycle(onlyStart, t).phase);
+  const dueOnly = examLifecycle({due_at:"2026-12-16T10:00"}, now);
   const exams = [
     { id: "ex-nodate", type: "exam", status: "todo", start_at: null, due_at: null, title: "期末 · 近代史" },
     { id: "ex-upcoming", type: "exam", status: "todo", start_at: "2026-12-20T08:30:00", due_at: "2026-12-20T10:30:00", title: "高数期末" },
@@ -247,7 +259,7 @@ const script = [
     { id: "hw-done", type: "homework", status: "done", due_at: null, title: "1.1 三角函数作业" },
   ];
   const activeHw = filterTasks(hws, now).map(h => h.id);
-  console.log(JSON.stringify({ states, activeExams, allExams, activeHw }));
+  console.log(JSON.stringify({ states, activeExams, allExams, activeHw, mixed, boundary, dueOnly }));
   `
 ].join("\n");
 
@@ -256,7 +268,8 @@ let out = "";
 vm.runInNewContext(script, { console: { log: (s) => { out = s; } }, Date, Number, String });
 process.stdout.write(out);
 """
-    proc = subprocess.run(["node", "-e", node_code, str(ROOT / "web" / "app.js")], capture_output=True, text=True, encoding="utf-8", check=True)
+    proc = subprocess.run([node, "-e", node_code, str(ROOT / "web" / "app.js")],
+                          env={**os.environ, "TZ": "UTC"}, capture_output=True, text=True, encoding="utf-8", check=True)
     res = json.loads(proc.stdout)
     st = res["states"]
     assert st["ex-nodate"]["phase"] == "upcoming" and st["ex-nodate"]["label"] == "待考" and st["ex-nodate"]["timeText"] == "时间未公布"
@@ -270,3 +283,6 @@ process.stdout.write(out);
     assert res["activeExams"] == ["ex-nodate", "ex-upcoming", "ex-ongoing", "ex-start-only-today"]
     assert len(res["allExams"]) == 7
     assert res["activeHw"] == ["hw-nodue-todo"]
+    assert res["mixed"]["timeText"] == "12.16 09:00–11:00 · 进行中"
+    assert res["boundary"] == ["ongoing", "ended"]
+    assert res["dueOnly"]["phase"] == "ended"
