@@ -12,7 +12,7 @@ URL = (
 
 def test_normal_homework():
     item = map_row(
-        {"title": "函数练习", "status": "未交", "url": URL, "text": "函数练习 未交 剩余 71 小时 11 分"},
+        {"title": "函数作业", "status": "未交", "url": URL, "text": "函数作业 未交 剩余 71 小时 11 分"},
         COURSE,
         now=NOW,
     )
@@ -50,10 +50,18 @@ def test_chapter_quiz_and_no_due_exercise_excluded_but_real_homework_kept():
     for title in ("数组练习", "第三章练习", "第二章课堂练习", "第四章练习", "第一章章节测验", "随堂测验", "练习"):
         assert map_row({"title": title, "status": "未交", "url": URL, "text": f"{title} 未交"}, COURSE, now=NOW) is None
 
-    # 明确章节测验即使有倒计时也不算 homework
+    # 明确章节测验、以及带倒计时的泛化练习，都不算 homework
     assert (
         map_row(
             {"title": "第一章章节测验", "status": "未交", "url": URL, "text": "第一章章节测验 未交 剩余 10 小时 0 分"},
+            COURSE,
+            now=NOW,
+        )
+        is None
+    )
+    assert (
+        map_row(
+            {"title": "函数练习", "status": "未交", "url": URL, "text": "函数练习 未交 剩余 71 小时 11 分"},
             COURSE,
             now=NOW,
         )

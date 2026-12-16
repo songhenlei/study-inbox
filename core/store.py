@@ -116,7 +116,7 @@ CHAPTER_QUIZ_EXACT_KEYWORDS = (
     '课堂测验', '课堂测试', '课堂练习',
     '单元测验', '单元测试', '小测验', '小测', '自测',
 )
-NO_DUE_EXERCISE_KEYWORDS = ('练习', '测验', '测试', '习题')
+EXERCISE_KEYWORDS = ('练习', '测验', '测试', '习题')
 QUIZ_FILTER_SOURCES = frozenset({'chaoxing', 'yuketang'})
 
 
@@ -126,9 +126,11 @@ def is_chapter_quiz_or_exercise(title: str | None, due_at: str | None = None) ->
     规则与边界：
     1. 含「作业/实验/报告/论文/设计/汇报」等明确作业词一律保留（如「社会实践作业」「第二章作业」）。
     2. 含明确章节/随堂/课堂测验或练习词（如「章节测验」「课堂练习」「随堂测验」「单元测验」）直接排除。
-    3. 仅含泛化词「练习/测验/测试/习题」且无截止时间（due_at 为空）的条目排除；
-       若平台给出明确截止时间（如带倒计时的「函数练习」），仍保留为正常作业。
+    3. 含泛化词「练习/测验/测试/习题」的条目一律排除，有无截止时间都一样
+       （如带倒计时的「函数练习」不再当作作业）。
+    due_at 只为兼容旧调用保留，不参与判定。
     """
+    del due_at
     text = (title or '').strip()
     if not text:
         return False
@@ -136,7 +138,7 @@ def is_chapter_quiz_or_exercise(title: str | None, due_at: str | None = None) ->
         return False
     if any(k in text for k in CHAPTER_QUIZ_EXACT_KEYWORDS):
         return True
-    if not due_at and any(k in text for k in NO_DUE_EXERCISE_KEYWORDS):
+    if any(k in text for k in EXERCISE_KEYWORDS):
         return True
     return False
 
@@ -537,12 +539,16 @@ class Store:
         return written
 
     def prune_completed(self) -> int:
-        """清理已完成且过期的作业和通知，保留考试历史和可恢复的忽略项。"""
+        """清理已完成的作业和通知：截止时间已过，或没有截止时间。
+
+        保留考试与课程历史、截止时间仍在未来的已完成项（提前交）、
+        未完成任务（含已过期未交），以及可恢复的忽略项。
+        """
         cutoff = now()
         with self.connect() as db:
             cur = db.execute(
                 """DELETE FROM tasks WHERE status='done' AND type IN ('homework', 'notice')
-                   AND due_at < ?
+                   AND (due_at IS NULL OR due_at < ?)
                    AND NOT EXISTS (SELECT 1 FROM ignored WHERE kind='task' AND ref=tasks.id)
                    AND NOT EXISTS (SELECT 1 FROM ignored WHERE kind='course' AND ref=tasks.source || '|' || tasks.course)""",
                 (cutoff,),
@@ -552,8 +558,57 @@ class Store:
             self._bump()
         return removed
 
+    def prune_expired_exams(self, retention_days: int = 7) -> int:
+        """删除已结束超过 retention_days 天的考试（默认 7 天）。
+
+        结束时间与前端 examLifecycle 同口径：
+        - start+due 且 due > start：结束 = due；
+        - 只有 start（或 due <= start）：结束 = 开考日次日 00:00；
+        - 只有 due：结束 = due；
+        - 没有任何时间（时间未公布）：无法判断，保留。
+        被忽略的单条/整门考试保留；未结束/待考考试不删。
+        """
+        def parse_iso(value):
+            if not value:
+                return None
+            try:
+                parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+            except ValueError:
+                return None
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(BEIJING_TZ).replace(tzinfo=None)
+            return parsed
+
+        cutoff = datetime.fromisoformat(now()) - timedelta(days=retention_days)
+        removed = 0
+        with self.connect() as db:
+            rows = db.execute("SELECT id, start_at, due_at FROM tasks WHERE type = 'exam'").fetchall()
+            for row in rows:
+                start = parse_iso(row['start_at'])
+                due = parse_iso(row['due_at'])
+                if start and due and due > start:
+                    ended = due
+                elif start:
+                    ended = (start + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+                elif due:
+                    ended = due
+                else:
+                    ended = None
+                if ended is None or ended >= cutoff:
+                    continue
+                cur = db.execute(
+                    """DELETE FROM tasks WHERE id = ? AND type = 'exam'
+                       AND NOT EXISTS (SELECT 1 FROM ignored WHERE kind='task' AND ref=tasks.id)
+                       AND NOT EXISTS (SELECT 1 FROM ignored WHERE kind='course' AND ref=tasks.source || '|' || tasks.course)""",
+                    (row['id'],),
+                )
+                removed += cur.rowcount
+        if removed:
+            self._bump()
+        return removed
+
     def prune_non_homework_quizzes(self, source: str | None = None) -> int:
-        """清理学习通/雨课堂历史库中误落入 homework 的章节测验/无截止练习条目。"""
+        """清理学习通/雨课堂历史库中误落入 homework 的章节测验/练习条目。"""
         sources = (source,) if source in QUIZ_FILTER_SOURCES else tuple(sorted(QUIZ_FILTER_SOURCES))
         if not sources:
             return 0

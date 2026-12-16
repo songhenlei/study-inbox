@@ -708,16 +708,27 @@ def _sync_platform_data(platform, cfg):
         tmp.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=tmp) as directory:
             out = Path(directory) / 'tasks.json'
-            proc = subprocess.run(
-                [sys.executable, str(ROOT / cfg['script']), '--cookies', str(cookies.resolve()), '--out', str(out)],
-                capture_output=True, timeout=900, cwd=str(ROOT), env=env,
-            )
+            err_path = Path(directory) / 'stderr.txt'
+            # 不要把子进程的 stdout/stderr 接到管道：从桌面快捷方式启动的 pythonw worker
+            # 下，子 Python 在初始化阶段 flush 管道会卡在 NtQueryInformationFile（已实测）。
+            # 输出走文件，stdin 给 DEVNULL，避免继承 worker 的管道句柄。
+            with open(err_path, 'wb') as err_file:
+                proc = subprocess.run(
+                    [sys.executable, str(ROOT / cfg['script']), '--cookies', str(cookies.resolve()), '--out', str(out)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err_file,
+                    timeout=900, cwd=str(ROOT), env=env,
+                )
             if proc.returncode != 0:
-                err = (proc.stderr or b'').decode('utf-8', 'replace')
+                err = err_path.read_bytes().decode('utf-8', 'replace') if err_path.is_file() else ''
+                if not err and getattr(proc, 'stderr', None):
+                    raw_err = proc.stderr
+                    err = raw_err.decode('utf-8', 'replace') if isinstance(raw_err, bytes) else str(raw_err)
                 if 'NEEDS_REAUTH' in err:
                     raise HTTPException(401, f'{cfg["label"]} 登录已失效，请重新登录')
                 if 'NEEDS_VPN' in err:
                     raise HTTPException(503, f'{cfg["label"]} 需要连接校园网或开启零信任（aTrust）后重试')
+                if platform == 'chaoxing' and 'INCOMPLETE' in err:
+                    raise HTTPException(503, '学习通同步不完整，已保留上次数据，请稍后重试')
                 raise HTTPException(502, '适配器执行失败，请检查登录状态后重试')
             rows = json.loads(out.read_text(encoding='utf-8'))
         scores = None
@@ -777,6 +788,7 @@ def _sync_platform_data(platform, cfg):
         if items:
             store.upsert_many(items)
             store.prune_completed()
+        store.prune_expired_exams()
         if platform in QUIZ_FILTER_SOURCES:
             store.prune_non_homework_quizzes(platform)
         # 旧式列表、缺失或损坏的成绩块不覆盖缓存。完整的空列表可以清空本平台。

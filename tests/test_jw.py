@@ -322,9 +322,9 @@ def test_sync_jw_endpoint_updates_tasks_timetable_grades_and_calendar(tmp_path, 
     assert r.status_code == 200
     assert r.json() == {"synced": 2, "platform": "jw"}
 
-    # 过期且 done 的 exam 必须保留不被 prune_completed 删掉
+    # 已结束超过 7 天的考试在同步后被清理；无时间的待考考试保留
     tasks = client.get("/api/tasks").json()
-    assert {t["native_id"] for t in tasks} == {"exam:past", "exam:future"}
+    assert {t["native_id"] for t in tasks} == {"exam:future"}
 
     tt = client.get("/api/timetable").json()
     assert len(tt) == 1

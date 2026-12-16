@@ -14,11 +14,13 @@ import html as html_lib
 import json
 import re
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 import requests
+from requests.adapters import HTTPAdapter
 
 BASE = "https://www.yooc.me"
 UA = (
@@ -30,19 +32,56 @@ DUE = re.compile(r"截止时间：(\d{4})\.(\d{2})\.(\d{2})\s+(\d{2}):(\d{2})")
 PERIOD = re.compile(r"(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2})\s*-\s*(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2})")
 TAGS = re.compile(r"<[^>]+>")
 
+# sync() 期间跨线程复用的只读连接池。Session 按线程分开，避免共享 cookie jar。
+_ACTIVE: "_JarPool | None" = None
+
+
+class _JarPool:
+    def __init__(self, jar: dict):
+        self.jar = jar
+        self._local = threading.local()
+        self._all: list[requests.Session] = []
+        self._lock = threading.Lock()
+
+    def session(self) -> requests.Session:
+        sess = getattr(self._local, "sess", None)
+        if sess is None:
+            sess = requests.Session()
+            sess.trust_env = False
+            adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+            sess.cookies.update(self.jar)
+            sess.headers.update({"User-Agent": UA, "Referer": BASE + "/"})
+            self._local.sess = sess
+            with self._lock:
+                self._all.append(sess)
+        return sess
+
+    def close(self) -> None:
+        for sess in self._all:
+            sess.close()
+        self._all.clear()
+
 
 def _get(url: str, jar: dict) -> str | None:
+    own = None
     try:
-        r = requests.get(
-            url,
-            cookies=jar,
-            headers={"User-Agent": UA, "Referer": BASE + "/"},
-            proxies={"http": "", "https": ""},
-            timeout=15,
-        )
-        return r.text if r.status_code == 200 and "/login" not in r.url else None
+        pool = _ACTIVE
+        if pool is None:
+            own = _JarPool(jar)
+            sess = own.session()
+        else:
+            sess = pool.session()
+        response = sess.get(url, timeout=15, allow_redirects=True)
+        if response.status_code == 200 and "/login" not in (response.url or ""):
+            return response.text
+        return None
     except requests.RequestException:
         return None
+    finally:
+        if own is not None:
+            own.close()
 
 
 def _clean(text: str | None) -> str:
@@ -65,14 +104,24 @@ def list_groups(cookies: list[dict]) -> list[dict]:
     import time
 
     jar = {c["name"]: c["value"] for c in cookies}
-    r = requests.get(
-        f"{BASE}/group/joined?_={int(time.time() * 1000)}&page=1",
-        cookies=jar,
-        headers={"User-Agent": UA, "Referer": f"{BASE}/dashboard/mygroup"},
-        proxies={"http": "", "https": ""},
-        timeout=15,
-    )
-    if r.status_code != 200 or "/login" in r.url:
+    own = None
+    pool = _ACTIVE
+    if pool is None:
+        own = _JarPool(jar)
+        sess = own.session()
+    else:
+        sess = pool.session()
+    try:
+        r = sess.get(
+            f"{BASE}/group/joined?_={int(time.time() * 1000)}&page=1",
+            headers={"User-Agent": UA, "Referer": f"{BASE}/dashboard/mygroup"},
+            timeout=15,
+            allow_redirects=True,
+        )
+    finally:
+        if own is not None:
+            own.close()
+    if r.status_code != 200 or "/login" in (r.url or ""):
         raise RuntimeError("NEEDS_REAUTH")
     out: list[dict] = []
     for item in (r.json().get("items") or []):
@@ -199,36 +248,48 @@ def parse_homework_submission(detail_html: str | None) -> tuple[str, str | None]
 
 
 def sync(cookies: list[dict]) -> list[dict]:
+    global _ACTIVE
     jar = {c["name"]: c["value"] for c in cookies}
-    groups = list_groups(cookies)
-    now = datetime.now().replace(second=0, microsecond=0).isoformat()
+    pool = _JarPool(jar)
+    previous = _ACTIVE
+    _ACTIVE = pool
+    try:
+        groups = list_groups(cookies)
+        now = datetime.now().replace(second=0, microsecond=0).isoformat()
+        jobs = []
+        for group in groups:
+            gid = group["id"]
+            jobs.append((group, "hw", f"{BASE}/group/{gid}/homeworks"))
+            jobs.append((group, "ex", f"{BASE}/group/{gid}/exams"))
 
-    def load(group: dict) -> tuple[dict, str, str]:
-        gid = group["id"]
-        hw_page = _get(f"{BASE}/group/{gid}/homeworks", jar) or ""
-        ex_page = _get(f"{BASE}/group/{gid}/exams", jar) or ""
-        return group, hw_page, ex_page
+        def fetch_job(job: tuple[dict, str, str]) -> tuple[dict, str, str]:
+            group, kind, url = job
+            return group, kind, _get(url, jar) or ""
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        pages = list(pool.map(load, groups))
-
-    parsed_groups = []
-    detail_urls: list[str] = []
-    for group, hw_page, ex_page in pages:
-        hws = parse_homeworks(hw_page)
-        parsed_groups.append((group, hw_page, ex_page, hws))
-        for row in hws:
-            full_url = _abs_url(row.get("href") or "")
-            if full_url:
-                detail_urls.append(full_url)
-
-    # 并发抓取作业详情页，仅用于判定个人提交状态（通常仅 2–5 条，耗时 <1s）
-    detail_by_url: dict[str, str | None] = {}
-    if detail_urls:
-        unique_urls = list(dict.fromkeys(detail_urls))
-        with ThreadPoolExecutor(max_workers=min(6, len(unique_urls))) as pool:
-            fetched = list(pool.map(lambda u: _get(u, jar), unique_urls))
-        detail_by_url = dict(zip(unique_urls, fetched))
+        by_id = {group["id"]: {"group": group, "hw": "", "ex": ""} for group in groups}
+        detail_by_url: dict[str, str | None] = {}
+        workers = min(6, max(1, len(jobs)))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            if jobs:
+                for group, kind, text in executor.map(fetch_job, jobs):
+                    by_id[group["id"]]["hw" if kind == "hw" else "ex"] = text
+            parsed_groups = []
+            detail_urls: list[str] = []
+            for group in groups:
+                slot = by_id[group["id"]]
+                hws = parse_homeworks(slot["hw"])
+                parsed_groups.append((group, slot["hw"], slot["ex"], hws))
+                for row in hws:
+                    full_url = _abs_url(row.get("href") or "")
+                    if full_url:
+                        detail_urls.append(full_url)
+            if detail_urls:
+                unique_urls = list(dict.fromkeys(detail_urls))
+                fetched = list(executor.map(lambda u: _get(u, jar), unique_urls))
+                detail_by_url = dict(zip(unique_urls, fetched))
+    finally:
+        _ACTIVE = previous
+        pool.close()
 
     items: list[dict] = []
     for group, hw_page, ex_page, homeworks in parsed_groups:
@@ -271,9 +332,13 @@ def sync(cookies: list[dict]) -> list[dict]:
                     "start_at": _iso(m.group(1)) if m else None,
                     "due_at": _iso(m.group(2)) if m else None,
                     "status": STATUS.get(_clean_status(row["status"]), "unknown"),
-                    # 不直接开到试卷页：有些平台一打开就开始计时
-                    "url": f"{BASE}/group/{gid}/exams",
-                    "url_kind": "notice",
+                    # 易班考试在考试时效窗口内自选时间开始，属于自考型；直链到考试入口。
+                    "url": (
+                        f"https://exam.yooc.me/group/{gid}/exam/{row['id']}"
+                        if row.get("id")
+                        else f"{BASE}/group/{gid}/exams"
+                    ),
+                    "url_kind": "detail" if row.get("id") else "notice",
                     "source_state": "ok",
                     "last_synced_at": now,
                 }

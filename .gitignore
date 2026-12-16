@@ -43,3 +43,8 @@ Thumbs.db
 # 同步临时产物
 study-inbox-*.json
 
+
+# local sqlite/test temp
+*.sqlite3-wal
+*.sqlite3-shm
+tests/.tmp-*/

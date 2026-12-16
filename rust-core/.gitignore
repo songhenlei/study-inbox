@@ -1,3 +1,4 @@
 /target/
 __pycache__/
 !/bin/study-inbox-gateway.exe
+!/bin/study-inbox-app.exe

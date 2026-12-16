@@ -2,10 +2,8 @@
 
 2026-12-14 实测：
 - 课程列表：GET https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1
-- 每门课的作业页需要一个会话级的 `enc`，**只能**从真实课程页拿（不能自己拼），
-  所以这里用 Playwright 并发打开 12 门课，只为拿到 work/list 的完整 URL；
-  HTML 再用 requests 并发抓取、解析。
-- 实测 12 门课并发约 6 秒拿到全部 URL，抓取解析约 1 秒。
+- 每门课的作业/章节 enc 在 stucoursemiddle 落地页的隐藏 input（workEnc / enc）里，
+  纯 requests 即可读取；缺字段的旧版课程才回退 Playwright 单课。
 """
 from __future__ import annotations
 
@@ -14,13 +12,16 @@ import asyncio
 import html as html_lib
 import json
 import os
+import random
 import re
 import sys
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -56,6 +57,8 @@ CARDS_URL = (
 COURSE_API = "https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1"
 ONLINE_BUDGET = 40
 CARD_WORKERS = 8
+# 单门课直连上限。成功路径不退避；只在确认失败后换连接再试。passport2 不占用这些次数。
+COURSE_FETCH_ATTEMPTS = 4
 
 REMAIN = re.compile(
     r"剩余\s*(?:(?P<d>\d+)\s*天\s*)?(?:(?P<h>\d+)\s*小时\s*)?(?:(?P<m>\d+)\s*分钟?)?"
@@ -71,6 +74,17 @@ STATUS_MAP = {
     "已完成": "done",
     "已批阅": "done",
 }
+EXAM_STATUS_MAP = {
+    **STATUS_MAP,
+    "未开始": "todo",
+    "待做": "todo",
+    "已结束": "done",
+    "已过期": "done",
+}
+EXAM_LIST_URL = "https://mooc1.chaoxing.com/exam-ans/mooc2/exam/exam-list"
+EXAM_NOTES_URL = "https://mooc1.chaoxing.com/exam-ans/exam/test/examcode/examnotes"
+EXAM_LOOK_URL = "https://mooc1.chaoxing.com/exam-ans/exam/test/look"
+_EXAM_TIME = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?")
 
 LI = re.compile(r'<li\b[^>]*\bdata="([^"]+)"[^>]*>(.*?)</li>', re.S)
 TITLE = re.compile(r'<p class="overHidden2[^"]*"[^>]*>(.*?)</p>', re.S)
@@ -142,6 +156,112 @@ def _safe_int(value, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _exam_time_iso(text: str | None) -> str | None:
+    match = _EXAM_TIME.search(text or "")
+    if not match:
+        return None
+    year, month, day, hour, minute, second = match.groups()
+    try:
+        return datetime(
+            int(year), int(month), int(day), int(hour), int(minute), int(second or 0)
+        ).isoformat(timespec="seconds")
+    except ValueError:
+        return None
+
+
+def _exam_list_url(course: dict, page_html: str) -> str | None:
+    fields = _hidden_inputs(page_html or "")
+    exam_enc = fields.get("examEnc") or ""
+    cpi = fields.get("cpi") or str(course.get("cpi") or "")
+    if not exam_enc or not cpi:
+        return None
+    return EXAM_LIST_URL + "?" + urlencode(
+        {
+            "courseid": course["courseid"],
+            "clazzid": course["clazzid"],
+            "cpi": cpi,
+            "ut": "s",
+            "enc": exam_enc,
+        }
+    )
+
+
+def parse_exam_html(page_html: str, course: dict, now: datetime | None = None) -> list[dict]:
+    """解析考试列表页；可作答的考试带考试须知直链，已完成的带成绩/解析页直链。"""
+    now_dt = now or datetime.now()
+    stamp = now_dt.replace(second=0, microsecond=0).isoformat()
+    title_re = re.compile(r'<p[^>]*class="[^"]*overHidden2[^"]*"[^>]*>(.*?)</p>', re.S)
+    status_re = re.compile(r'<p[^>]*class="[^"]*status[^"]*"[^>]*>(.*?)</p>', re.S)
+    items: list[dict] = []
+    for block in re.findall(r"<li\b[^>]*>(.*?)</li>", page_html or "", re.S):
+        title_match = title_re.search(block) or re.search(r'title="([^"]+)"', block)
+        if not title_match:
+            continue
+        title = html_lib.unescape(TAGS.sub("", title_match.group(1))).strip()
+        if not title:
+            continue
+        status_match = status_re.search(block)
+        status_text = (
+            html_lib.unescape(TAGS.sub("", status_match.group(1))).strip()
+            if status_match
+            else ""
+        )
+        onclick_match = re.search(r'onclick="([^"]*)"', block)
+        onclick = html_lib.unescape(onclick_match.group(1)) if onclick_match else ""
+        go_match = re.search(r"goTest\(([^)]*)\)", onclick)
+        answer_match = re.search(r"viewExamAnswer\(([^)]*)\)", onclick)
+        if go_match:
+            args = [part.strip().strip("'\"") for part in go_match.group(1).split(",")]
+            if len(args) < 5:
+                continue
+            exam_id = args[1]
+            url = EXAM_NOTES_URL + "?" + urlencode(
+                {
+                    "courseId": course["courseid"],
+                    "classId": course["clazzid"],
+                    "examId": exam_id,
+                    "cpi": course.get("cpi") or "",
+                }
+            )
+            due_at = _exam_time_iso(args[3])
+            status = EXAM_STATUS_MAP.get(status_text, "todo")
+        elif answer_match:
+            args = [part.strip().strip("'\"") for part in answer_match.group(1).split(",")]
+            if len(args) < 2:
+                continue
+            exam_id, answer_id = args[0], args[1]
+            url = EXAM_LOOK_URL + "?" + urlencode(
+                {
+                    "courseId": course["courseid"],
+                    "classId": course["clazzid"],
+                    "examId": exam_id,
+                    "examAnswerId": answer_id,
+                    "cpi": course.get("cpi") or "",
+                }
+            )
+            due_at = _due_from_text(TAGS.sub(" ", block), now=now_dt)
+            status = EXAM_STATUS_MAP.get(status_text, "done")
+        else:
+            continue
+        items.append(
+            {
+                "source": "chaoxing",
+                "native_id": f"exam:{course['courseid']}:{exam_id}",
+                "type": "exam",
+                "title": title,
+                "course": course["name"],
+                "start_at": None,
+                "due_at": due_at,
+                "status": status,
+                "url": url,
+                "url_kind": "detail",
+                "source_state": "ok",
+                "last_synced_at": stamp,
+            }
+        )
+    return items
 
 
 def map_row(row: dict, course: dict, now: datetime | None = None) -> dict | None:
@@ -412,7 +532,242 @@ def build_online_course(
     }
 
 
-async def _collect_urls(cookies: list[dict], courses: list[dict], concurrency: int = 12) -> dict:
+def _hidden_inputs(page_html: str) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for match in re.finditer(r"<input\b([^>]*)>", page_html or "", re.I):
+        attrs = match.group(1)
+        id_m = re.search(r'\bid=["\']([^"\']+)["\']', attrs, re.I)
+        name_m = re.search(r'\bname=["\']([^"\']+)["\']', attrs, re.I)
+        val_m = re.search(r'\bvalue=["\']([^"\']*)["\']', attrs, re.I)
+        if not val_m:
+            continue
+        value = html_lib.unescape(val_m.group(1))
+        if id_m and id_m.group(1) not in found:
+            found[id_m.group(1)] = value
+        if name_m and name_m.group(1) not in found:
+            found[name_m.group(1)] = value
+    return found
+
+
+def _course_urls_from_html(course: dict, page_html: str, final_url: str) -> dict | None:
+    """从 stucoursemiddle 落地页拼 work/list 与 studentcourse。缺 enc 时返回 None。"""
+    fields = _hidden_inputs(page_html)
+    query = parse_qs(urlparse(final_url or "").query)
+    enc = fields.get("enc") or (query.get("enc") or [""])[0]
+    work_enc = fields.get("workEnc") or ""
+    cpi = fields.get("cpi") or str(course.get("cpi") or "")
+    if not enc or not work_enc or not cpi:
+        return None
+    referer = final_url
+    work_url = "https://mooc1.chaoxing.com/mooc2/work/list?" + urlencode(
+        {
+            "courseId": course["courseid"],
+            "classId": course["clazzid"],
+            "cpi": cpi,
+            "ut": "s",
+            "enc": work_enc,
+        }
+    )
+    chapter_url = "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?" + urlencode(
+        {
+            "courseid": course["courseid"],
+            "clazzid": course["clazzid"],
+            "cpi": cpi,
+            "ut": "s",
+            "enc": enc,
+        }
+    )
+    return {"work_url": work_url, "chapter_url": chapter_url, "referer": referer}
+
+
+def _pause_before_retry(attempt: int) -> None:
+    """失败后的短退避。attempt 从 1 起算，成功路径不会进来。"""
+    sleep(0.12 * attempt + random.random() * 0.08)
+
+
+def _is_reauth_url(url: str) -> bool:
+    return "passport2.chaoxing.com" in (url or "")
+
+
+def _looks_like_login(text: str) -> bool:
+    """登录壳，但最终地址不是 passport2。这种页重试，不当成掉线。"""
+    body = text or ""
+    low = body.lower()
+    has_login = "用户登录" in body or "请先登录" in body or "请登录" in body or "passport" in low
+    has_secret = "密码" in body or "password" in low
+    return has_login and has_secret
+
+
+def _looks_busy(text: str) -> bool:
+    body = text or ""
+    return any(word in body for word in ("操作过于频繁", "访问频繁", "系统繁忙", "请稍后再试", "访问受限"))
+
+
+def _work_html_ok(text: str | None) -> bool:
+    body = text or ""
+    if not body.strip() or _looks_like_login(body) or _looks_busy(body):
+        return False
+    if "作业列表" in body or "overHidden2" in body:
+        return True
+    return "暂无" in body and "作业" in body
+
+
+def _chapter_html_ok(text: str | None) -> bool:
+    body = text or ""
+    if not body.strip() or _looks_like_login(body) or _looks_busy(body):
+        return False
+    return "chapter_unit" in body or "chapter_head" in body or "暂无章节内容" in body
+
+
+def _failed_course(*, needs_browser: bool = False) -> dict:
+    entry = {
+        "work_url": None,
+        "work_html": None,
+        "chapter_html": None,
+        "reauth": False,
+        "incomplete": True,
+    }
+    if needs_browser:
+        entry["needs_browser"] = True
+    return entry
+
+
+def _reauth_course() -> dict:
+    return {"work_url": None, "work_html": None, "chapter_html": None, "reauth": True}
+
+
+def _http_course_entry(sess: requests.Session, course: dict) -> dict:
+    """直连一门课。只有跳到 passport2 才是掉线；其余失败交给上层换连接重试。"""
+    url = COURSE_URL.format(cid=course["courseid"], clz=course["clazzid"], cpi=course["cpi"])
+    response = sess.get(url, timeout=20, allow_redirects=True)
+    final_url = response.url or ""
+    if _is_reauth_url(final_url):
+        return _reauth_course()
+    page = response.text or ""
+    if response.status_code != 200 or _looks_like_login(page) or _looks_busy(page):
+        return _failed_course()
+    exam_url = _exam_list_url(course, page)
+    built = _course_urls_from_html(course, page, final_url)
+    if built is None:
+        entry = _failed_course(needs_browser=True)
+        entry["exam_url"] = exam_url
+        return entry
+    headers = {"Referer": built["referer"]}
+    work = sess.get(built["work_url"], headers=headers, timeout=20, allow_redirects=True)
+    chapter = sess.get(built["chapter_url"], headers=headers, timeout=20, allow_redirects=True)
+    if _is_reauth_url(work.url or "") or _is_reauth_url(chapter.url or ""):
+        return _reauth_course()
+    work_html = work.text if work.status_code == 200 else ""
+    chapter_html = chapter.text if chapter.status_code == 200 else ""
+    if not _work_html_ok(work_html) or not _chapter_html_ok(chapter_html):
+        entry = _failed_course()
+        entry["exam_url"] = exam_url
+        return entry
+    return {
+        "work_url": built["work_url"],
+        "work_html": work_html,
+        "chapter_html": chapter_html,
+        "reauth": False,
+        "exam_url": exam_url,
+    }
+
+
+def _collect_urls(cookies: list[dict], courses: list[dict], concurrency: int = 8) -> dict:
+    """纯 HTTP 并发拿作业页和章节页。旧版课程缺 enc 时回退 Playwright，不静默丢课。"""
+    jar = {c["name"]: c["value"] for c in cookies if isinstance(c, dict) and c.get("name")}
+    tls = threading.local()
+    opened: list[requests.Session] = []
+    lock = threading.Lock()
+
+    def session() -> requests.Session:
+        sess = getattr(tls, "sess", None)
+        if sess is None:
+            sess = _direct_session(jar, referer="https://mooc2-ans.chaoxing.com/")
+            tls.sess = sess
+            with lock:
+                opened.append(sess)
+        return sess
+
+    def reset_session() -> None:
+        sess = getattr(tls, "sess", None)
+        tls.sess = None
+        if sess is not None:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
+    def one(pair: tuple[int, dict]) -> tuple[int, dict]:
+        idx, course = pair
+        last = _failed_course()
+        missing_enc = 0
+        other_fail = 0
+        for attempt in range(COURSE_FETCH_ATTEMPTS):
+            if attempt:
+                _pause_before_retry(attempt)
+                reset_session()
+            try:
+                last = _http_course_entry(session(), course)
+            except requests.RequestException:
+                other_fail += 1
+                last = _failed_course()
+                continue
+            if last.get("reauth") or not last.get("incomplete"):
+                return idx, last
+            if last.get("needs_browser"):
+                missing_enc += 1
+            else:
+                other_fail += 1
+        # 四次都是「页面在，但没有 enc」才回退浏览器。夹杂网络错误或限流时不启动浏览器。
+        if last.get("needs_browser") and other_fail == 0 and missing_enc >= COURSE_FETCH_ATTEMPTS:
+            return idx, last
+        if last.get("needs_browser"):
+            last = dict(last)
+            last["needs_browser"] = False
+        return idx, last
+
+    result: dict[int, dict] = {}
+    if courses:
+        workers = min(max(1, concurrency), len(courses))
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for idx, payload in pool.map(one, list(enumerate(courses))):
+                    result[idx] = payload
+        finally:
+            for sess in opened:
+                sess.close()
+
+    if any(isinstance(v, dict) and v.get("reauth") for v in result.values()):
+        return result
+
+    need = [
+        idx
+        for idx, payload in result.items()
+        if isinstance(payload, dict) and payload.get("needs_browser") and not payload.get("reauth")
+    ]
+    if need:
+        browser = asyncio.run(
+            _collect_urls_browser(cookies, [courses[idx] for idx in need], concurrency=min(4, len(need)))
+        )
+        for local_idx, idx in enumerate(need):
+            entry = browser.get(local_idx) or {"work_url": None, "chapter_html": None, "reauth": False}
+            if not isinstance(entry, dict):
+                entry = {"work_url": None, "chapter_html": None, "reauth": False}
+            else:
+                entry = dict(entry)
+            if entry.get("reauth"):
+                result[idx] = entry
+                continue
+            if not entry.get("work_url") or not entry.get("chapter_html"):
+                entry["incomplete"] = True
+            old = result.get(idx)
+            if isinstance(old, dict) and old.get("exam_url") and not entry.get("exam_url"):
+                entry["exam_url"] = old["exam_url"]
+            result[idx] = entry
+    return result
+
+
+async def _collect_urls_browser(cookies: list[dict], courses: list[dict], concurrency: int = 4) -> dict:
     """并发打开课程页，单次浏览同时采集章节树 HTML 与带 enc 的 work/list URL。"""
     result: dict[int, dict] = {}
     sem = asyncio.Semaphore(concurrency)
@@ -659,7 +1014,11 @@ def _fetch_course_online(
 def sync(cookies: list[dict]) -> dict:
     jar = {c["name"]: c["value"] for c in cookies}
     courses = list_courses(jar)
-    collected = asyncio.run(_collect_urls(cookies, courses))
+    collected_or_coro = _collect_urls(cookies, courses)
+    if asyncio.iscoroutine(collected_or_coro):
+        collected = asyncio.run(collected_or_coro)
+    else:
+        collected = collected_or_coro
 
     if any(isinstance(v, dict) and v.get("reauth") for v in collected.values()):
         raise RuntimeError("NEEDS_REAUTH")
@@ -681,13 +1040,16 @@ def sync(cookies: list[dict]) -> dict:
     sess = _direct_session(jar, referer="https://mooc2-ans.chaoxing.com/")
 
     def fetch(idx: int) -> str | None:
+        entry = collected.get(idx)
+        if isinstance(entry, dict) and _work_html_ok(entry.get("work_html") if isinstance(entry.get("work_html"), str) else None):
+            return entry["work_html"]
         url = _work_url(idx)
         if not url:
             return None
         for _ in range(2):
             try:
                 r = sess.get(url, timeout=25)
-                if r.status_code == 200:
+                if r.status_code == 200 and _work_html_ok(r.text):
                     return r.text
             except requests.RequestException:
                 pass
@@ -699,9 +1061,6 @@ def sync(cookies: list[dict]) -> dict:
     try:
         with ThreadPoolExecutor(max_workers=12) as pool:
             pages = list(pool.map(fetch, range(len(courses))))
-        has_any_chapter = any(_chapter_html(i) for i in range(len(courses)))
-        if courses and all(p is None for p in pages) and not has_any_chapter:
-            raise RuntimeError("ALL_COURSES_FAILED")
         for course, page_html in zip(courses, pages):
             if not page_html:
                 continue
@@ -710,10 +1069,28 @@ def sync(cookies: list[dict]) -> dict:
                 if item:
                     items.append(item)
 
+        failed: list[str] = []
+        for idx, course in enumerate(courses):
+            if pages[idx] and _chapter_html_ok(_chapter_html(idx)):
+                continue
+            name = str(course.get("name") or "").strip() or f"course-{idx}"
+            failed.append(name)
+        if failed:
+            return {
+                "tasks": items,
+                "online_courses": [],
+                "online_courses_complete": False,
+                "incomplete_courses": failed,
+            }
+
         # 网课视频/章节测验抓取（按课程平分剩余预算，避免单门大课耗尽时间）
         sess.headers.update({"Referer": "https://mooc1.chaoxing.com/"})
-        candidates = [(idx, c, _chapter_html(idx)) for idx, c in enumerate(courses) if _chapter_html(idx)]
-        online_complete = bool(courses) and len(candidates) == len(courses)
+        candidates = [
+            (idx, c, _chapter_html(idx))
+            for idx, c in enumerate(courses)
+            if _chapter_html_ok(_chapter_html(idx))
+        ]
+        online_complete = bool(courses)
         global_deadline = monotonic() + ONLINE_BUDGET
         for pos, (idx, course, ch_html) in enumerate(candidates):
             remaining_courses = max(1, len(candidates) - pos)
@@ -727,6 +1104,26 @@ def sync(cookies: list[dict]) -> dict:
                 online_complete = False
             if oc is not None:
                 online_courses.append(oc)
+
+        def fetch_exams(idx: int) -> str | None:
+            entry = collected.get(idx)
+            url = entry.get("exam_url") if isinstance(entry, dict) else None
+            if not url:
+                return None
+            for _ in range(2):
+                try:
+                    response = sess.get(url, timeout=20)
+                    if response.status_code == 200 and "考试列表" in (response.text or ""):
+                        return response.text
+                except requests.RequestException:
+                    pass
+            return None
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            exam_pages = list(pool.map(fetch_exams, range(len(courses))))
+        for course, exam_html in zip(courses, exam_pages):
+            if exam_html:
+                items.extend(parse_exam_html(exam_html, course, now=now))
     finally:
         sess.close()
 
@@ -734,6 +1131,7 @@ def sync(cookies: list[dict]) -> dict:
         "tasks": items,
         "online_courses": online_courses,
         "online_courses_complete": online_complete,
+        "incomplete_courses": [],
     }
 
 
@@ -757,6 +1155,10 @@ def main() -> int:
             print("all courses failed", file=sys.stderr)
             return 1
         raise
+    failed = [str(name) for name in (data.get("incomplete_courses") or []) if str(name).strip()]
+    if failed:
+        print("INCOMPLETE: " + "、".join(failed), file=sys.stderr)
+        return 1
     payload = json.dumps(data, ensure_ascii=False, indent=2)
     if args.out:
         out_path = Path(args.out)

@@ -8,10 +8,10 @@
 准备好 Windows、[Python 3.10 或更高版本](https://www.python.org/downloads/windows/) 和 [Microsoft Edge](https://www.microsoft.com/edge)。把压缩包完整解压到自己能写入的文件夹。首次安装需要联网，无需另装 Git、Node.js 或 Playwright 浏览器。
 
 1. 双击 `install.cmd`，等窗口提示安装完成。
-2. 双击 `start.cmd`。以后直接运行它即可，使用期间请保留这个服务窗口；按 Ctrl+C 或关闭该窗口退出。
-3. 浏览器会自动打开 [http://127.0.0.1:8789/web/](http://127.0.0.1:8789/web/)。如果没有自动打开，请手动访问这个地址。
-4. 在「设置」中选择要连接的平台，逐个点「登录」，在弹出的 Edge 窗口用自己的账号登录。
-5. 打开「课表」→「导入课表」，选择教务系统导出的文字版 PDF 或「粘贴文本」，再点「确认导入」。
+2. **双击桌面图标「Study Inbox」**（快捷方式经 `wscript → start-app.vbs → 隐藏 cmd` 拉起 `rust-core\bin\study-inbox-app.exe`，避免无签名 exe 的启动安全提示；不建议在升权终端里直接运行 exe，WebView2 会报 0x80070005），即可直接打开独立的原生桌面应用窗口（基于系统 WebView2，不依赖默认浏览器，关闭窗口自动清理本应用拉起的服务）。
+   - 如需命令行启动、局域网/手机访问或演示模式，仍可运行 `start.cmd` / `start.cmd lan` / `start.cmd demo`。
+3. 在「设置」中选择要连接的平台，逐个点「登录」，在弹出的独立登录窗口用自己的账号登录。
+4. 打开「课表」→「导入课表」，选择教务系统导出的文字版 PDF 或「粘贴文本」，再点「确认导入」。
 
 **数据保存在本机。** 登录状态存在 `.cache/`，事项和课表存在 `server/tasks.sqlite3`，应用不会把这些文件上传到云端。分享项目时请排除这些文件和 `.venv/`。
 
@@ -38,7 +38,7 @@
 
 ## 手动启动（开发用）
 
-`start.cmd` 用一个进程在本机 8789 端口托管页面与 API。Study Inbox 会用专属配置目录 `.cache\ui-edge` 打开独立的 Edge 窗口。只有找不到 Edge 或启动进程失败时，才会调用系统默认浏览器。升级前先关闭旧服务（旧版有两个窗口）。页面地址、数据库和登录文件不变，原浏览器的缓存和设置不会自动带入独立窗口。下方命令仍可单独用 8788 做开发。
+日常使用直接双击桌面图标「Study Inbox」（快捷方式指向 `wscript.exe //B //Nologo start-app.vbs`，由它隐藏 cmd 拉起 `rust-core\bin\study-inbox-app.exe`）即可打开原生 WebView2 桌面应用窗口，自动管理本机 8789 网关与隐藏 Python worker（8790），架构与退出机制见 `docs/应用壳-WebView2.md`。`start.cmd` 仍保留作为传统网关/LAN/Demo 启动入口；下方命令仍可单独用 8788 做开发。
 
 ```powershell
 python -m venv .venv

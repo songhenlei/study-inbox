@@ -6,7 +6,7 @@ mod store;
 mod timetable;
 mod worker;
 
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Read};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -79,7 +79,8 @@ fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     let mut port = port_env("STUDY_INBOX_PORT", 8789)?;
     let mut upstream = port_env("STUDY_INBOX_WORKER_PORT", 8790)?;
-    let (mut browser, mut spawn, mut readonly, mut pipe) = (false, true, false, false);
+    let (mut browser, mut spawn, mut readonly, mut pipe, mut exit_on_eof) =
+        (false, true, false, false, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--port" => port = args.next().ok_or("missing port")?.parse()?,
@@ -88,6 +89,7 @@ fn main() -> Result<()> {
             "--no-spawn" => spawn = false,
             "--worker-pipe" => pipe = true,
             "--read-only" => readonly = true,
+            "--exit-on-stdin-eof" => exit_on_eof = true,
             _ => return Err(format!("unknown argument: {arg}").into()),
         }
     }
@@ -111,9 +113,18 @@ fn main() -> Result<()> {
         }
         Err(e) => return Err(e.into()),
     };
-    let server = Server::from_listener(listener, None)?;
+    let server = Arc::new(Server::from_listener(listener, None)?);
     let worker = (!readonly).then(|| Worker::new(root, db.clone(), upstream, spawn, pipe));
     let app = Arc::new(Gateway { web, db, store: Mutex::new(None), worker });
+    if exit_on_eof {
+        let server_watch = server.clone();
+        thread::spawn(move || {
+            let mut stdin = io::stdin();
+            let mut buf = [0u8; 16];
+            while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
+            server_watch.unblock();
+        });
+    }
     if spawn && !readonly {
         let app = app.clone();
         thread::spawn(move || {
@@ -138,6 +149,10 @@ fn main() -> Result<()> {
                 eprintln!("HTTP response failed: {e}");
             }
         });
+    }
+    drop(server);
+    if let Some(worker) = &app.worker {
+        worker.shutdown();
     }
     Ok(())
 }

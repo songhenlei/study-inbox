@@ -25,12 +25,14 @@ def test_is_chapter_quiz_or_exercise_rules_and_boundaries():
     assert is_chapter_quiz_or_exercise("第三章练习", None) is True
     assert is_chapter_quiz_or_exercise("练习", None) is True
 
-    # 正常作业/实验/报告/论文/带截止的练习保留
+    # 正常作业/实验/报告/论文/设计保留；泛化「练习」即使有截止时间也排除
     assert is_chapter_quiz_or_exercise("社会实践作业", None) is False
     assert is_chapter_quiz_or_exercise("第二章作业", None) is False
     assert is_chapter_quiz_or_exercise("1.1 三角函数作业", None) is False
     assert is_chapter_quiz_or_exercise("实验报告一", None) is False
-    assert is_chapter_quiz_or_exercise("函数练习", "2026-12-17T09:00:00") is False
+    assert is_chapter_quiz_or_exercise("课程设计", "2026-12-17T09:00:00") is False
+    assert is_chapter_quiz_or_exercise("函数练习", "2026-12-17T09:00:00") is True
+    assert is_chapter_quiz_or_exercise("数组练习", "2026-12-20T12:00:00") is True
 
 
 def test_yuketang_quiz_and_exercise_mapping():
@@ -92,11 +94,15 @@ def test_store_prune_and_sync_filter_quiz_homework_while_keeping_manual_and_onli
 
     # 直接写入一条历史遗留的无截止练习 homework，调用 prune_non_homework_quizzes 应自动清理
     with db.connect() as conn:
-        conn.execute(
+        conn.executemany(
             "INSERT INTO tasks (id, source, native_id, type, title, course, due_at, status, url_kind, source_state) "
-            "VALUES ('chaoxing:1:99', 'chaoxing', '1:99', 'homework', '第二章课堂练习', 'C程序设计', NULL, 'todo', 'detail', 'ok')"
+            "VALUES (?, 'chaoxing', ?, 'homework', ?, 'C程序设计', ?, 'todo', 'detail', 'ok')",
+            [
+                ("chaoxing:1:99", "1:99", "第二章课堂练习", None),
+                ("chaoxing:1:98", "1:98", "函数练习", "2026-12-17T09:00:00"),
+            ],
         )
-    assert db.prune_non_homework_quizzes() == 1
+    assert db.prune_non_homework_quizzes() == 2
     assert [t["id"] for t in db.list()] == []
 
     # /api/sync/chaoxing 最终过滤跳过平台练习 homework，保留正常作业；manual 同名条目不受影响
@@ -156,6 +162,17 @@ def test_store_prune_and_sync_filter_quiz_homework_while_keeping_manual_and_onli
                 "url_kind": "detail",
                 "source_state": "ok",
             },
+            {
+                "source": "chaoxing",
+                "native_id": "1:102",
+                "type": "homework",
+                "title": "函数练习",
+                "course": "C程序设计",
+                "due_at": "2026-12-17T09:00:00",
+                "status": "todo",
+                "url_kind": "detail",
+                "source_state": "ok",
+            },
         ],
         "online_courses": [oc],
         "online_courses_complete": True,
@@ -174,6 +191,7 @@ def test_store_prune_and_sync_filter_quiz_homework_while_keeping_manual_and_onli
 
     ids = {t["id"] for t in db.list()}
     assert "chaoxing:1:100" not in ids
+    assert "chaoxing:1:102" not in ids
     assert "chaoxing:1:101" in ids
     assert "manual:m:1" in ids
 
@@ -231,6 +249,8 @@ const script = [
   extractFn("shortTime"),
   extractFn("countdown"),
   extractFn("examLifecycle"),
+  extractFn("isClosedAndExpired"),
+  extractFn("homeworkVisible"),
   extractFn("filterTasks"),
   `
   const now = Date.parse("2026-12-16T10:00:00+08:00");

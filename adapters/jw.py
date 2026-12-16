@@ -25,12 +25,14 @@ import re
 import socket
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import requests
 import urllib3
+from requests.adapters import HTTPAdapter
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -492,7 +494,7 @@ def _post_jw_json(session: requests.Session, url: str, data: dict[str, Any], *, 
         raise NeedsVpnError(
             "NEEDS_VPN: 教务系统返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任后重试"
         )
-    if _is_login_redirect(resp.url, resp.text):
+    if resp.status_code == 401 or _is_login_redirect(resp.url, resp.text):
         raise NeedsReauthError("NEEDS_REAUTH: 教务会话在查询期间失效")
     if resp.status_code != 200:
         raise RuntimeError(f"教务接口 {url} 返回 HTTP {resp.status_code}")
@@ -667,6 +669,155 @@ def _fetch_exam_batch_sessions(
     return out
 
 
+def _clone_jw_session(session: requests.Session) -> requests.Session:
+    cloned = requests.Session()
+    cloned.trust_env = False
+    cloned.verify = session.verify
+    cloned.cookies.update(session.cookies)
+    cloned.headers.update(session.headers)
+    adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
+    cloned.mount("https://", adapter)
+    cloned.mount("http://", adapter)
+    return cloned
+
+
+def _term_cache_path() -> Path:
+    return ROOT / ".cache" / "jw-term.json"
+
+
+def _load_cached_term() -> tuple[str, str] | None:
+    try:
+        data = json.loads(_term_cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    xnm, xqm = _clean(data.get("xnm")), _clean(data.get("xqm"))
+    if xnm and xqm:
+        return xnm, xqm
+    return None
+
+
+def _store_cached_term(xnm: str, xqm: str) -> None:
+    try:
+        path = _term_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"xnm": xnm, "xqm": xqm}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _open_direct_jw_session() -> requests.Session:
+    """aTrust 已把教务解析到内网时，跳过 SSO 探活，直接建直连会话。"""
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    sess = requests.Session()
+    sess.trust_env = False
+    sess.verify = False
+    adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8)
+    sess.mount("https://", adapter)
+    sess.mount("http://", adapter)
+    return sess
+
+
+def _jw_has_rows(payload: Any, key: str) -> bool:
+    return isinstance(payload, dict) and isinstance(payload.get(key), list) and len(payload[key]) > 0
+
+
+def _parallel_jw_pull(
+    session: requests.Session,
+    xnm: str,
+    xqm: str,
+    timeout: float,
+) -> tuple[Any, Any, Any, dict[str, Any] | None]:
+    """课表、考试、成绩、校历四路并发。每个请求用独立 Session，避免共享连接池竞态。"""
+
+    def _post(url: str, data: dict[str, Any]) -> Any:
+        child = _clone_jw_session(session)
+        try:
+            return _post_jw_json(child, url, data, timeout=timeout)
+        finally:
+            child.close()
+
+    def _calendar() -> dict[str, Any] | None:
+        child = _clone_jw_session(session)
+        try:
+            calendar = fetch_calendar(child, timeout=min(timeout, 10.0))
+        finally:
+            child.close()
+        if calendar is None:
+            return fetch_calendar(None, timeout=min(timeout, 10.0))
+        return calendar
+
+    form = {"xnm": xnm, "xqm": xqm, "queryModel.showCount": "50", "queryModel.currentPage": "1"}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        kb_f = pool.submit(_post, KB_API_URL, {"xnm": xnm, "xqm": xqm})
+        exam_f = pool.submit(_post, EXAM_API_URL, form)
+        score_f = pool.submit(_post, SCORE_API_URL, form)
+        cal_f = pool.submit(_calendar)
+        return kb_f.result(), exam_f.result(), score_f.result(), cal_f.result()
+
+
+def _preferred_term(xnm: str | None, xqm: str | None) -> tuple[str, str] | None:
+    """显式学期，或与日期推断一致的缓存学期。缓存和日期不一致时返回 None，改走课表页。"""
+    if xnm and xqm:
+        return xnm, xqm
+    guessed = _term_from_calendar(None)
+    cached = _load_cached_term()
+    if cached and cached != guessed:
+        return None
+    return cached or guessed
+
+
+def _pull_with_term_fallback(
+    session: requests.Session,
+    xnm: str | None,
+    xqm: str | None,
+    timeout: float,
+) -> tuple[Any, Any, Any, dict[str, Any] | None, list[dict[str, Any]] | None, list[dict[str, Any]] | None, dict[str, list[str]]]:
+    """先用缓存/日期学期直连四接口；401、登录跳转或全空时再走 KB_INDEX 续签。"""
+    kb_json = exam_json = score_json = None
+    calendar: dict[str, Any] | None = None
+    preferred = _preferred_term(xnm, xqm)
+    needs_renew = preferred is None
+    populated = False
+    if preferred is not None:
+        use_xnm, use_xqm = preferred
+        try:
+            kb_json, exam_json, score_json, calendar = _parallel_jw_pull(session, use_xnm, use_xqm, timeout)
+            populated = any(
+                (
+                    _jw_has_rows(kb_json, "kbList"),
+                    _jw_has_rows(exam_json, "items"),
+                    _jw_has_rows(score_json, "items"),
+                )
+            )
+        except NeedsReauthError:
+            needs_renew = True
+    else:
+        use_xnm, use_xqm = xnm or "", xqm or ""
+    if needs_renew or not populated:
+        detected_xnm, detected_xqm = _ensure_jw_session(session, timeout=timeout)
+        if calendar is None:
+            calendar = fetch_calendar(session, timeout=min(timeout, 10.0))
+            if calendar is None:
+                calendar = fetch_calendar(None, timeout=min(timeout, 10.0))
+        fallback_xnm, fallback_xqm = _term_from_calendar(calendar)
+        use_xnm = xnm or detected_xnm or fallback_xnm
+        use_xqm = xqm or detected_xqm or fallback_xqm
+        kb_json, exam_json, score_json, calendar_retry = _parallel_jw_pull(session, use_xnm, use_xqm, timeout)
+        if calendar is None:
+            calendar = calendar_retry
+    _store_cached_term(use_xnm, use_xqm)
+    raw_exams = exam_json.get("items") if isinstance(exam_json, dict) else None
+    raw_scores = score_json.get("items") if isinstance(score_json, dict) else None
+    batch_sessions = (
+        _fetch_exam_batch_sessions(session, use_xnm, use_xqm, raw_exams, timeout=min(timeout, 10.0))
+        if isinstance(raw_exams, list) and raw_exams
+        else {}
+    )
+    return kb_json, exam_json, score_json, calendar, raw_exams, raw_scores, batch_sessions
+
+
 def fetch_all(
     cookies_path: Path,
     *,
@@ -678,40 +829,49 @@ def fetch_all(
     """只读拉取课表、考试、成绩与校历，返回标准字典。"""
     own = session is None
     if own:
-        sess, _ = _make_jw_session(timeout=min(timeout, 12.0))
+        sys_ip = _system_jw_ip()
+        if sys_ip and _is_private_ip(sys_ip):
+            sess = _open_direct_jw_session()
+        else:
+            sess, _ = _make_jw_session(timeout=min(timeout, 12.0))
     else:
         sess = session
     try:
         _load_cookies_into_session(sess, cookies_path)
-        detected_xnm, detected_xqm = _ensure_jw_session(sess, timeout=timeout)
-        calendar = fetch_calendar(sess, timeout=min(timeout, 10.0))
-        if calendar is None and own:
-            calendar = fetch_calendar(None, timeout=min(timeout, 10.0))
+        if own:
+            kb_json, exam_json, score_json, calendar, raw_exams, raw_scores, batch_sessions = _pull_with_term_fallback(
+                sess, xnm, xqm, timeout
+            )
+        else:
+            detected_xnm, detected_xqm = _ensure_jw_session(sess, timeout=timeout)
+            calendar = fetch_calendar(sess, timeout=min(timeout, 10.0))
+            if calendar is None:
+                calendar = fetch_calendar(None, timeout=min(timeout, 10.0))
 
-        fallback_xnm, fallback_xqm = _term_from_calendar(calendar)
-        use_xnm = xnm or detected_xnm or fallback_xnm
-        use_xqm = xqm or detected_xqm or fallback_xqm
+            fallback_xnm, fallback_xqm = _term_from_calendar(calendar)
+            use_xnm = xnm or detected_xnm or fallback_xnm
+            use_xqm = xqm or detected_xqm or fallback_xqm
 
-        kb_json = _post_jw_json(sess, KB_API_URL, {"xnm": use_xnm, "xqm": use_xqm}, timeout=timeout)
-        exam_json = _post_jw_json(
-            sess,
-            EXAM_API_URL,
-            {"xnm": use_xnm, "xqm": use_xqm, "queryModel.showCount": "50", "queryModel.currentPage": "1"},
-            timeout=timeout,
-        )
-        score_json = _post_jw_json(
-            sess,
-            SCORE_API_URL,
-            {"xnm": use_xnm, "xqm": use_xqm, "queryModel.showCount": "50", "queryModel.currentPage": "1"},
-            timeout=timeout,
-        )
-        raw_exams = exam_json.get("items") if isinstance(exam_json, dict) else None
-        raw_scores = score_json.get("items") if isinstance(score_json, dict) else None
-        batch_sessions = (
-            _fetch_exam_batch_sessions(sess, use_xnm, use_xqm, raw_exams, timeout=min(timeout, 10.0))
-            if isinstance(raw_exams, list) and raw_exams
-            else {}
-        )
+            kb_json = _post_jw_json(sess, KB_API_URL, {"xnm": use_xnm, "xqm": use_xqm}, timeout=timeout)
+            exam_json = _post_jw_json(
+                sess,
+                EXAM_API_URL,
+                {"xnm": use_xnm, "xqm": use_xqm, "queryModel.showCount": "50", "queryModel.currentPage": "1"},
+                timeout=timeout,
+            )
+            score_json = _post_jw_json(
+                sess,
+                SCORE_API_URL,
+                {"xnm": use_xnm, "xqm": use_xqm, "queryModel.showCount": "50", "queryModel.currentPage": "1"},
+                timeout=timeout,
+            )
+            raw_exams = exam_json.get("items") if isinstance(exam_json, dict) else None
+            raw_scores = score_json.get("items") if isinstance(score_json, dict) else None
+            batch_sessions = (
+                _fetch_exam_batch_sessions(sess, use_xnm, use_xqm, raw_exams, timeout=min(timeout, 10.0))
+                if isinstance(raw_exams, list) and raw_exams
+                else {}
+            )
     except (requests.Timeout, requests.ConnectionError) as exc:
         raise NeedsVpnError(
             "NEEDS_VPN: 连接教务系统超时或网络不可达，请确认已连接校园网或开启 aTrust 零信任后重试"

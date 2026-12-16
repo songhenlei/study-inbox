@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,13 +26,36 @@ pub struct Worker {
     db: PathBuf,
     port: u16,
     spawn: bool,
+    stopping: AtomicBool,
     state: Mutex<State>,
 }
 
 impl Worker {
     pub fn new(root: PathBuf, db: PathBuf, port: u16, spawn: bool, pipe: bool) -> Self {
         let state = Mutex::new(State { pipe, ..State::default() });
-        Self { root, db, port, spawn, state }
+        Self { root, db, port, spawn, stopping: AtomicBool::new(false), state }
+    }
+
+    fn stop_child(mut child: Child) {
+        // Closing stdin signals launcher.py's watch_gateway() to stop uvicorn gracefully.
+        drop(child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    pub fn shutdown(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let Ok(mut state) = self.state.lock() else { return };
+        if let Some(child) = state.child.take() {
+            Self::stop_child(child);
+        }
     }
 
     fn launch(&self) -> Result<Child> {
@@ -76,6 +100,9 @@ impl Worker {
     }
 
     pub fn connect(&self) -> Result<TcpStream> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("gateway shutting down".into());
+        }
         if let Ok(stream) = proxy::dial(self.port) {
             return proxy::verify_worker(stream);
         }
@@ -86,6 +113,9 @@ impl Worker {
         // a failed launch and back off instead of spawning per browser request.
         let started = Instant::now();
         let mut state = self.state.lock().map_err(|_| "worker lock poisoned")?;
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("gateway shutting down".into());
+        }
         if let Ok(stream) = proxy::dial(self.port) {
             drop(state);
             return proxy::verify_worker(stream);
@@ -107,6 +137,12 @@ impl Worker {
             state.child = Some(self.launch()?);
         }
         while started.elapsed() < Duration::from_secs(12) {
+            if self.stopping.load(Ordering::SeqCst) {
+                if let Some(child) = state.child.take() {
+                    Self::stop_child(child);
+                }
+                return Err("gateway shutting down".into());
+            }
             if let Some(child) = &mut state.child && let Some(status) = child.try_wait()? {
                 state.child = None;
                 state.retry_after = Some(Instant::now() + Duration::from_secs(3));

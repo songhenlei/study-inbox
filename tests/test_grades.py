@@ -180,8 +180,9 @@ def test_yuketang_fetches_courses_once_and_isolates_timeouts(monkeypatch):
     ]
     calls = []
 
-    def get(url, *, cookies, headers, timeout):
+    def get(self, url, **kwargs):
         calls.append(url)
+        headers = kwargs.get('headers') or {}
         cid = headers.get('classroom-id')
         if 'courses/list?identity=2' in url:
             data = {'list': rows}
@@ -201,7 +202,7 @@ def test_yuketang_fetches_courses_once_and_isolates_timeouts(monkeypatch):
             data = {'data': {'average_score': '70.5', 'max_score': 100, 'token': 'private'}}
         return SimpleNamespace(status_code=200, json=lambda: {'data': data})
 
-    monkeypatch.setattr(yuketang.requests, 'get', get)
+    monkeypatch.setattr(yuketang.requests.Session, 'get', get)
     result = yuketang.sync([{'name': 'session', 'value': 'private'}])
     assert sum('courses/list' in url for url in calls) == 1
     assert len(result['tasks']) == 5

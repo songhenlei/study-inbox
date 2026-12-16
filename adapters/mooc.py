@@ -1,7 +1,7 @@
 """中国大学 MOOC（icourse163.org）只读适配器。
 
 - 登录：`python adapters/login.py --platform mooc`（App 扫码 / 微信扫码，cookie `STUDY_SESS` / `STUDY_INFO`）
-- 课程发现：打开首页 https://www.icourse163.org/，从「我的课程」卡片提取 `course/<school>-<id>` 链接
+- 课程发现：POST /web/j/learnerCourseRpcBean.getMyLearnedCoursePanelList.rpc?csrfKey=<NTESSTUDYSI>
 - 章节/任务点：POST /web/j/courseBean.getLastLearnedMocTermDto.rpc?csrfKey=<csrf>
 - 考试列表：POST /web/j/courseBean.getNewExamList.rpc?csrfKey=<csrf>
 
@@ -15,12 +15,13 @@ import os
 import re
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import requests
-from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -366,174 +367,202 @@ def _has_auth_cookie(cookies: list[dict]) -> bool:
     return bool(set(AUTH_COOKIE_NAMES) & names)
 
 
+def _mooc_jar(cookies: list[dict]) -> dict[str, str]:
+    """优先 icourse163.org 域的 cookie，避免其它域同名 cookie 覆盖 csrf。"""
+    preferred: dict[str, str] = {}
+    fallback: dict[str, str] = {}
+    for item in cookies:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        name = str(item["name"])
+        value = str(item.get("value") or "")
+        domain = str(item.get("domain") or "")
+        if "icourse163.org" in domain:
+            preferred[name] = value
+        else:
+            fallback.setdefault(name, value)
+    if preferred:
+        merged = dict(fallback)
+        merged.update(preferred)
+        return merged
+    return fallback
+
+
+def parse_learned_course_page(payload: dict | None) -> tuple[list[dict], bool]:
+    """解析一页 getMyLearnedCoursePanelList。code 非 0 视为鉴权失败。
+
+    返回 (课程, 是否还有下一页)。满页或 pagination 声明未到末页时 has_more 为 True。
+    """
+    if not isinstance(payload, dict) or payload.get("code") not in (0, "0"):
+        raise RuntimeError("NEEDS_REAUTH")
+    result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+    rows = result.get("result") if isinstance(result.get("result"), list) else []
+    pagination = result.get("pagination") if isinstance(result.get("pagination"), dict) else {}
+    courses: list[dict] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        school = item.get("schoolPanel") if isinstance(item.get("schoolPanel"), dict) else {}
+        term = item.get("termPanel") if isinstance(item.get("termPanel"), dict) else {}
+        course_id = item.get("id")
+        if course_id in (None, ""):
+            continue
+        short = str(school.get("shortName") or "").strip()
+        slug = f"{short}-{course_id}" if short else str(course_id)
+        tid = term.get("id")
+        courses.append(
+            {
+                "slug": slug,
+                "name": str(item.get("name") or "").strip(),
+                "tid": str(tid) if tid not in (None, "") else None,
+            }
+        )
+    page_size = _safe_int(pagination.get("pageSize") or pagination.get("psize") or 20, 20)
+    page_index = _safe_int(pagination.get("pageIndex") or pagination.get("page") or 1, 1)
+    total_page = (
+        pagination.get("totlePageCount")
+        or pagination.get("totalPageCount")
+        or pagination.get("pageCount")
+    )
+    if total_page not in (None, ""):
+        has_more = page_index < _safe_int(total_page, page_index)
+    else:
+        has_more = page_size > 0 and len(rows) >= page_size
+    return courses, has_more
+
+
+def _rpc_post(sess: requests.Session, csrf_key: str, bean: str, data: dict, referer: str) -> dict:
+    response = sess.post(
+        f"{BASE}/web/j/{bean}?csrfKey={quote(csrf_key, safe='')}",
+        data=data,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "Referer": referer,
+        },
+        timeout=15,
+    )
+    if response.status_code in (401, 403):
+        raise RuntimeError("NEEDS_REAUTH")
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise RuntimeError("NEEDS_REAUTH") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError("NEEDS_REAUTH")
+    return payload
+
+
 def _collect_live(cookies: list[dict]) -> dict:
-    """用 Playwright 注入 cookie 打开首页与学习页，只读采集章节进度与考试。"""
+    """纯 HTTP 拉取已选课、学期进度和考试。鉴权失败抛 NEEDS_REAUTH，不看页面登录按钮。"""
     if not _has_auth_cookie(cookies):
         raise RuntimeError("NEEDS_REAUTH")
 
-    jar = {c["name"]: c["value"] for c in cookies if isinstance(c, dict) and c.get("name")}
-    now_iso = datetime.now(BEIJING_TZ).replace(tzinfo=None).isoformat(timespec="minutes")
+    jar = _mooc_jar(cookies)
     csrf_key = jar.get("NTESSTUDYSI", "")
+    if not csrf_key:
+        raise RuntimeError("NEEDS_REAUTH")
+    now_iso = datetime.now(BEIJING_TZ).replace(tzinfo=None).isoformat(timespec="minutes")
+    list_sess = _direct_session(jar)
+    discovered: list[dict] = []
+    seen: set[str] = set()
+    try:
+        for page in range(1, 11):
+            payload = _rpc_post(
+                list_sess,
+                csrf_key,
+                "learnerCourseRpcBean.getMyLearnedCoursePanelList.rpc",
+                {"type": "30", "p": str(page), "psize": "20", "courseType": "0"},
+                f"{BASE}/",
+            )
+            rows, has_more = parse_learned_course_page(payload)
+            for row in rows:
+                if row["slug"] in seen:
+                    continue
+                seen.add(row["slug"])
+                discovered.append(row)
+            if not has_more:
+                break
+    finally:
+        list_sess.close()
+
     online_courses: list[dict] = []
     tasks: list[dict] = []
+    online_complete = True
+    if not discovered:
+        return {
+            "tasks": tasks,
+            "scores": [],
+            "online_courses": online_courses,
+            "online_courses_complete": True,
+        }
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(channel="msedge", headless=True, args=["--no-proxy-server"])
-        ctx = browser.new_context()
-        ctx.add_cookies(cookies)
-        page = ctx.new_page()
+    local = threading.local()
+    opened: list[requests.Session] = []
+    lock = threading.Lock()
 
-        rpc_hits: list[tuple[str, dict]] = []
-        user_info_seen: list[object] = []
+    def thread_session() -> requests.Session:
+        sess = getattr(local, "sess", None)
+        if sess is None:
+            sess = _direct_session(jar)
+            local.sess = sess
+            with lock:
+                opened.append(sess)
+        return sess
 
-        def on_resp(resp):
-            nonlocal csrf_key
-            u = resp.url
-            if "csrfKey=" in u:
-                qs = parse_qs(urlparse(u).query)
-                if qs.get("csrfKey"):
-                    csrf_key = qs["csrfKey"][0]
-            if any(
-                k in u
-                for k in (
-                    "courseBean.getLastLearnedMocTermDto.rpc",
-                    "courseBean.getNewExamList.rpc",
-                    "mocMemberFollowBean.userInfo.rpc",
-                )
-            ):
-                try:
-                    data = resp.json()
-                except Exception:
-                    return
-                if "mocMemberFollowBean.userInfo.rpc" in u:
-                    user_info_seen.append(data.get("result") if isinstance(data, dict) else None)
-                else:
-                    rpc_hits.append((u, data))
-
-        page.on("response", on_resp)
+    def fetch_course(entry: dict) -> tuple[dict | None, list[dict], bool]:
+        slug = entry["slug"]
+        name = entry["name"] or slug
+        tid = entry.get("tid")
+        if not tid:
+            return None, [], False
+        sess = thread_session()
+        referer = f"{BASE}/learn/{slug}?tid={tid}"
         try:
-            # 1) 打开首页核验登录态 + 抓取「我的课程」卡片
-            page.goto(f"{BASE}/", wait_until="networkidle", timeout=30000)
-            page.wait_for_timeout(1500)
-            home_state = page.evaluate(
-                """() => {
-                    const txt = (document.body?.innerText || '').replace(/\\s+/g, ' ');
-                    const hasLoginBtn = txt.includes('登录 | 注册') || txt.includes('登录/注册');
-                    // 优先在「我的课程」区块附近取链接
-                    const myLinks = [];
-                    const containers = Array.from(document.querySelectorAll('div, section'))
-                        .filter(el => {
-                            const t = (el.innerText || '');
-                            return t.includes('我的课程') && t.length < 2000;
-                        });
-                    const scopes = containers.length ? containers : [document];
-                    for (const sc of scopes) {
-                        for (const a of sc.querySelectorAll('a[href*="/course/"], a[href*="/learn/"]')) {
-                            myLinks.push({
-                                text: (a.innerText || a.title || '').replace(/\\s+/g, ' ').trim().slice(0, 120),
-                                href: a.href,
-                            });
-                        }
-                    }
-                    return { hasLoginBtn, myLinks: myLinks.slice(0, 40) };
-                }"""
+            term_payload = _rpc_post(
+                sess,
+                csrf_key,
+                "courseBean.getLastLearnedMocTermDto.rpc",
+                {"termId": str(tid)},
+                referer,
             )
-            if home_state.get("hasLoginBtn") or (user_info_seen and all(u is None for u in user_info_seen)):
-                raise RuntimeError("NEEDS_REAUTH")
+            exam_payload = _rpc_post(
+                sess,
+                csrf_key,
+                "courseBean.getNewExamList.rpc",
+                {"termId": str(tid)},
+                referer,
+            )
+        except RuntimeError as exc:
+            if str(exc) == "NEEDS_REAUTH":
+                raise
+            return None, [], False
+        except requests.RequestException:
+            return None, [], False
+        if term_payload.get("code") not in (0, "0"):
+            return None, [], False
+        ok = isinstance(_term_dto(term_payload).get("chapters"), list)
+        course = parse_term_dto(slug, name, term_payload, term_id=tid) if ok else None
+        exams = (
+            parse_exam_list(slug, name, tid, exam_payload, now_iso)
+            if exam_payload.get("code") in (0, "0", None)
+            else []
+        )
+        return course, exams, ok
 
-            discovered = extract_home_courses(home_state.get("myLinks") or [])
-            online_complete = True
-            # 同步更新 cookie jar（拿最新 NTESSTUDYSI）
-            fresh_jar = {c["name"]: c["value"] for c in ctx.cookies() if c.get("name")}
-            if not csrf_key:
-                csrf_key = fresh_jar.get("NTESSTUDYSI", "")
+    try:
+        workers = min(4, len(discovered))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            fetched = list(pool.map(fetch_course, discovered))
+    finally:
+        for sess in opened:
+            sess.close()
 
-            sess = _direct_session(fresh_jar)
-            try:
-                for entry in discovered:
-                    slug = entry["slug"]
-                    name = entry["name"]
-                    tid = entry["tid"]
-                    rpc_hits.clear()
-
-                    # 进入学习页（先尝试 /learn/<slug>，未带 tid 时会落到当前/最近学期或详情页）
-                    target = f"{_learn_base_url(slug, tid)}#/learn/content"
-                    page.goto(target, wait_until="networkidle", timeout=30000)
-                    page.wait_for_timeout(2000)
-
-                    # 若落到 /course/<slug>，尝试点「已参加，查看内容」或「进入学习」
-                    if "/course/" in page.url:
-                        for btn_txt in ("已参加，查看内容", "进入学习", "继续学习"):
-                            loc = page.get_by_text(btn_txt)
-                            if loc.count() > 0:
-                                try:
-                                    loc.first.click(timeout=5000)
-                                    page.wait_for_timeout(2500)
-                                    break
-                                except Exception:
-                                    pass
-                        if "/learn/" in page.url and "#/learn/content" not in page.url:
-                            page.goto(page.url.split("#")[0] + "#/learn/content", wait_until="networkidle", timeout=25000)
-                            page.wait_for_timeout(2000)
-
-                    if "/learn/" not in page.url:
-                        online_complete = False
-                        continue
-
-                    qs = parse_qs(urlparse(page.url).query)
-                    if qs.get("tid"):
-                        tid = qs["tid"][0]
-                    if not name:
-                        page_title = (page.title() or "").split("_")[0].strip()
-                        name = page_title or slug
-
-                    term_dto_payload = next(
-                        (data for u, data in reversed(rpc_hits) if "getLastLearnedMocTermDto.rpc" in u),
-                        None,
-                    )
-                    exam_payload = next(
-                        (data for u, data in reversed(rpc_hits) if "getNewExamList.rpc" in u),
-                        None,
-                    )
-
-                    # 若页面未自动触发，用当前登录态直接 POST RPC
-                    if term_dto_payload is None and tid and csrf_key:
-                        try:
-                            r = sess.post(
-                                f"{BASE}/web/j/courseBean.getLastLearnedMocTermDto.rpc?csrfKey={csrf_key}",
-                                data={"termId": str(tid)},
-                                headers={"Referer": page.url},
-                                timeout=15,
-                            )
-                            if r.status_code == 200:
-                                term_dto_payload = r.json()
-                        except (requests.RequestException, ValueError):
-                            pass
-
-                    if exam_payload is None and tid and csrf_key:
-                        try:
-                            r = sess.post(
-                                f"{BASE}/web/j/courseBean.getNewExamList.rpc?csrfKey={csrf_key}",
-                                data={"termId": str(tid)},
-                                headers={"Referer": page.url},
-                                timeout=15,
-                            )
-                            if r.status_code == 200:
-                                exam_payload = r.json()
-                        except (requests.RequestException, ValueError):
-                            pass
-
-                    if not isinstance(_term_dto(term_dto_payload).get("chapters"), list):
-                        online_complete = False
-                    oc = parse_term_dto(slug, name, term_dto_payload, term_id=tid)
-                    if oc is not None:
-                        online_courses.append(oc)
-                    tasks.extend(parse_exam_list(slug, name, tid, exam_payload, now_iso))
-            finally:
-                sess.close()
-        finally:
-            browser.close()
-
+    for course, exams, ok in fetched:
+        if not ok:
+            online_complete = False
+        if course is not None:
+            online_courses.append(course)
+        tasks.extend(exams)
     return {
         "tasks": tasks,
         "scores": [],
