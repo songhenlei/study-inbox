@@ -22,8 +22,8 @@
 ## 验证说明
 
 - `cargo test --locked --manifest-path rust-core/Cargo.toml`；`cargo build --locked --manifest-path rust-core/Cargo.toml`。
-- `python tests/check_native.py rust-core/target/debug/study-inbox-gateway`（Windows 文件名加 `.exe`）。Python 只用作测试驱动：它将二进制和网页复制到没有 Python 运行路径的目录，启动真实服务，数据均为合成。
-- 粘贴与压测用合成材料，日历导出和旧格式保持一致；未验证手机日历实机或真实教务导出 PDF。已有 0.78 秒数字只是之前 Windows 健康检查，不能拿来宣称本分支首条任务渲染耗时。
+- `python tests/check_native.py rust-core/target/debug/study-inbox-gateway`（Windows 文件名加 `.exe`）。Python 只用作测试驱动：它将二进制和网页复制到没有 Python 运行路径的目录，启动真实服务，数据均为合成。可另外运行 `python tests/check_native_ui.py <二进制路径>`（测试环境安装 Playwright/Chromium），实际走一遍浏览器里的粘贴、改期确认和日历下载。
+- 粘贴与压测用合成材料，日历导出和旧格式保持一致；未验证手机日历实机或真实教务导出 PDF。PDF 目前验证的是合成文字层（含测试中文字体）；扫描件或不兼容字体优先粘贴/JSON。已有 0.78 秒数字只是之前 Windows 健康检查，不能拿来宣称本分支首条任务渲染耗时。
 - 下一步先跑干净 Windows 展示链路及兼容性，再逐个用平台允许的读取入口和固定样本迁移适配器。保留必要的人工登录，不用接触学生密码、绕过认证或自动提交学习事务。
 
 ## Windows 便携包候选

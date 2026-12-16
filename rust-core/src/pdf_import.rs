@@ -21,30 +21,33 @@ const ROW_COUNT: &str = "请提供 1–1000 条课表记录";
 const JSON_INVALID: &str = "课表 JSON 格式有误";
 const ROOM_KEYS: [&str; 4] = ["场地", "教室", "地点", "上课地点"];
 const TEACHER_KEYS: [&str; 3] = ["教师", "任课教师", "老师"];
-static DAY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:星期|礼拜|周)\s*([一二三四五六日天1-7])").unwrap()
-});
+static DAY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:星期|礼拜|周)\s*([一二三四五六日天1-7])").unwrap());
 static PERIOD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\(\s*(?:第\s*)?([0-9]{1,2})(?:\s*[-~至—–]\s*([0-9]{1,2}))?\s*节\s*\)").unwrap()
 });
 static WEEK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^第?([0-9]{1,2})(?:[-~至—–]([0-9]{1,2}))?周?(?:\(([单双])周?\)|([单双])周?)?$").unwrap()
+    Regex::new(r"^第?([0-9]{1,2})(?:[-~至—–]([0-9]{1,2}))?周?(?:\(([单双])周?\)|([单双])周?)?$")
+        .unwrap()
 });
-static WEEK_FRAGMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[0-9\s第每周单双(),、;~至—–-]+$").unwrap()
-});
+static WEEK_FRAGMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9\s第每周单双(),、;~至—–-]+$").unwrap());
 static LABEL: LazyLock<Regex> = LazyLock::new(|| {
     let names = ROOM_KEYS
         .into_iter()
         .chain(TEACHER_KEYS)
-        .map(|key| key.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(r"\s*"))
+        .map(|key| {
+            key.chars()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(r"\s*")
+        })
         .collect::<Vec<_>>()
         .join("|");
     // Match the space itself rather than requiring a lookbehind.
     Regex::new(&format!(r"(?:/\s*|\s)({names})\s*:")).unwrap()
 });
-static DECIMAL_END: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[0-9]+\.[0-9]+$").unwrap());
+static DECIMAL_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9]+\.[0-9]+$").unwrap());
 
 fn day_number(raw: &str) -> InputResult<u8> {
     let raw = raw.trim();
@@ -79,11 +82,16 @@ fn week_check(raw: &str) -> InputResult<()> {
             .captures(part)
             .ok_or("周次格式有误，请使用 3-14周,18周 或 1-16周(双) 等格式")?;
         let first = cap[1].parse::<u8>().unwrap();
-        let last = cap.get(2).map_or(first, |v| v.as_str().parse::<u8>().unwrap());
+        let last = cap
+            .get(2)
+            .map_or(first, |v| v.as_str().parse::<u8>().unwrap());
         if first == 0 || first > last || last > 53 {
             return Err("周次范围应在 1 到 53 之间".into());
         }
-        let parity = cap.get(3).or_else(|| cap.get(4)).map(|v| u8::from(v.as_str() == "单"));
+        let parity = cap
+            .get(3)
+            .or_else(|| cap.get(4))
+            .map(|v| u8::from(v.as_str() == "单"));
         seen |= (first..=last).any(|week| parity.is_none_or(|p| week % 2 == p));
     }
     if seen {
@@ -117,7 +125,9 @@ fn field(value: Option<&Value>, label: &str) -> InputResult<String> {
 fn as_int(value: Option<&Value>) -> Option<u8> {
     let digits = match value? {
         Value::Number(n) if n.is_u64() => return n.as_u64()?.try_into().ok(),
-        Value::String(v) if (1..=2).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_digit()) => v,
+        Value::String(v) if (1..=2).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_digit()) => {
+            v
+        }
         _ => return None,
     };
     digits.parse().ok()
@@ -132,7 +142,9 @@ fn entry(raw: &Row) -> InputResult<Row> {
     let start = as_int(raw.get("start"));
     let end = as_int(raw.get("end").or_else(|| raw.get("start")));
     let (start, end) = match (start, end) {
-        (Some(start), Some(end)) if (1..=12).contains(&start) && start <= end && end <= 12 => (start, end),
+        (Some(start), Some(end)) if (1..=12).contains(&start) && start <= end && end <= 12 => {
+            (start, end)
+        }
         _ => return Err(format!("请检查「{name}」的节次（1–12 节）")),
     };
     let weeks = field(raw.get("weeks"), "周次")?;
@@ -141,21 +153,33 @@ fn entry(raw: &Row) -> InputResult<Row> {
         Some(Value::String(v)) => day_number(v)?,
         v => day_number(&as_int(v).map_or_else(String::new, |v| v.to_string()))?,
     };
-    let room = raw
-        .get("room")
-        .filter(|v| is_truthy(Some(v)))
-        .or_else(|| ROOM_KEYS.iter().filter_map(|key| raw.get(*key)).find(|v| is_truthy(Some(v))));
+    let room = raw.get("room").filter(|v| is_truthy(Some(v))).or_else(|| {
+        ROOM_KEYS
+            .iter()
+            .filter_map(|key| raw.get(*key))
+            .find(|v| is_truthy(Some(v)))
+    });
     let teacher = raw.get("teacher").or_else(|| raw.get("教师"));
     let mut row = json!({
         "day": day, "start": start, "end": end, "name": name, "weeks": weeks,
         "room": field(room, "场地")?, "teacher": field(teacher, "教师")?,
-    }).as_object().unwrap().clone();
+    })
+    .as_object()
+    .unwrap()
+    .clone();
     for (key, label) in [("kch", "课程代码"), ("credit", "学分")] {
         let normalized = match raw.get(key) {
             Some(Value::Number(n)) => n.to_string(),
             value => field(value, label)?,
         };
-        row.insert(key.into(), if normalized.is_empty() { Value::Null } else { json!(normalized) });
+        row.insert(
+            key.into(),
+            if normalized.is_empty() {
+                Value::Null
+            } else {
+                json!(normalized)
+            },
+        );
     }
     Ok(row)
 }
@@ -163,13 +187,28 @@ fn entry(raw: &Row) -> InputResult<Row> {
 fn cell_lines(raw: &str) -> Vec<String> {
     let nfkc: String = raw.nfkc().collect();
     let periods = PERIOD.replace_all(&nfkc, |capture: &regex::Captures<'_>| {
-        capture[0].chars().filter(|c| !c.is_whitespace()).collect::<String>()
+        capture[0]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
     });
     let labels = LABEL.replace_all(&periods, |capture: &regex::Captures<'_>| {
-        format!("/{}:", capture[1].chars().filter(|c| !c.is_whitespace()).collect::<String>())
+        format!(
+            "/{}:",
+            capture[1]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+        )
     });
-    labels.split(['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}'])
-        .map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned).collect()
+    labels
+        .split([
+            '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+        ])
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn cell(day: &Value, text: &str) -> InputResult<Row> {
@@ -182,11 +221,19 @@ fn cell(day: &Value, text: &str) -> InputResult<Row> {
         return Err("同一行有多组节次，请将每门课单独写一行".into());
     }
     let mut fields = suffix.split('/');
-    let weeks: String = fields.next().unwrap_or_default().chars().filter(|c| !c.is_whitespace()).collect();
+    let weeks: String = fields
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     let mut row = json!({
         "day": day, "name": &text[..marker.start()], "start": &cap[1],
         "end": cap.get(2).map_or(&cap[1], |m| m.as_str()), "weeks": weeks,
-    }).as_object().unwrap().clone();
+    })
+    .as_object()
+    .unwrap()
+    .clone();
     for field in fields {
         let (key, value) = field.split_once(':').unwrap_or((field, ""));
         if ROOM_KEYS.contains(&key) && !value.trim().is_empty() {
@@ -227,17 +274,24 @@ fn parse_text(raw: &str, mut day: Value) -> InputResult<Vec<Row>> {
             continue;
         }
         if current && pending_name.is_empty() {
-            let before_period = lines.get(i + 1).and_then(|s| PERIOD.find(s)).is_some_and(|m| m.start() == 0);
-            let previous = if let Some(cap) = DAY.captures(&lines[i-1]) {
-                lines[i-1][cap[0].len()..].trim_start_matches([' ', ':', '|', '/', '\t'])
+            let before_period = lines
+                .get(i + 1)
+                .and_then(|s| PERIOD.find(s))
+                .is_some_and(|m| m.start() == 0);
+            let previous = if let Some(cap) = DAY.captures(&lines[i - 1]) {
+                lines[i - 1][cap[0].len()..].trim_start_matches([' ', ':', '|', '/', '\t'])
             } else {
-                &lines[i-1]
+                &lines[i - 1]
             };
             let last_piece = previous.rsplit('/').next().unwrap_or_default();
             let last_key = last_piece.split(':').next().unwrap_or_default();
-            if line.contains('/') || line.starts_with(':') || WEEK_FRAGMENT.is_match(line)
-                || (!before_period && (previous.ends_with(['/', ':']) || ROOM_KEYS.contains(&last_key)
-                    || TEACHER_KEYS.contains(&last_key)))
+            if line.contains('/')
+                || line.starts_with(':')
+                || WEEK_FRAGMENT.is_match(line)
+                || (!before_period
+                    && (previous.ends_with(['/', ':'])
+                        || ROOM_KEYS.contains(&last_key)
+                        || TEACHER_KEYS.contains(&last_key)))
             {
                 cells.last_mut().unwrap().1.push_str(line);
                 continue;
@@ -248,7 +302,10 @@ fn parse_text(raw: &str, mut day: Value) -> InputResult<Vec<Row>> {
     if !pending_name.is_empty() || cells.is_empty() {
         return Err("未识别到完整课程，请检查课程名、节次和周次".into());
     }
-    cells.into_iter().map(|(weekday, text)| cell(&weekday, &text)).collect()
+    cells
+        .into_iter()
+        .map(|(weekday, text)| cell(&weekday, &text))
+        .collect()
 }
 
 fn parse_json(mut data: Value) -> InputResult<Vec<Row>> {
@@ -303,11 +360,15 @@ fn column(day: u8, lines: &[String]) -> InputResult<Vec<Row>> {
         let Some(m) = PERIOD.find(line) else { continue };
         let mut first = i;
         if line[..m.start()].trim().is_empty() {
-            first = i.checked_sub(1).ok_or("无法识别 PDF 中的课程名，请改用粘贴文本")?;
+            first = i
+                .checked_sub(1)
+                .ok_or("无法识别 PDF 中的课程名，请改用粘贴文本")?;
             while first > 0 {
                 let previous = &lines[first - 1];
-                if previous.contains(['/', '：', ':']) || DECIMAL_END.is_match(previous)
-                    || PERIOD.is_match(previous) || WEEK_FRAGMENT.is_match(previous)
+                if previous.contains(['/', '：', ':'])
+                    || DECIMAL_END.is_match(previous)
+                    || PERIOD.is_match(previous)
+                    || WEEK_FRAGMENT.is_match(previous)
                 {
                     break;
                 }
@@ -319,10 +380,14 @@ fn column(day: u8, lines: &[String]) -> InputResult<Vec<Row>> {
         }
         starts.push(first);
     }
-    starts.iter().enumerate().map(|(i, first)| {
-        let end = starts.get(i + 1).copied().unwrap_or(lines.len());
-        cell(&json!(day), &lines[*first..end].concat())
-    }).collect()
+    starts
+        .iter()
+        .enumerate()
+        .map(|(i, first)| {
+            let end = starts.get(i + 1).copied().unwrap_or(lines.len());
+            cell(&json!(day), &lines[*first..end].concat())
+        })
+        .collect()
 }
 
 fn replace(db: &mut Connection, rows: Vec<Row>) -> rusqlite::Result<usize> {
@@ -331,7 +396,8 @@ fn replace(db: &mut Connection, rows: Vec<Row>) -> rusqlite::Result<usize> {
     // Native imports share the Python fingerprint so deleted rows stay deleted after a migration.
     let mut count_keys = HashSet::new();
     {
-        let mut ignored = txn.prepare("SELECT 1 FROM ignored WHERE kind = 'timetable' AND ref = ?1")?;
+        let mut ignored =
+            txn.prepare("SELECT 1 FROM ignored WHERE kind = 'timetable' AND ref = ?1")?;
         let mut delete_loose = txn.prepare("DELETE FROM timetable WHERE source <> 'manual'
                       AND day=?1 AND start=?2 AND end=?3 AND name=?4 AND weeks=?5 AND room=?6 AND teacher=?7")?;
         let mut insert = txn.prepare("INSERT INTO timetable
@@ -342,16 +408,36 @@ fn replace(db: &mut Connection, rows: Vec<Row>) -> rusqlite::Result<usize> {
         for row in rows {
             let source_ref = crate::local_write::timetable_ref(&row);
             if !ignored.exists([&source_ref])? {
-                delete_loose.execute(params![row["day"].as_i64(), row["start"].as_i64(), row["end"].as_i64(),
-                            row["name"].as_str(), row["weeks"].as_str(), row["room"].as_str(), row["teacher"].as_str()])?;
+                delete_loose.execute(params![
+                    row["day"].as_i64(),
+                    row["start"].as_i64(),
+                    row["end"].as_i64(),
+                    row["name"].as_str(),
+                    row["weeks"].as_str(),
+                    row["room"].as_str(),
+                    row["teacher"].as_str()
+                ])?;
                 accepted.push((row, source_ref));
             }
         }
         for (row, source_ref) in accepted {
-            insert.execute(params![row["day"].as_i64(), row["start"].as_i64(), row["end"].as_i64(),
-                        row["name"].as_str(), row["weeks"].as_str(), row["room"].as_str(), row["teacher"].as_str(),
-                        row["kch"].as_str(), row["credit"].as_str(), stamp, source_ref])?;
-            count_keys.insert(["day", "start", "end", "name", "room", "kch", "credit"].map(|key| row[key].clone()));
+            insert.execute(params![
+                row["day"].as_i64(),
+                row["start"].as_i64(),
+                row["end"].as_i64(),
+                row["name"].as_str(),
+                row["weeks"].as_str(),
+                row["room"].as_str(),
+                row["teacher"].as_str(),
+                row["kch"].as_str(),
+                row["credit"].as_str(),
+                stamp,
+                source_ref
+            ])?;
+            count_keys.insert(
+                ["day", "start", "end", "name", "room", "kch", "credit"]
+                    .map(|key| row[key].clone()),
+            );
         }
     }
     txn.commit()?;
@@ -362,10 +448,16 @@ fn multipart_boundary(content_type: &str) -> Option<String> {
     content_type.split(';').skip(1).find_map(|param| {
         let (key, value) = param.trim().split_once('=')?;
         let value = value.trim();
-        let value = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(value);
+        let value = value
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(value);
         (key.trim().eq_ignore_ascii_case("boundary")
             && (1..=70).contains(&value.len())
-            && value.bytes().all(|c| c.is_ascii_alphanumeric() || b"'()+_,-./:=?".contains(&c))).then(|| value.to_owned())
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"'()+_,-./:=?".contains(&c)))
+        .then(|| value.to_owned())
     })
 }
 
@@ -377,20 +469,36 @@ fn multipart_file<'a>(content_type: &str, body: &'a [u8]) -> InputResult<&'a [u8
     let mut rest = body.strip_prefix(first.as_bytes()).ok_or(MALFORMED)?;
     let mut file = None;
     loop {
-        let header_end = rest.windows(4).take(16 * 1024).position(|w| w == b"\r\n\r\n").ok_or(MALFORMED)?;
+        let header_end = rest
+            .windows(4)
+            .take(16 * 1024)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or(MALFORMED)?;
         let header = String::from_utf8_lossy(&rest[..header_end]);
-        let is_file = header.split("\r\n").filter_map(|line| line.split_once(':')).any(|(key, value)| {
-            key.eq_ignore_ascii_case("content-disposition") && value.split(';').skip(1).any(|field| {
-                field.trim().split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("filename") || k.eq_ignore_ascii_case("filename*"))
+        let is_file = header
+            .split("\r\n")
+            .filter_map(|line| line.split_once(':'))
+            .any(|(key, value)| {
+                key.eq_ignore_ascii_case("content-disposition")
+                    && value.split(';').skip(1).any(|field| {
+                        field.trim().split_once('=').is_some_and(|(k, _)| {
+                            k.eq_ignore_ascii_case("filename")
+                                || k.eq_ignore_ascii_case("filename*")
+                        })
+                    })
+            });
+        let payload = &rest[header_end + 4..];
+        let marker = payload
+            .windows(between.len())
+            .enumerate()
+            .find(|(pos, w)| {
+                *w == between.as_bytes() && {
+                    let tail = &payload[pos + between.len()..];
+                    tail.starts_with(b"\r\n") || tail == b"--" || tail.starts_with(b"--\r\n")
+                }
             })
-        });
-        let payload = &rest[header_end+4..];
-        let marker = payload.windows(between.len()).enumerate().find(|(pos, w)| {
-            *w == between.as_bytes() && {
-                let tail = &payload[pos + between.len()..];
-                tail.starts_with(b"\r\n") || tail == b"--" || tail.starts_with(b"--\r\n")
-            }
-        }).map(|(pos, _)| pos).ok_or(MALFORMED)?;
+            .map(|(pos, _)| pos)
+            .ok_or(MALFORMED)?;
         if is_file && file.replace(&payload[..marker]).is_some() {
             return Err(MALFORMED.into());
         }
@@ -406,13 +514,20 @@ pub fn import(db: &Path, content_type: &str, body: &[u8]) -> RouteResult<Value> 
     if body.len() > MAX_BODY {
         return Err((413, TOO_LARGE.into()));
     }
-    let media = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let media = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     let rows = match media.as_str() {
         "application/json" => serde_json::from_slice(body)
-            .map_err(|_| JSON_INVALID.into()).and_then(parse_json),
+            .map_err(|_| JSON_INVALID.into())
+            .and_then(parse_json),
         "multipart/form-data" => multipart_file(content_type, body).and_then(parse_pdf),
         _ => return Err((415, "请上传 PDF 或以 JSON 提交课表文本".into())),
-    }.map_err(|e| (422, e))?;
+    }
+    .map_err(|e| (422, e))?;
     if !(1..=MAX_ROWS).contains(&rows.len()) {
         return Err((422, ROW_COUNT.into()));
     }
@@ -420,7 +535,8 @@ pub fn import(db: &Path, content_type: &str, body: &[u8]) -> RouteResult<Value> 
         let mut db = Connection::open(db)?;
         db.busy_timeout(Duration::from_secs(5))?;
         replace(&mut db, rows)
-    })().map_err(|_: rusqlite::Error| (503, "课表导入失败，请稍后重试".into()))?;
+    })()
+    .map_err(|_: rusqlite::Error| (503, "课表导入失败，请稍后重试".into()))?;
     Ok(json!({"count": count}))
 }
 
@@ -432,7 +548,10 @@ const PDF_LIMIT: &str = "请上传未加密且不超过 20 页的课表 PDF";
 static PDF_SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn pdf_magic(bytes: &[u8]) -> InputResult<()> {
-    if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
+    if bytes[..bytes.len().min(1024)]
+        .windows(5)
+        .any(|w| w == b"%PDF-")
+    {
         Ok(())
     } else {
         Err("文件不是有效的 PDF".into())
@@ -450,11 +569,17 @@ fn from_pdf_lines(pages: Vec<Vec<PositionedLine>>) -> InputResult<Vec<Row>> {
     let mut columns: [Vec<String>; 7] = Default::default();
     let mut centers = None;
     for mut lines in pages {
-        lines.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x_ratio.total_cmp(&b.x_ratio)));
+        lines.sort_by(|a, b| {
+            a.y.total_cmp(&b.y)
+                .then_with(|| a.x_ratio.total_cmp(&b.x_ratio))
+        });
         let mut headers = [None; 7];
         let mut header_top = -1.0f64;
         for line in &lines {
-            if let Some(cap) = DAY.captures(&line.text).filter(|c| c[0].len() == line.text.len()) {
+            if let Some(cap) = DAY
+                .captures(&line.text)
+                .filter(|c| c[0].len() == line.text.len())
+            {
                 let day = day_number(&cap[1])?;
                 headers[day as usize - 1] = Some(line.x_ratio);
                 header_top = header_top.max(line.y);
@@ -477,13 +602,20 @@ fn from_pdf_lines(pages: Vec<Vec<PositionedLine>>) -> InputResult<Vec<Row>> {
             if line.y <= header_top {
                 continue;
             }
-            if ["实践课程:", "其他课程:", "打印时间:"].iter().any(|label| line.text.starts_with(label)) {
+            if ["实践课程:", "其他课程:", "打印时间:"]
+                .iter()
+                .any(|label| line.text.starts_with(label))
+            {
                 break;
             }
-            let nearest = current.iter().enumerate()
+            let nearest = current
+                .iter()
+                .enumerate()
                 .map(|(i, x)| (i, (*x - line.x_ratio).abs()))
-                .min_by(|a,b| a.1.total_cmp(&b.1));
-            if let Some((day, distance)) = nearest && distance <= half {
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((day, distance)) = nearest
+                && distance <= half
+            {
                 columns[day].push(line.text);
             }
         }
@@ -537,7 +669,7 @@ struct Glyph {
 }
 
 fn join_glyphs(mut glyphs: Vec<Glyph>, width: f64) -> Vec<PositionedLine> {
-    glyphs.sort_by(|a,b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+    glyphs.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
     let Some(width) = (width.is_finite() && width > 0.0).then_some(width) else {
         return Vec::new();
     };
@@ -550,7 +682,7 @@ fn join_glyphs(mut glyphs: Vec<Glyph>, width: f64) -> Vec<PositionedLine> {
         while queue.peek().is_some_and(|g| g.y - baseline <= tolerance) {
             line.push(queue.next().unwrap());
         }
-        line.sort_by(|a,b| a.x.total_cmp(&b.x));
+        line.sort_by(|a, b| a.x.total_cmp(&b.x));
         let mut left = line[0].x;
         let mut right = left;
         let mut text = String::new();
@@ -558,7 +690,11 @@ fn join_glyphs(mut glyphs: Vec<Glyph>, width: f64) -> Vec<PositionedLine> {
         let flush = |left, right, text: &mut String, result: &mut Vec<PositionedLine>| {
             let printable: String = text.trim().nfkc().collect();
             if !printable.is_empty() {
-                result.push(PositionedLine { y: baseline, x_ratio: (left + right) / (2.0 * width), text: printable });
+                result.push(PositionedLine {
+                    y: baseline,
+                    x_ratio: (left + right) / (2.0 * width),
+                    text: printable,
+                });
             }
             text.clear();
         };
@@ -569,8 +705,10 @@ fn join_glyphs(mut glyphs: Vec<Glyph>, width: f64) -> Vec<PositionedLine> {
                 flush(left, right, &mut text, &mut result);
                 left = g.x;
                 right = g.x;
-            } else if !text.is_empty() && gap > size * 0.22
-                && !text.ends_with(char::is_whitespace) && !g.text.starts_with(char::is_whitespace)
+            } else if !text.is_empty()
+                && gap > size * 0.22
+                && !text.ends_with(char::is_whitespace)
+                && !g.text.starts_with(char::is_whitespace)
             {
                 text.push(' ');
             }
@@ -583,7 +721,11 @@ fn join_glyphs(mut glyphs: Vec<Glyph>, width: f64) -> Vec<PositionedLine> {
     result
 }
 
-fn inherited<'a>(doc: &'a lopdf::Document, mut page: lopdf::ObjectId, name: &[u8]) -> Option<&'a lopdf::Object> {
+fn inherited<'a>(
+    doc: &'a lopdf::Document,
+    mut page: lopdf::ObjectId,
+    name: &[u8],
+) -> Option<&'a lopdf::Object> {
     // Bound reference and parent traversal, including malformed cycles.
     for _ in 0..64 {
         let dictionary = doc.get_dictionary(page).ok()?;
@@ -607,10 +749,13 @@ fn crop(value: &lopdf::Object) -> Option<[f64; 4]> {
             lopdf::Object::Integer(n) => Some(*n as f64),
             lopdf::Object::Real(n) => Some((*n).into()),
             _ => None,
-        }.filter(|x| x.is_finite())
+        }
+        .filter(|x| x.is_finite())
     }
     let coords = value.as_array().ok()?;
-    let [a, b, c, d] = coords.as_slice() else { return None };
+    let [a, b, c, d] = coords.as_slice() else {
+        return None;
+    };
     Some([number(a)?, number(b)?, number(c)?, number(d)?])
 }
 
@@ -624,54 +769,153 @@ struct CollectGlyphs {
 }
 
 impl pdf_extract::OutputDev for CollectGlyphs {
-    fn begin_page(&mut self, page: u32, box_: &pdf_extract::MediaBox, _: Option<(f64, f64, f64, f64)>) -> Result<(), pdf_extract::OutputError> {
+    fn begin_page(
+        &mut self,
+        page: u32,
+        box_: &pdf_extract::MediaBox,
+        _: Option<(f64, f64, f64, f64)>,
+    ) -> Result<(), pdf_extract::OutputError> {
         let (rotation, crop) = self.positions.get(&page).copied().unwrap_or_default();
         let [x0, y0, x1, y1] = crop.unwrap_or([box_.llx, box_.lly, box_.urx, box_.ury]);
-        self.geometry = Some(PageGeometry { x0, y0, x1, y1, rotation });
+        self.geometry = Some(PageGeometry {
+            x0,
+            y0,
+            x1,
+            y1,
+            rotation,
+        });
         Ok(())
     }
     fn end_page(&mut self) -> Result<(), pdf_extract::OutputError> {
-        self.pages.push(join_glyphs(std::mem::take(&mut self.glyphs), self.geometry.unwrap().width()));
+        self.pages.push(join_glyphs(
+            std::mem::take(&mut self.glyphs),
+            self.geometry.unwrap().width(),
+        ));
         Ok(())
     }
-    fn output_character(&mut self, trm: &pdf_extract::Transform, advance: f64, _: f64, size: f64, ch: &str) -> Result<(), pdf_extract::OutputError> {
-        let Some(geom) = self.geometry else { return Ok(()) };
-        if ch.is_empty() { return Ok(()) }
+    fn output_character(
+        &mut self,
+        trm: &pdf_extract::Transform,
+        advance: f64,
+        _: f64,
+        size: f64,
+        ch: &str,
+    ) -> Result<(), pdf_extract::OutputError> {
+        let Some(geom) = self.geometry else {
+            return Ok(());
+        };
+        if ch.is_empty() {
+            return Ok(());
+        }
         self.glyph_count += 1;
         if self.glyph_count > 150_000 {
             return Err(std::io::Error::other("PDF timetable text limit exceeded").into());
         }
         let (x, y) = geom.to_display(trm.m31, trm.m32);
-        let (x1, y1) = geom.to_display(trm.m31 + trm.m11 * advance * size, trm.m32 + trm.m12 * advance * size);
+        let (x1, y1) = geom.to_display(
+            trm.m31 + trm.m11 * advance * size,
+            trm.m32 + trm.m12 * advance * size,
+        );
         let size = size.abs() * trm.m21.hypot(trm.m22);
         // Ignore negative/off-page or vertical running text, but keep rotated page
         // content that ends up horizontal in the viewer's coordinate system.
         if [x, y, x1, y1, size].iter().all(|v| v.is_finite())
-            && x >= 0.0 && y >= 0.0 && x <= geom.width()
-            && (x1 - x).abs() + 0.05 >= (y1-y).abs()
+            && x >= 0.0
+            && y >= 0.0
+            && x <= geom.width()
+            && (x1 - x).abs() + 0.05 >= (y1 - y).abs()
         {
-            self.glyphs.push(Glyph { x: x.min(x1), right: x.max(x1), y, size, text: ch.to_owned() });
+            self.glyphs.push(Glyph {
+                x: x.min(x1),
+                right: x.max(x1),
+                y,
+                size,
+                text: ch.to_owned(),
+            });
         }
         Ok(())
     }
-    fn begin_word(&mut self) -> Result<(), pdf_extract::OutputError> { Ok(()) }
-    fn end_word(&mut self) -> Result<(), pdf_extract::OutputError> { Ok(()) }
-    fn end_line(&mut self) -> Result<(), pdf_extract::OutputError> { Ok(()) }
+    fn begin_word(&mut self) -> Result<(), pdf_extract::OutputError> {
+        Ok(())
+    }
+    fn end_word(&mut self) -> Result<(), pdf_extract::OutputError> {
+        Ok(())
+    }
+    fn end_line(&mut self) -> Result<(), pdf_extract::OutputError> {
+        Ok(())
+    }
+}
+
+// pdf-extract recognizes Identity-H but not the two predefined Unicode
+// encodings commonly used for Simplified Chinese PDF text. In those encodings
+// the BMP character codes already are Unicode. Build a decoding-only font view
+// with the same default width. The original document bytes never change.
+const IDENTITY_BMP_CMAP: &[u8] = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n2 beginbfrange\n<0000> <D7FF> <0000>\n<E000> <FFFF> <E000>\nendbfrange\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend";
+
+fn normalize_direct_chinese_fonts(doc: &mut lopdf::Document) {
+    let candidates = doc
+        .objects
+        .iter()
+        .filter_map(|(id, obj)| {
+            let font = obj.as_dict().ok()?;
+            if font.get(b"Subtype").ok()?.as_name().ok()? != b"Type0" {
+                return None;
+            }
+            let encoding = font.get_deref(b"Encoding", doc).ok()?.as_name().ok()?;
+            if !matches!(encoding, b"UniGB-UCS2-H" | b"UniGB-UTF16-H") {
+                return None;
+            }
+            let descendant = font
+                .get_deref(b"DescendantFonts", doc)
+                .ok()?
+                .as_array()
+                .ok()?
+                .first()?;
+            let descendant = doc.dereference(descendant).ok()?.1.as_dict().ok()?;
+            let mut descendant = descendant.clone();
+            // The original /W maps glyph CIDs, not Unicode code points. Using these
+            // numbers after changing the encoding would shift unrelated course cells.
+            descendant.remove(b"W");
+            Some((*id, descendant))
+        })
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return;
+    }
+    let unicode = doc.add_object(lopdf::Stream::new(
+        lopdf::Dictionary::new(),
+        IDENTITY_BMP_CMAP.to_vec(),
+    ));
+    for (id, descendant) in candidates {
+        let cid_font = doc.add_object(descendant);
+        if let Ok(font) = doc.get_dictionary_mut(id) {
+            font.set("Encoding", lopdf::Object::Name(b"Identity-H".to_vec()));
+            font.set("ToUnicode", unicode);
+            font.set("DescendantFonts", vec![lopdf::Object::Reference(cid_font)]);
+        }
+    }
 }
 
 fn decode_pdf(bytes: &[u8]) -> InputResult<Vec<Row>> {
     pdf_magic(bytes)?;
-    let doc = lopdf::Document::load_mem(bytes).map_err(|_| PDF_BAD)?;
+    let mut doc = lopdf::Document::load_mem(bytes).map_err(|_| PDF_BAD)?;
     let pages = doc.get_pages();
-    if doc.is_encrypted() || !(1..=20).contains(&pages.len()) {
+    if doc.is_encrypted() || doc.was_encrypted() || !(1..=20).contains(&pages.len()) {
         return Err(PDF_LIMIT.into());
     }
+    normalize_direct_chinese_fonts(&mut doc);
     let mut collector = CollectGlyphs {
-        positions: pages.into_iter().map(|(n, id)| {
-            let rotation = inherited(&doc, id, b"Rotate").and_then(|v| v.as_i64().ok()).unwrap_or_default().rem_euclid(360);
-            let crop = inherited(&doc, id, b"CropBox").and_then(crop);
-            (n, (rotation, crop))
-        }).collect(),
+        positions: pages
+            .into_iter()
+            .map(|(n, id)| {
+                let rotation = inherited(&doc, id, b"Rotate")
+                    .and_then(|v| v.as_i64().ok())
+                    .unwrap_or_default()
+                    .rem_euclid(360);
+                let crop = inherited(&doc, id, b"CropBox").and_then(crop);
+                (n, (rotation, crop))
+            })
+            .collect(),
         ..Default::default()
     };
     pdf_extract::output_doc(&doc, &mut collector).map_err(|_| PDF_BAD)?;
@@ -681,7 +925,9 @@ fn decode_pdf(bytes: &[u8]) -> InputResult<Vec<Row>> {
 pub fn run_pdf_worker() -> crate::Result<()> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::io::stdin().take((MAX_BODY + 1) as u64).read_to_end(&mut bytes)?;
+    std::io::stdin()
+        .take((MAX_BODY + 1) as u64)
+        .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_BODY {
         return Err(TOO_LARGE.into());
     }
@@ -700,16 +946,22 @@ fn parse_pdf(bytes: &[u8]) -> InputResult<Vec<Row>> {
     use std::time::Instant;
 
     pdf_magic(bytes)?;
-    let _slot = PDF_SLOT.try_lock().map_err(|_| "已有课表 PDF 正在解析，请稍后再试")?;
+    let _slot = PDF_SLOT
+        .try_lock()
+        .map_err(|_| "已有课表 PDF 正在解析，请稍后再试")?;
     let mut cmd = Command::new(std::env::current_exe().map_err(|_| PDF_BAD)?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let mut child = cmd.arg("--parse-timetable-pdf")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-        .spawn().map_err(|_| PDF_BAD)?;
+    let mut child = cmd
+        .arg("--parse-timetable-pdf")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| PDF_BAD)?;
     // A concurrent reader and writer ensure OS pipe capacity cannot block the deadline loop.
     let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
@@ -717,14 +969,18 @@ fn parse_pdf(bytes: &[u8]) -> InputResult<Vec<Row>> {
     let send = thread::spawn(move || input.write_all(&owned_pdf));
     let recv = thread::spawn(move || {
         let mut reply = Vec::new();
-        output.take((12 * 1024 * 1024 + 1) as u64).read_to_end(&mut reply)?;
+        output
+            .take((12 * 1024 * 1024 + 1) as u64)
+            .read_to_end(&mut reply)?;
         Ok::<_, std::io::Error>(reply)
     });
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(exit)) => break Ok(exit),
-            Ok(None) if start.elapsed() < Duration::from_secs(20) => thread::sleep(Duration::from_millis(10)),
+            Ok(None) if start.elapsed() < Duration::from_secs(20) => {
+                thread::sleep(Duration::from_millis(10))
+            }
             Ok(None) => break Err("PDF 解析超时，请精简文件或粘贴文本"),
             Err(_) => break Err(PDF_BAD),
         }
@@ -746,7 +1002,9 @@ fn parse_pdf(bytes: &[u8]) -> InputResult<Vec<Row>> {
     if !(1..=MAX_ROWS).contains(&rows.len()) {
         return Err(ROW_COUNT.into());
     }
-    rows.iter().map(|row| entry(row.as_object().ok_or(PDF_BAD)?)).collect()
+    rows.iter()
+        .map(|row| entry(row.as_object().ok_or(PDF_BAD)?))
+        .collect()
 }
 
 #[cfg(test)]
@@ -760,7 +1018,8 @@ mod tests {
     fn pasted_cells_match_python_wrapped_field_cases() {
         for split in CELL.char_indices().map(|(i, _)| i) {
             let wrapped = format!("周一 {}\n{}", &CELL[..split], &CELL[split..]);
-            let rows = parse_text(&wrapped, Value::Null).unwrap_or_else(|e| panic!("{wrapped}: {e}"));
+            let rows =
+                parse_text(&wrapped, Value::Null).unwrap_or_else(|e| panic!("{wrapped}: {e}"));
             assert_eq!(rows.len(), 1, "{wrapped}");
             assert_eq!(rows[0]["day"], 1);
             assert_eq!(rows[0]["name"], "大学生生涯规划");
@@ -784,7 +1043,11 @@ mod tests {
         assert_eq!(rows[0]["room"], "A 201");
         assert_eq!(rows[0]["teacher"], "Li Ming");
         assert_eq!(rows[1]["name"], "操作系统");
-        let rows = parse_text("周一 数学 (1-2节)5-8周/教室:A302/教师:\n物理\n(3-4节)第5周 上课地点:东楼 教师:李老师", Value::Null).unwrap();
+        let rows = parse_text(
+            "周一 数学 (1-2节)5-8周/教室:A302/教师:\n物理\n(3-4节)第5周 上课地点:东楼 教师:李老师",
+            Value::Null,
+        )
+        .unwrap();
         assert_eq!(rows[0]["teacher"], "");
         assert_eq!(rows[1]["name"], "物理");
     }
@@ -803,7 +1066,9 @@ mod tests {
         assert_eq!(rows[1]["credit"], "3");
         assert!(parse_json(json!({"day":1, "start":2,"weeks":"2周(单)","name":"语文"})).is_err());
         assert!(parse_json(json!({"day":1, "start":2,"weeks":"8-3周","name":"语文"})).is_err());
-        assert!(parse_json(json!({"day":1, "start":2,"weeks":"每周","name":"语文","end":13})).is_err());
+        assert!(
+            parse_json(json!({"day":1, "start":2,"weeks":"每周","name":"语文","end":13})).is_err()
+        );
         assert!(parse_json(json!({"day":8, "start":2,"weeks":"每周","name":"语文"})).is_err());
         assert!(parse_json(json!({"day":1, "start":2,"weeks":"每周","name":true})).is_err());
     }
@@ -812,7 +1077,10 @@ mod tests {
     fn one_binary_multipart_file_required() {
         let ty = "multipart/form-data; boundary=\"B-123\"";
         let one = b"--B-123\r\nContent-Disposition: form-data; name=\"misc\"\r\n\r\ntext\r\n--B-123\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-\x00\r\n--B-123Z\r\nbytes\r\n--B-123--\r\n";
-        assert_eq!(multipart_file(ty, one).unwrap(), b"%PDF-\x00\r\n--B-123Z\r\nbytes");
+        assert_eq!(
+            multipart_file(ty, one).unwrap(),
+            b"%PDF-\x00\r\n--B-123Z\r\nbytes"
+        );
         let two = b"--B-123\r\nContent-Disposition: form-data; filename=\"a.pdf\"\r\n\r\none\r\n--B-123\r\nContent-Disposition: form-data; filename=\"b.pdf\"\r\n\r\ntwo\r\n--B-123--\r\n";
         assert!(multipart_file(ty, two).is_err());
         assert!(multipart_file(ty, &one[..one.len() - 6]).is_err());
@@ -837,24 +1105,27 @@ mod tests {
             db.query_row("SELECT sum(source='manual'), sum(source='jwgl'), sum(source='import') FROM timetable", [],
                |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap()
         };
-        assert_eq!(counts(&db), (1,0,2));
+        assert_eq!(counts(&db), (1, 0, 2));
         let rejected = json!({"day":2, "start":2,"weeks":"每周","name":"bad"});
         assert!(replace(&mut db, parse_json(rejected).unwrap()).is_err());
-        assert_eq!(counts(&db), (1,0,2));
+        assert_eq!(counts(&db), (1, 0, 2));
         let ignored = json!({"day":2, "start":2,"weeks":"每周","name":"别再添加"});
         let rows = parse_json(ignored).unwrap();
-        db.execute("INSERT INTO ignored VALUES('timetable',?)", [crate::local_write::timetable_ref(&rows[0])]).unwrap();
+        db.execute(
+            "INSERT INTO ignored VALUES('timetable',?)",
+            [crate::local_write::timetable_ref(&rows[0])],
+        )
+        .unwrap();
         assert_eq!(replace(&mut db, rows).unwrap(), 0);
-        assert_eq!(counts(&db), (1,0,0));
+        assert_eq!(counts(&db), (1, 0, 0));
     }
 
     // Small synthetic, text-layer PDF. Every test string uses Identity-H plus
     // an explicit ToUnicode map; no real school document or font is needed.
-    fn sample_pdf(rotation: i64, page_count: usize) -> Vec<u8> {
+    fn sample_pdf(rotation: i64, page_count: usize, direct_unicode: bool) -> Vec<u8> {
         let mut doc = Document::with_version("1.5");
         let page_tree = doc.new_object_id();
-        let cmap = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend";
-        let cmap_id = doc.add_object(Stream::new(Dictionary::new(), cmap.to_vec()));
+        let cmap_id = doc.add_object(Stream::new(Dictionary::new(), IDENTITY_BMP_CMAP.to_vec()));
         let cid = doc.add_object(dictionary! {
             "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "Synthetic",
             "FontDescriptor" => dictionary! { "Type" => "FontDescriptor", "FontName" => "Synthetic" },
@@ -862,15 +1133,23 @@ mod tests {
                 "Registry" => Object::string_literal("Adobe"), "Ordering" => Object::string_literal("Identity"), "Supplement" => 0,
             }, "DW" => 1000,
         });
-        let font = doc.add_object(dictionary! {
-            "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "Synthetic", "Encoding" => "Identity-H",
-            "DescendantFonts" => vec![Object::Reference(cid)], "ToUnicode" => cmap_id,
-        });
+        let mut font = dictionary! {
+            "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "Synthetic",
+            "Encoding" => if direct_unicode { "UniGB-UTF16-H" } else { "Identity-H" },
+            "DescendantFonts" => vec![Object::Reference(cid)],
+        };
+        if !direct_unicode {
+            font.set("ToUnicode", cmap_id);
+        }
+        let font = doc.add_object(font);
         let mut pages = Vec::new();
         for i in 0..page_count {
             let mut stream = String::new();
             let mut put = |text: &str, center: i32, top: i32| {
-                let hex: String = text.encode_utf16().map(|word| format!("{word:04X}")).collect();
+                let hex: String = text
+                    .encode_utf16()
+                    .map(|word| format!("{word:04X}"))
+                    .collect();
                 let left = center - text.chars().count() as i32 * 4;
                 let matrix = match rotation {
                     90 => format!("0 1 1 0 {top} {left}"),
@@ -881,7 +1160,10 @@ mod tests {
                 stream.push_str(&format!("BT /F1 8 Tf {matrix} Tm <{hex}> Tj ET\n"));
             };
             if i == 0 {
-                for (d, label) in ["周一","周二","周三","周四","周五","周六","周日"].into_iter().enumerate() {
+                for (d, label) in ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+                    .into_iter()
+                    .enumerate()
+                {
                     put(label, 90 + 120 * d as i32, 35);
                 }
                 put("Data Science", 90, 75);
@@ -901,7 +1183,11 @@ mod tests {
             });
             pages.push(Object::Reference(page));
         }
-        let dims = if matches!(rotation, 90 | 270) { [400,900] } else { [900,400] };
+        let dims = if matches!(rotation, 90 | 270) {
+            [400, 900]
+        } else {
+            [900, 400]
+        };
         doc.objects.insert(page_tree, dictionary! {
             "Type" => "Pages", "Count" => page_count as i64, "Kids" => pages,
             "Rotate" => rotation, "MediaBox" => vec![0.into(),0.into(),dims[0].into(),dims[1].into()],
@@ -916,7 +1202,8 @@ mod tests {
     #[test]
     fn synthetic_pdf_text_layer_columns_and_rotation() {
         for rotation in [0, 90, 180, 270] {
-            let rows = decode_pdf(&sample_pdf(rotation, 2)).unwrap_or_else(|e| panic!("{rotation}: {e}"));
+            let rows = decode_pdf(&sample_pdf(rotation, 2, false))
+                .unwrap_or_else(|e| panic!("{rotation}: {e}"));
             assert_eq!(rows.len(), 3, "rotation {rotation}");
             assert_eq!(rows[0]["name"], "Data Science");
             assert_eq!(rows[0]["room"], "A302");
@@ -926,6 +1213,11 @@ mod tests {
             assert_eq!(rows[2]["day"], 3);
             assert_eq!(rows[2]["name"], "数学");
         }
-        assert_eq!(decode_pdf(&sample_pdf(0, 21)).unwrap_err(), PDF_LIMIT);
+        assert_eq!(
+            decode_pdf(&sample_pdf(0, 21, false)).unwrap_err(),
+            PDF_LIMIT
+        );
+        let direct = decode_pdf(&sample_pdf(0, 2, true)).unwrap();
+        assert_eq!(direct[1]["name"], "编程");
     }
 }

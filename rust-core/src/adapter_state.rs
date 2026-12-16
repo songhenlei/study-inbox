@@ -275,6 +275,29 @@ mod tests {
     }
 
     #[test]
+    fn failed_provider_or_write_never_advances_last_success() {
+        let s = SyncState::default();
+        assert_eq!(s.run("jw", stamp, || Ok(json!([])), |_| Ok(5)), Ok(5));
+        let before = s.snapshot("jw")["last_success_at"].clone();
+        let later = || "2026-12-17T00:00:00+00:00".into();
+        for (failure, status, state) in [
+            (Failure::Vpn, 503, "needs_vpn"),
+            (Failure::Timeout, 504, "error"),
+            (Failure::Persist, 503, "error"),
+        ] {
+            let r = if failure == Failure::Persist {
+                s.run("jw", later, || Ok(json!([])), |_| Err(failure))
+            } else {
+                s.run("jw", later, || Err(failure), |_| panic!("must not write"))
+            };
+            assert_eq!(r, Err(failure));
+            assert_eq!(failure.http().0, status);
+            assert_eq!(s.snapshot("jw")["state"], state);
+            assert_eq!(s.snapshot("jw")["last_success_at"], before);
+        }
+    }
+
+    #[test]
     fn panic_releases_inflight_slot() {
         let s = SyncState::default();
         let r = std::panic::catch_unwind(|| s.run("jw", stamp, || panic!(), |_| panic!()));
