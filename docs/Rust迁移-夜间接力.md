@@ -70,3 +70,20 @@ Remove-Item Env:STUDY_INBOX_DB
 ## 独立模式的平台入口
 
 「设置」和已有平台来源的任务卡可打开固定平台官网首页，新标签页由使用者自己登录。页面不会自动请求平台，也不使用任务文件里的链接；考试卡片同样只去平台首页，不会打开考试详情。演示隐藏平台外链。实际校内可用性、平台登录与同步仍由兼容版及真实环境验收，本次离线测试不代表已完成迁移。
+
+## 可解压运行的预览 ZIP
+
+`scripts/package_native.py` 可以在 Linux 或 Windows 打包已编出的二进制。它核对目标架构，只放入 EXE/二进制、固定网页资源、启动脚本、说明和文件校验清单，不会把数据库、浏览器配置、项目日志或构建机路径发进包。Python 只在打包机上用，不是应用依赖。与实际待打包二进制匹配的完整提交 SHA 放入 `build.json`。
+
+```text
+python scripts/package_native.py --target windows-x64 --binary rust-core/target/x86_64-pc-windows-gnu/release/study-inbox-gateway.exe --output Study-Inbox-Rust-Windows-x64.zip --revision <编译源代码的完整提交SHA>
+```
+
+- Windows 预览请完整解压，在可写目录中先双击 `Demo.cmd`；确认浏览器里显示「演示数据 · 不连接平台」。`Start.cmd` 打开正常本地预览。正常模式已有另一实例占用默认端口时，先停旧实例，不能把旧程序页面当成新版本。
+- Linux 构建时将目标改为 `linux-x64`、二进制改为 `rust-core/target/release/study-inbox-gateway`；解压后 `./start.sh demo`，页面地址在终端上。Linux 打包版只在本次构建所用环境验证，未覆盖各发行版。
+- Windows 交叉编译、静态文件审计与真实 Windows 启动是不同的事。请先在 Windows 用合成演示测启动、退出和二次启动；真实账号同步依然保留兼容版。
+
+### 本次打包实测
+
+- 以应用提交 `b980813` 交叉编译 Windows x64 release；检查为 PE32+ x86-64，导入表只有 Windows 系统库，没有 Python／SQLite 外置 DLL。ZIP 内容和 SHA-256 清单一致。未在真实 Windows 执行 EXE、启动或停止脚本。
+- 同一应用提交的 Linux x64 ZIP 解压到含空格和中文的路径后，实际用随包脚本启动、生成干净 SQLite 库并退出；完整 HTTP 与 Chromium 合成演练通过。未在包中分发任何测试数据库。
