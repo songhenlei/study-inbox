@@ -109,8 +109,8 @@ const LATER_PREVIEW_MAX = 5;
 let statusTimer;
 
 function readViewFromHash() {
-  const params = new URLSearchParams(location.hash.replace(/^#/, ""));
-  return params.get("view") === "course" ? "course" : "time";
+  // 按课程视图已移除；旧的 #view=course 书签也统一回时间视图。
+  return "time";
 }
 
 function writeViewToHash(view) {

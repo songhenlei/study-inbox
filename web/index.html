@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=202612170730">
-  <link rel="stylesheet" href="timetable.css?v=202612170730">
-  <script src="app.js?v=202612170730" defer></script>
-  <script src="timetable.js?v=202612170730" defer></script>
+  <link rel="stylesheet" href="style.css?v=202612170810">
+  <link rel="stylesheet" href="timetable.css?v=202612170810">
+  <script src="app.js?v=202612170810" defer></script>
+  <script src="timetable.js?v=202612170810" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -130,10 +130,6 @@
   </svg>
 
   <aside class="sidebar">
-    <div class="sidebar-brand">
-      <svg class="brand-mark" aria-hidden="true"><use href="#inbox-mark"/></svg>
-      <span>Study Inbox<small>学习事务收件箱</small></span>
-    </div>
     <nav class="sidebar-nav" aria-label="主导航">
       <div class="sidebar-group" role="group" aria-labelledby="study-label">
         <h2 class="sidebar-heading" id="study-label">学习</h2>
@@ -226,10 +222,6 @@
         <button type="button" class="filter-btn" role="radio" aria-checked="false" data-filter="week">7天内 <span class="tab-count" data-count="week">0</span></button>
       </div>
       <div class="toolbar-right">
-        <div class="view-switch" role="radiogroup" aria-label="视图切换">
-          <button type="button" class="view-btn is-active" role="radio" aria-checked="true" data-view="time">按时间</button>
-          <button type="button" class="view-btn" role="radio" aria-checked="false" data-view="course">按课程</button>
-        </div>
         <label class="done-toggle" for="toggle-done">
           <input type="checkbox" id="toggle-done">
           <span class="toggle-track" aria-hidden="true"></span>
