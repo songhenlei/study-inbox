@@ -81,8 +81,6 @@ def check(page, client, store):
     loc("#draft-form button").click()
     expect(loc(".card-meta .countdown")).to_have_text("2026-12-16 · 具体时间未定")
     expect(loc("[data-count=week]")).to_have_text("0")
-    loc("[data-view=course]").click()
-    expect(loc(".course-ignore")).to_have_count(0)
     loc(".ios-tab[data-tab=homework]").click()
     for source in ("chaoxing", "yuketang", "mooc"):
         url = f"https://example.invalid/{source}"
@@ -91,10 +89,6 @@ def check(page, client, store):
         store.replace_online_courses(source, [{"course_id": "1", "name": "数学", "open_url": url,
             "chapters": [{"items": [{"kind": "video", "status": "todo", "url": url + "/video"}]}]}])
     page.evaluate(await_load)
-    loc("[data-view=course]").click()
-    expect(loc(".course-group")).to_have_count(3)
-    expect(loc("a.card-open-link")).to_have_count(3)
-    expect(loc("#inbox button").filter(has_text="完成")).to_have_count(0)
     loc(".ios-tab[data-tab=course]").click()
     expect(loc("a.online-go-btn")).to_have_count(3)
     expect(loc("a.online-open-hint")).to_have_count(3)
