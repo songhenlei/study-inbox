@@ -26,7 +26,7 @@ def test_normal_homework():
 
 def test_submitted_without_remaining_time():
     item = map_row(
-        {"title": "第一章练习", "status": "已提交", "url": URL, "text": "第一章练习 已提交 待批阅"},
+        {"title": "第一章作业", "status": "已提交", "url": URL, "text": "第一章作业 已提交 待批阅"},
         COURSE,
         now=NOW,
     )
@@ -35,7 +35,7 @@ def test_submitted_without_remaining_time():
 
 
 def test_no_url_falls_back_to_course():
-    item = map_row({"title": "课后练习", "status": "未交", "url": "", "text": ""}, COURSE, now=NOW)
+    item = map_row({"title": "课后作业", "status": "未交", "url": "", "text": ""}, COURSE, now=NOW)
     assert item["url_kind"] == "course"
     assert "stucoursemiddle" in item["url"]
     assert item["due_at"] is None
@@ -43,3 +43,24 @@ def test_no_url_falls_back_to_course():
 
 def test_blank_title_skipped():
     assert map_row({"title": "  ", "status": "未交", "url": URL, "text": ""}, COURSE) is None
+
+
+def test_chapter_quiz_and_no_due_exercise_excluded_but_real_homework_kept():
+    # 无截止的课堂练习/章节练习/章节测验不计入 homework
+    for title in ("数组练习", "第三章练习", "第二章课堂练习", "第四章练习", "第一章章节测验", "随堂测验", "练习"):
+        assert map_row({"title": title, "status": "未交", "url": URL, "text": f"{title} 未交"}, COURSE, now=NOW) is None
+
+    # 明确章节测验即使有倒计时也不算 homework
+    assert (
+        map_row(
+            {"title": "第一章章节测验", "status": "未交", "url": URL, "text": "第一章章节测验 未交 剩余 10 小时 0 分"},
+            COURSE,
+            now=NOW,
+        )
+        is None
+    )
+
+    # 含「作业/实验/报告/论文」的正常作业（即使无截止）必须保留
+    for title in ("第二章作业", "社会实践作业", "1.1 三角函数作业", "实验报告一", "课程论文"):
+        item = map_row({"title": title, "status": "未交", "url": URL, "text": f"{title} 未交"}, COURSE, now=NOW)
+        assert item is not None and item["type"] == "homework" and item["title"] == title

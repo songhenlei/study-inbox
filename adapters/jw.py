@@ -66,6 +66,10 @@ class NeedsReauthError(RuntimeError):
     """登录态失效或触发验证码，需重新登录。"""
 
 
+class NeedsVpnError(RuntimeError):
+    """教务系统返回 HTTP 483 或连接超时，需连接校园网或开启 aTrust 零信任。"""
+
+
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -476,6 +480,10 @@ def _ensure_jw_session(session: requests.Session, *, timeout: float = 15.0) -> t
         resp = session.get(KB_INDEX_URL, headers={"User-Agent": UA}, timeout=timeout, allow_redirects=True)
         if _is_login_redirect(resp.url, resp.text):
             raise NeedsReauthError("NEEDS_REAUTH: 教务登录已失效，请重新登录")
+    if resp.status_code == 483:
+        raise NeedsVpnError(
+            "NEEDS_VPN: 教务系统返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任后重试"
+        )
     if resp.status_code != 200:
         raise RuntimeError(f"教务课表页返回 HTTP {resp.status_code}")
     return _extract_selected_term(resp.text)
@@ -483,6 +491,10 @@ def _ensure_jw_session(session: requests.Session, *, timeout: float = 15.0) -> t
 
 def _post_jw_json(session: requests.Session, url: str, data: dict[str, Any], *, timeout: float = 15.0) -> Any:
     resp = session.post(url, data=data, headers=FORM_HEADERS, timeout=timeout, allow_redirects=True)
+    if resp.status_code == 483:
+        raise NeedsVpnError(
+            "NEEDS_VPN: 教务系统返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任后重试"
+        )
     if _is_login_redirect(resp.url, resp.text):
         raise NeedsReauthError("NEEDS_REAUTH: 教务会话在查询期间失效")
     if resp.status_code != 200:
@@ -559,7 +571,7 @@ def _make_jw_session(*, timeout: float = 12.0) -> tuple[requests.Session, bool]:
         if sess is not None:
             return sess, True
         if s483 or p483:
-            raise RuntimeError(
+            raise NeedsVpnError(
                 "NEEDS_VPN: 教务系统当前返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任后重试"
             )
     else:
@@ -570,12 +582,13 @@ def _make_jw_session(*, timeout: float = 12.0) -> tuple[requests.Session, bool]:
         if sess is not None:
             return sess, False
         if p483 or s483:
-            raise RuntimeError(
+            raise NeedsVpnError(
                 "NEEDS_VPN: 教务系统当前返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任后重试"
             )
 
-    # 探测均超时但无 483 时回退默认公网会话让后续给出明确网络错误
-    return make_session(), True
+    raise NeedsVpnError(
+        "NEEDS_VPN: 连接教务系统超时或被拒绝，请确认已连接校园网或开启 aTrust 零信任后重试"
+    )
 
 
 def _playwright_jw_launch_args(*, timeout: float = 6.0) -> list[str]:
@@ -602,7 +615,7 @@ def _playwright_jw_launch_args(*, timeout: float = 6.0) -> list[str]:
     if mappings:
         return ["--no-proxy-server", f"--host-resolver-rules={', '.join(mappings)}"]
     if pub_483:
-        raise RuntimeError(
+        raise NeedsVpnError(
             "NEEDS_VPN: 教务系统当前返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任后重试"
         )
     return ["--no-proxy-server", playwright_host_rules()]
@@ -702,6 +715,10 @@ def fetch_all(
             if isinstance(raw_exams, list) and raw_exams
             else {}
         )
+    except (requests.Timeout, requests.ConnectionError) as exc:
+        raise NeedsVpnError(
+            "NEEDS_VPN: 连接教务系统超时或网络不可达，请确认已连接校园网或开启 aTrust 零信任后重试"
+        ) from exc
     finally:
         if own:
             sess.close()
@@ -796,9 +813,14 @@ def login_with_credentials(
             context = browser.new_context(ignore_https_errors=True)
             page = context.new_page()
             try:
-                resp = page.goto(SSO_LOGIN_URL, wait_until="domcontentloaded", timeout=timeout_ms)
+                try:
+                    resp = page.goto(SSO_LOGIN_URL, wait_until="domcontentloaded", timeout=timeout_ms)
+                except Exception as exc:
+                    raise NeedsVpnError(
+                        "NEEDS_VPN: 打开教务登录页超时或网络不可达，请确认已连接校园网或开启 aTrust 零信任后重试"
+                    ) from exc
                 if resp is not None and resp.status == 483:
-                    raise RuntimeError(
+                    raise NeedsVpnError(
                         "NEEDS_VPN: 教务系统返回 HTTP 483（仅限校园网/零信任访问），请先连接校园网或开启 aTrust 零信任"
                     )
                 page.wait_for_selector('input[name="username"]', timeout=15000)
@@ -877,6 +899,9 @@ def main(argv: list[str] | None = None) -> int:
         except NeedsReauthError as exc:
             print(str(exc), file=sys.stderr)
             return 2
+        except NeedsVpnError as exc:
+            print(str(exc), file=sys.stderr)
+            return 3
         except Exception as exc:
             print(f"ERROR: 登录失败: {exc}", file=sys.stderr)
             return 1
@@ -892,6 +917,9 @@ def main(argv: list[str] | None = None) -> int:
     except NeedsReauthError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    except NeedsVpnError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
     except Exception as exc:
         print(f"ERROR: 教务同步失败: {exc}", file=sys.stderr)
         return 1

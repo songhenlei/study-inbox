@@ -20,7 +20,15 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel
 from core.paste import parse
-from core.store import FIELDS, ManualDeadlineConflict, Store, normalize_date_hint, normalize_due
+from core.store import (
+    FIELDS,
+    QUIZ_FILTER_SOURCES,
+    ManualDeadlineConflict,
+    Store,
+    is_chapter_quiz_or_exercise,
+    normalize_date_hint,
+    normalize_due,
+)
 from core.timetable import parse_json, parse_pdf, timetable_entries
 from adapters.registry import ADAPTERS, describe as describe_adapters
 
@@ -30,6 +38,7 @@ db_path = os.environ.get('STUDY_INBOX_DB')
 if DEMO_MODE and not db_path:
     raise RuntimeError('Use python -m server.demo to create an isolated demo database')
 store = Store(db_path or ROOT / 'server' / 'tasks.sqlite3')
+store.prune_non_homework_quizzes()
 LOCAL_BROWSER_ORIGINS = (
     'http://127.0.0.1:8788',
     'http://localhost:8788',
@@ -522,9 +531,14 @@ def sync_platform(platform: str):
         result = _sync_platform_data(platform, cfg)
     except HTTPException as exc:
         with sync_lock:
-            sync_state[platform] = dict(
-                state, state='needs_reauth' if exc.status_code in (400, 401) else 'error'
-            )
+            detail = str(exc.detail or '')
+            if exc.status_code in (400, 401):
+                err_state = 'needs_reauth'
+            elif exc.status_code == 503 and ('校园网' in detail or '零信任' in detail):
+                err_state = 'needs_vpn'
+            else:
+                err_state = 'error'
+            sync_state[platform] = dict(state, state=err_state, error=detail)
         raise
     except Exception:
         with sync_lock:
@@ -561,6 +575,8 @@ def _sync_platform_data(platform, cfg):
                 err = (proc.stderr or b'').decode('utf-8', 'replace')
                 if 'NEEDS_REAUTH' in err:
                     raise HTTPException(401, f'{cfg["label"]} 登录已失效，请重新登录')
+                if 'NEEDS_VPN' in err:
+                    raise HTTPException(503, f'{cfg["label"]} 需要连接校园网或开启零信任（aTrust）后重试')
                 raise HTTPException(502, '适配器执行失败，请检查登录状态后重试')
             rows = json.loads(out.read_text(encoding='utf-8'))
         scores = None
@@ -604,7 +620,14 @@ def _sync_platform_data(platform, cfg):
         for row in rows:
             if not isinstance(row, dict) or row.get('source') != platform or not row.keys() <= set(FIELDS):
                 raise ValueError
-            items.append(TaskInput.model_validate(row).model_dump())
+            item = TaskInput.model_validate(row).model_dump()
+            if (
+                platform in QUIZ_FILTER_SOURCES
+                and item['type'] == 'homework'
+                and is_chapter_quiz_or_exercise(item.get('title'), item.get('due_at'))
+            ):
+                continue
+            items.append(item)
     except subprocess.TimeoutExpired:
         raise HTTPException(504, '同步超时（900 秒）') from None
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -613,6 +636,8 @@ def _sync_platform_data(platform, cfg):
         if items:
             store.upsert_many(items)
             store.prune_completed()
+        if platform in QUIZ_FILTER_SOURCES:
+            store.prune_non_homework_quizzes(platform)
         # 旧式列表、缺失或损坏的成绩块不覆盖缓存。完整的空列表可以清空本平台。
         if isinstance(scores, list):
             store.replace_scores(platform, scores, complete=scores_complete)

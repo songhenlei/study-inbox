@@ -225,12 +225,13 @@
 
 ## 已落地适配器 `adapters/jw.py`（2026-12-15）
 
-### 注册与直连机制
+### 注册与可达性机制（2026-12-16 纠偏）
 
 - 已注册到 `adapters/registry.py`（`platform="jw"`、`label="教务"`、`cookies=".cache/jw-cookies.json"`）与 `adapters/login.py`（支持 `python adapters/login.py --platform jw` 交互登录）。
-- 网络层基于 `adapters/zstu_net.py` 公网 IP 直连（`115.236.14.218`，保留原始 `Host` / TLS SNI 与证书校验，不走本机代理，无需开启零信任 VPN）：
-  - 登录阶段：Playwright（系统 Edge + `--host-resolver-rules`）；
-  - 同步阶段：`zstu_net.make_session()` 直接复用 Cookie 发 POST JSON，全量同步耗时约 3–4 秒。
+- **可达性结论（2026-12-16 11:0x 实测，原「公网 IP 免 VPN 直连」结论作废）**：
+  - 公网 IP `115.236.14.218` 访问 `jwglxt.zstu.edu.cn` 返回 **HTTP 483（仅限内网访问）**，**不能稳定绕过校园内网**；
+  - 正常同步依赖**校园网或已开启 aTrust 零信任 VPN**（系统 DNS 解析为 `10.x` 如 `10.11.247.52`，`adapters/jw.py` 优先直连系统 DNS 内网 IP，且清除本机代理环境变量）；
+  - 遇 HTTP 483 或连接超时时，适配器抛出 `NeedsVpnError`（向 `stderr` 输出 `NEEDS_VPN:`，退出码 `3`），服务端映射为 **HTTP 503** 并在前端状态栏明确提示「需要连接校园网或零信任（aTrust）」，与 Cookie 过期（`NEEDS_REAUTH` / HTTP 401）严格区分。
 
 ### 命令行用法
 
@@ -311,6 +312,7 @@ python adapters/jw.py --cookies .cache/jw-cookies.json --out <repo-external-tmp>
   - `calendar` → `store.set_calendar(...)` 写入 `meta` 表（`calendar_start`/`calendar_end`/`calendar_weeks`），课表页打开时自动读取 `/api/calendar` 定位当前周（支持「学期设置」手动覆盖与「用校历」一键恢复，超范围显示「未开学」/「学期已结束」）。
 - `GET /api/calendar`：返回 `{"start": "2026-09-14", "end": "2027-01-22", "weeks": 19, "current_week": 14}`（`current_week` 以开学周的周一为第 1 周首日按当天计算；未同步时各字段返回 `null`）。
 - 登录失效或遇验证码时，适配器向 `stderr` 输出 `NEEDS_REAUTH` 并以退出码 `2` 结束，服务端统一映射为 HTTP `401`。
+- 未连校园网/零信任（HTTP 483 或连接超时）时，适配器向 `stderr` 输出 `NEEDS_VPN` 并以退出码 `3` 结束，服务端统一映射为 HTTP `503`（同步状态标为 `needs_vpn`，提示「需要连接校园网或开启零信任（aTrust）后重试」）。
 
 ### 本地课表接口
 
