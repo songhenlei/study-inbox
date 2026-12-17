@@ -142,4 +142,4 @@ samples/      合成样例（不含真实数据）
 
 ## 测试
 
-2026-12-17 主会话复核全量 `pytest tests -q` 为 `372 passed, 1 skipped`（共 373 项，见 `docs/进展.md`；合入教务官方 GPA/学分汇总后）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)。
+2026-12-17 主会话复核全量 `pytest tests -q` 为 `374 passed, 1 skipped`（共 375 项，见 `docs/进展.md`；合入教务官方 GPA/学分汇总后）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)。
