@@ -41,6 +41,23 @@ TIMETABLE_INSERT = (
     f'INSERT INTO timetable ({TIMETABLE_COLUMNS}, source_ref) '
     'VALUES (:day, :start, :end, :name, :weeks, :room, :teacher, :kch, :credit, :source, :updated_at, :source_ref)'
 )
+SCHEDULE_SOURCES = frozenset({'manual', 'agent'})
+SCHEDULE_WRITABLE = frozenset({'title', 'start_at', 'end_at', 'location', 'note'})
+SCHEDULE_TITLE_MAX = 200
+SCHEDULE_TEXT_MAX = 1000
+SCHEDULE_MAX_SPAN = timedelta(days=31)
+SCHEDULE_COLUMNS = ('id', 'title', 'start_at', 'end_at', 'location', 'note', 'source', 'created_at', 'updated_at')
+SCHEDULE_SELECT = ', '.join(SCHEDULE_COLUMNS)
+SCHEDULE_INSERT = (
+    'INSERT INTO schedule_events (title, start_at, end_at, location, note, source, created_at, updated_at) '
+    'VALUES (:title, :start_at, :end_at, :location, :note, :source, :created_at, :updated_at) '
+    f'RETURNING {SCHEDULE_SELECT}'
+)
+SCHEDULE_UPDATE = (
+    'UPDATE schedule_events SET title=:title, start_at=:start_at, end_at=:end_at, '
+    'location=:location, note=:note, updated_at=:updated_at '
+    f'WHERE id=:id RETURNING {SCHEDULE_SELECT}'
+)
 
 
 def _timetable_ref(row):
@@ -200,6 +217,113 @@ class AgentValidationError(Exception):
             detail['index'] = self.index
         detail.update(self.extra)
         return detail
+
+
+class ScheduleValidationError(ValueError):
+    """日程字段不合法。HTTP 层转 422 字符串 detail，Agent 层转 validation_error。"""
+
+
+def public_schedule_row(row: dict) -> dict:
+    return {
+        'id': int(row['id']) if row.get('id') is not None else None,
+        'title': row['title'],
+        'start_at': row['start_at'],
+        'end_at': row['end_at'],
+        'location': row.get('location') or None,
+        'note': row.get('note') or None,
+        'source': row['source'],
+        'created_at': row['created_at'],
+        'updated_at': row.get('updated_at'),
+    }
+
+
+def _schedule_text(value, label: str, *, required: bool, max_len: int) -> str | None:
+    if value is None:
+        if required:
+            raise ScheduleValidationError(f'{label}不能为空')
+        return None
+    if not isinstance(value, str) or re.search(r'[\x00\ud800-\udfff]', value):
+        raise ScheduleValidationError(f'{label}内容无效')
+    cleaned = value.strip()
+    if not cleaned:
+        if required:
+            raise ScheduleValidationError(f'{label}不能为空')
+        return None
+    if len(cleaned) > max_len:
+        raise ScheduleValidationError(f'{label}过长（最多 {max_len} 字）')
+    return cleaned
+
+
+def _schedule_instant(value, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ScheduleValidationError(f'{label}必须是本地时间')
+    try:
+        normalized = normalize_due(value.strip())
+    except ValueError:
+        raise ScheduleValidationError(f'{label}不是合法的本地时间') from None
+    if not normalized:
+        raise ScheduleValidationError(f'{label}必须是本地时间')
+    return normalized
+
+
+def _schedule_day(value, label: str) -> date:
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value.strip()):
+        raise ScheduleValidationError(f'{label} 必须是 YYYY-MM-DD')
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        raise ScheduleValidationError(f'{label} 不是有效日期') from None
+
+
+def validate_schedule_fields(payload: dict, *, existing: dict | None = None) -> dict:
+    """校验新建或局部更新。缺省、null 与空白的 location/note 统一为 null。"""
+    if not isinstance(payload, dict):
+        raise ScheduleValidationError('请求体必须是 JSON 对象')
+    unknown = sorted(set(payload) - SCHEDULE_WRITABLE)
+    if unknown:
+        raise ScheduleValidationError('包含不支持的字段：' + '、'.join(unknown))
+    if existing is not None and not any(key in payload for key in SCHEDULE_WRITABLE):
+        raise ScheduleValidationError('没有要更新的字段')
+
+    if existing is None or 'title' in payload:
+        title = _schedule_text(payload.get('title'), '标题', required=True, max_len=SCHEDULE_TITLE_MAX)
+    else:
+        title = existing['title']
+
+    if existing is None or 'start_at' in payload:
+        start_at = _schedule_instant(payload.get('start_at'), '开始时间')
+    else:
+        start_at = existing['start_at']
+
+    if existing is None or 'end_at' in payload:
+        end_at = _schedule_instant(payload.get('end_at'), '结束时间')
+    else:
+        end_at = existing['end_at']
+
+    if existing is None or 'location' in payload:
+        location = _schedule_text(payload.get('location'), '地点', required=False, max_len=SCHEDULE_TEXT_MAX)
+    else:
+        location = existing.get('location') or None
+
+    if existing is None or 'note' in payload:
+        note = _schedule_text(payload.get('note'), '备注', required=False, max_len=SCHEDULE_TEXT_MAX)
+    else:
+        note = existing.get('note') or None
+
+    start_dt = datetime.fromisoformat(start_at)
+    end_dt = datetime.fromisoformat(end_at)
+    if end_dt <= start_dt:
+        raise ScheduleValidationError('结束时间必须晚于开始时间')
+    # 时长按规范化后的整秒计算：恰好 31 天允许，再长拒绝。
+    if end_dt - start_dt > SCHEDULE_MAX_SPAN:
+        raise ScheduleValidationError('日程时长不能超过 31 天')
+    return {
+        'title': title,
+        'start_at': start_at,
+        'end_at': end_at,
+        'location': location,
+        'note': note,
+    }
 
 
 def public_timetable_row(row: dict) -> dict:
@@ -633,6 +757,33 @@ class Store:
             )''')
             db.execute('CREATE INDEX IF NOT EXISTS idx_tasks_source_type ON tasks (source, type)')
             db.execute('CREATE INDEX IF NOT EXISTS idx_tasks_status_due ON tasks (status, due_at)')
+            db.execute('''CREATE TABLE IF NOT EXISTS schedule_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                start_at TEXT NOT NULL,
+                end_at TEXT NOT NULL,
+                location TEXT,
+                note TEXT,
+                source TEXT NOT NULL DEFAULT 'manual',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )''')
+            sched_cols = {r['name'] for r in db.execute('PRAGMA table_info(schedule_events)')}
+            for col, definition in (
+                ('title', 'TEXT'),
+                ('start_at', 'TEXT'),
+                ('end_at', 'TEXT'),
+                ('location', 'TEXT'),
+                ('note', 'TEXT'),
+                ('source', "TEXT NOT NULL DEFAULT 'manual'"),
+                ('created_at', 'TEXT'),
+                ('updated_at', 'TEXT'),
+            ):
+                if col not in sched_cols:
+                    db.execute(f'ALTER TABLE schedule_events ADD COLUMN {col} {definition}')
+            db.execute(
+                'CREATE INDEX IF NOT EXISTS idx_schedule_events_start_end ON schedule_events (start_at, end_at)'
+            )
             self._version = self._read_db_revision(db)
 
     @property
@@ -756,6 +907,105 @@ class Store:
             db.execute('DELETE FROM timetable')
             db.execute("DELETE FROM ignored WHERE kind = 'timetable'")
         self._bump()
+
+    def list_schedule_events(self, *, date_from: str | None = None, date_to: str | None = None) -> list[dict]:
+        """按 start_at、id 返回日程。from/to 为 YYYY-MM-DD，取与 [from 00:00, to 次日 00:00) 相交的事件。"""
+        window_start = None
+        window_end = None
+        if isinstance(date_from, str) and not date_from.strip():
+            date_from = None
+        if isinstance(date_to, str) and not date_to.strip():
+            date_to = None
+        if date_from is not None:
+            window_start = f'{_schedule_day(date_from, "from").isoformat()}T00:00:00'
+        if date_to is not None:
+            window_end = f'{(_schedule_day(date_to, "to") + timedelta(days=1)).isoformat()}T00:00:00'
+        if window_start is not None and window_end is not None and window_start >= window_end:
+            raise ScheduleValidationError('from 不能晚于 to')
+        sql = f'SELECT {SCHEDULE_SELECT} FROM schedule_events'
+        clauses: list[str] = []
+        params: list[str] = []
+        # 半开窗口：结束恰好落在窗起点、或开始恰好落在窗终点，都不算相交。
+        if window_start is not None:
+            clauses.append('end_at > ?')
+            params.append(window_start)
+        if window_end is not None:
+            clauses.append('start_at < ?')
+            params.append(window_end)
+        if clauses:
+            sql += ' WHERE ' + ' AND '.join(clauses)
+        sql += ' ORDER BY start_at, id'
+        with self.connect() as db:
+            return [public_schedule_row(dict(row)) for row in db.execute(sql, params)]
+
+    def create_schedule_event(self, payload: dict, *, source: str = 'manual') -> dict:
+        if source not in SCHEDULE_SOURCES:
+            raise ScheduleValidationError('来源无效')
+        fields = validate_schedule_fields(payload)
+        stamp = now()
+        with self._write_lock:
+            with contextlib.closing(self.connect()) as db:
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    row = db.execute(
+                        SCHEDULE_INSERT,
+                        {**fields, 'source': source, 'created_at': stamp, 'updated_at': stamp},
+                    ).fetchone()
+                    saved = public_schedule_row(dict(row))
+                    new_ver = self._write_revision_in_tx(db, stamp)
+                self._version = new_ver
+        return saved
+
+    def update_schedule_event(self, event_id: int, payload: dict) -> dict | None:
+        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id <= 0:
+            raise ScheduleValidationError('id 必须是正整数')
+        if not isinstance(payload, dict):
+            raise ScheduleValidationError('请求体必须是 JSON 对象')
+        unknown = sorted(set(payload) - SCHEDULE_WRITABLE)
+        if unknown:
+            raise ScheduleValidationError('包含不支持的字段：' + '、'.join(unknown))
+        if not any(key in payload for key in SCHEDULE_WRITABLE):
+            raise ScheduleValidationError('没有要更新的字段')
+        stamp = now()
+        saved = None
+        new_ver = None
+        with self._write_lock:
+            with contextlib.closing(self.connect()) as db:
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    existing = db.execute(
+                        f'SELECT {SCHEDULE_SELECT} FROM schedule_events WHERE id = ?',
+                        (event_id,),
+                    ).fetchone()
+                    if existing is not None:
+                        fields = validate_schedule_fields(payload, existing=dict(existing))
+                        row = db.execute(
+                            SCHEDULE_UPDATE,
+                            {**fields, 'id': event_id, 'updated_at': stamp},
+                        ).fetchone()
+                        saved = public_schedule_row(dict(row))
+                        new_ver = self._write_revision_in_tx(db, stamp)
+                if new_ver is not None:
+                    self._version = new_ver
+        return saved
+
+    def delete_schedule_event(self, event_id: int) -> bool:
+        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id <= 0:
+            return False
+        new_ver = None
+        with self._write_lock:
+            with contextlib.closing(self.connect()) as db:
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    row = db.execute(
+                        'DELETE FROM schedule_events WHERE id = ? RETURNING id',
+                        (event_id,),
+                    ).fetchone()
+                    if row is not None:
+                        new_ver = self._write_revision_in_tx(db)
+                if new_ver is not None:
+                    self._version = new_ver
+        return new_ver is not None
 
     def list_timetable_ignored(self) -> list[dict]:
         with contextlib.closing(self.connect()) as db:
@@ -1703,6 +1953,7 @@ class Store:
             tt_rows = [dict(r) for r in db.execute('SELECT name, kch FROM timetable')]
             tt_courses = len({(r['name'], r['kch'] or None) for r in tt_rows})
             scores_total = db.execute('SELECT COUNT(*) FROM course_scores').fetchone()[0]
+            schedule_total = db.execute('SELECT COUNT(*) FROM schedule_events').fetchone()[0]
             ignored_rows = [dict(r) for r in db.execute('SELECT kind, ref FROM ignored')]
             deleted_rows = [dict(r) for r in db.execute('SELECT kind, ref FROM deleted')]
 
@@ -1725,9 +1976,11 @@ class Store:
                 'courses': tt_courses,
                 'online_courses': len(online_courses),
                 'grades': scores_total,
+                'schedule': schedule_total,
                 'ignored': {'total': len(ignored_rows), **ignored_by_kind},
                 'deleted': {'total': len(deleted_rows), **deleted_by_kind},
             },
+            'schedule_count': schedule_total,
             'calendar': self.get_calendar(today=today),
             'term': self.get_term_settings(),
         }
@@ -1941,7 +2194,9 @@ class Store:
         deleted_map: dict[tuple[str, str], dict] = {(r['kind'], r['ref']): dict(r) for r in state['deleted']}
         online_courses_rows: list[dict] = [dict(r) for r in state['online_courses']]
         term_stored: dict | None = dict(state['term_stored']) if state['term_stored'] is not None else None
+        sched_by_id: dict[int, dict] = {int(r['id']): dict(r) for r in state.get('schedule_events', [])}
         next_virtual_tt_id = -1
+        next_virtual_sched_id = -1
 
         results: list[dict] = []
         affected: set[str] = set()
@@ -2058,6 +2313,54 @@ class Store:
                     tuple(task_row[k] for k in cols) + (task_row['id'],),
                 )
             return dict(task_row)
+
+        def public_sched(row: dict) -> dict:
+            hidden = simulate and int(row['id']) < 0
+            published = public_schedule_row(row)
+            if hidden:
+                published['id'] = None
+                published['updated_at'] = None
+            return published
+
+        def sched_insert(fields: dict) -> dict:
+            nonlocal next_virtual_sched_id
+            values = {**fields, 'source': 'agent', 'created_at': stamp, 'updated_at': stamp}
+            if simulate:
+                vid = next_virtual_sched_id
+                next_virtual_sched_id -= 1
+                stored = {**values, 'id': vid}
+                sched_by_id[vid] = stored
+                return public_sched(stored)
+            assert db is not None
+            saved = dict(db.execute(SCHEDULE_INSERT, values).fetchone())
+            sched_by_id[int(saved['id'])] = saved
+            return public_schedule_row(saved)
+
+        def sched_update(existing: dict, payload: dict, index: int) -> tuple[dict, dict]:
+            before = public_sched(existing)
+            try:
+                fields = validate_schedule_fields(payload, existing=existing)
+            except ScheduleValidationError as exc:
+                raise AgentValidationError('validation_error', str(exc), index=index) from None
+            updated = {**existing, **fields, 'updated_at': stamp}
+            if simulate:
+                sched_by_id[int(existing['id'])] = updated
+                return before, public_sched(updated)
+            assert db is not None
+            saved = dict(db.execute(
+                SCHEDULE_UPDATE,
+                {**fields, 'id': int(existing['id']), 'updated_at': stamp},
+            ).fetchone())
+            sched_by_id[int(saved['id'])] = saved
+            return before, public_schedule_row(saved)
+
+        def sched_delete(existing: dict) -> dict:
+            before = public_sched(existing)
+            sched_by_id.pop(int(existing['id']), None)
+            if not simulate:
+                assert db is not None
+                db.execute('DELETE FROM schedule_events WHERE id = ?', (int(existing['id']),))
+            return before
 
         def write_term(validated: dict) -> None:
             nonlocal term_stored
@@ -2932,6 +3235,81 @@ class Store:
                     'after': after,
                 })
 
+            elif op_name == 'schedule.add':
+                _check_op_keys(op, frozenset({'op', 'title', 'start_at', 'end_at', 'location', 'note', 'client_ref'}), idx)
+                payload = {key: op[key] for key in SCHEDULE_WRITABLE if key in op}
+                try:
+                    fields = validate_schedule_fields(payload)
+                except ScheduleValidationError as exc:
+                    raise AgentValidationError('validation_error', str(exc), index=idx) from None
+                after = sched_insert(fields)
+                summary['added'] += 1
+                affected.add('schedule')
+                results.append({
+                    'index': idx,
+                    'client_ref': client_ref,
+                    'op': op_name,
+                    'status': 'would_add' if simulate else 'added',
+                    'id': after['id'],
+                    'before': None,
+                    'after': after,
+                })
+
+            elif op_name == 'schedule.update':
+                _check_op_keys(
+                    op,
+                    frozenset({'op', 'id', 'title', 'start_at', 'end_at', 'location', 'note', 'client_ref'}),
+                    idx,
+                )
+                event_id = _validate_positive_id(op.get('id'), idx)
+                payload = {key: op[key] for key in SCHEDULE_WRITABLE if key in op}
+                if not payload:
+                    raise AgentValidationError('empty_fields', '没有要更新的字段', index=idx)
+                existing = sched_by_id.get(event_id)
+                if existing is None:
+                    raise AgentValidationError(
+                        'not_found',
+                        f'未找到 id={event_id} 的日程',
+                        index=idx,
+                        extra={'id': event_id},
+                    )
+                before, after = sched_update(existing, payload, idx)
+                summary['updated'] += 1
+                affected.add('schedule')
+                results.append({
+                    'index': idx,
+                    'client_ref': client_ref,
+                    'op': op_name,
+                    'status': 'would_update' if simulate else 'updated',
+                    'id': event_id,
+                    'before': before,
+                    'after': after,
+                })
+
+            elif op_name == 'schedule.delete':
+                _check_op_keys(op, frozenset({'op', 'id', 'client_ref'}), idx)
+                event_id = _validate_positive_id(op.get('id'), idx)
+                existing = sched_by_id.get(event_id)
+                if existing is None:
+                    raise AgentValidationError(
+                        'not_found',
+                        f'未找到 id={event_id} 的日程',
+                        index=idx,
+                        extra={'id': event_id},
+                    )
+                before = sched_delete(existing)
+                summary['deleted'] += 1
+                affected.add('schedule')
+                results.append({
+                    'index': idx,
+                    'client_ref': client_ref,
+                    'op': op_name,
+                    'status': 'would_delete' if simulate else 'deleted',
+                    'id': event_id,
+                    'before': before,
+                    'after': None,
+                })
+
             else:
                 raise AgentValidationError(
                     'unknown_op',
@@ -2969,12 +3347,17 @@ class Store:
             )
         }
         term_stored = self._parse_stored_term_settings(meta_rows.get(META_TERM_SETTINGS))
+        schedule_rows = [
+            dict(r)
+            for r in db.execute(f'SELECT {SCHEDULE_SELECT} FROM schedule_events ORDER BY start_at, id')
+        ]
         return {
             'timetable': tt_rows,
             'tasks': task_rows,
             'ignored': ignored_rows,
             'deleted': deleted_rows,
             'online_courses': oc_rows,
+            'schedule_events': schedule_rows,
             'meta': meta_rows,
             'term_stored': term_stored,
         }
@@ -3035,6 +3418,7 @@ class Store:
                     'tasks': snapshot['tasks'],
                     'ignored': snapshot['ignored'],
                     'deleted': snapshot['deleted'],
+                    'schedule_events': snapshot['schedule_events'],
                     'meta': snapshot['meta'],
                 }
                 backup_file.write_text(json.dumps(backup_payload, ensure_ascii=False, indent=2), encoding='utf-8')

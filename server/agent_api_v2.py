@@ -1,7 +1,7 @@
 """Agent 全量可编辑接口（/api/agent/v2）。
 
 设计目标：
-- 保留 /api/agent/v1 完全不变，新增 /api/agent/v2 覆盖课表/课程/任务/忽略/永久屏蔽/学期设置全量编辑面；
+- 保留 /api/agent/v1 完全不变，新增 /api/agent/v2 覆盖课表/课程/日程/任务/忽略/永久屏蔽/学期设置全量编辑面；
 - 成绩、网课章节进度、平台凭据与同步状态严格只读；
 - 自描述（GET /api/agent/v2/manifest），永不泄露 token；
 - 统一跨资源原子批处理（POST /api/agent/v2/apply）：默认 dry_run=true、单事务 BEGIN IMMEDIATE、
@@ -49,7 +49,7 @@ def build_v2_manifest() -> dict:
         'version': AGENT_V2_VERSION,
         'base_path': AGENT_V2_BASE_PATH,
         'description': (
-            'Study Inbox Agent v2 全量可编辑接口：覆盖课表、课程、作业/考试/通知任务、忽略列表（含课表指纹）、'
+            'Study Inbox Agent v2 全量可编辑接口：覆盖课表、课程、日程事件、作业/考试/通知任务、忽略列表（含课表指纹）、'
             '永久屏蔽与学期/节次设置；成绩、网课章节进度、平台登录与同步严格只读。'
         ),
         'auth': {
@@ -91,6 +91,7 @@ def build_v2_manifest() -> dict:
                 '如需长期保留自定义内容，建议先 task.ignore（或 ignore.add）隐藏原条，再 task.add 新建一条 manual 任务。'
             ),
             'term_settings': '学期/节次设置存在 meta.term_settings，与 jw 同步的 calendar_start/end/weeks 分离，互不覆盖。',
+            'schedule': 'HTTP /api/schedule 写入 source=manual；schedule.add 写入 source=agent。日程不参与平台同步，时间重叠不禁止。',
         },
         'readonly_resources': [
             {'resource': 'grades (course_scores)', 'endpoint': f'{AGENT_V2_BASE_PATH}/grades', 'reason': '官方客观成绩记录，禁止 Agent 写入'},
@@ -108,13 +109,19 @@ def build_v2_manifest() -> dict:
         },
         'endpoints': {
             'manifest': {'method': 'GET', 'path': f'{AGENT_V2_BASE_PATH}/manifest', 'writable': False, 'description': '返回 v2 自描述契约（永不泄露 token）。'},
-            'state': {'method': 'GET', 'path': f'{AGENT_V2_BASE_PATH}/state', 'writable': False, 'description': '返回当前 revision、各表计数与 calendar/term 概览。'},
+            'state': {'method': 'GET', 'path': f'{AGENT_V2_BASE_PATH}/state', 'writable': False, 'description': '返回当前 revision、各表计数（含 schedule_count）与 calendar/term 概览。'},
             'timetable': {
                 'method': 'GET',
                 'path': f'{AGENT_V2_BASE_PATH}/timetable',
                 'writable': False,
                 'query': {'name': '按课程名精确过滤', 'kch': '按课程代码精确过滤', 'source': '按来源过滤', 'day': '按星期 1–7 过滤', 'include_ignored': 'bool，为 true 时附带 ignored_fingerprints'},
                 'response': {'revision': 'int', 'count': 'int', 'entries': '扁平课表行数组'},
+            },
+            'schedule': {
+                'method': 'GET',
+                'path': f'{AGENT_V2_BASE_PATH}/schedule',
+                'writable': False,
+                'response': {'revision': 'int', 'count': 'int', 'events': '日程事件数组（按 start_at、id 排序）'},
             },
             'courses': {
                 'method': 'GET',
@@ -190,6 +197,17 @@ def build_v2_manifest() -> dict:
                 'updated_at': {'type': 'string | null', 'writable': False},
                 'week_numbers': {'type': 'list[int]', 'writable': False},
             },
+            'schedule': {
+                'id': {'type': 'int', 'writable': False},
+                'title': {'type': 'string', 'writable': True, 'required_on_add': True, 'max_length': 200, 'description': 'trim 后 1–200 字'},
+                'start_at': {'type': 'iso_datetime', 'writable': True, 'required_on_add': True, 'description': '本地北京时间 YYYY-MM-DDTHH:MM:SS，经 normalize_due'},
+                'end_at': {'type': 'iso_datetime', 'writable': True, 'required_on_add': True, 'description': '必须晚于 start_at，且时长不超过 31 天'},
+                'location': {'type': 'string | null', 'writable': True, 'default': None, 'max_length': 1000},
+                'note': {'type': 'string | null', 'writable': True, 'default': None, 'max_length': 1000},
+                'source': {'type': 'enum', 'writable': False, 'values': ['manual', 'agent'], 'description': 'schedule.add 固定为 agent'},
+                'created_at': {'type': 'string', 'writable': False},
+                'updated_at': {'type': 'string', 'writable': False},
+            },
             'task': {
                 'id': {'type': 'string', 'writable': False, 'description': '任务主键 ID（不可通过 update 修改）'},
                 'source': {'type': 'string', 'writable': False, 'description': '来源（manual/chaoxing/yiban/yuketang/jw/mooc，不可改）'},
@@ -235,6 +253,9 @@ def build_v2_manifest() -> dict:
             {'op': 'deleted.remove', 'schema': {'op': 'deleted.remove', 'kind?': 'task|course', 'ref?': 'string', 'task_id?': 'string', 'source?': 'string', 'course?': 'string', 'client_ref?': 'string'}, 'description': '解除 deleted 永久屏蔽（下次平台同步时对应记录可能重新出现）。'},
             {'op': 'settings.update_term', 'schema': {'op': 'settings.update_term', 'term': '{manual?, start?, weeks?, times?, duration?}', 'client_ref?': 'string'}, 'description': '更新学期与 12 节上课时间（写 meta.term_settings，不动 jw 校历）。'},
             {'op': 'settings.use_calendar', 'schema': {'op': 'settings.use_calendar', 'client_ref?': 'string'}, 'description': '切回跟随教务校历（置 manual=false，保留 times 与 duration）。'},
+            {'op': 'schedule.add', 'schema': {'op': 'schedule.add', 'title': 'string', 'start_at': 'iso_datetime', 'end_at': 'iso_datetime', 'location?': 'string|null', 'note?': 'string|null', 'client_ref?': 'string'}, 'description': '新增一条 source=agent 的日程。时间重叠不禁止。'},
+            {'op': 'schedule.update', 'schema': {'op': 'schedule.update', 'id': 'int', 'title?': 'string', 'start_at?': 'iso_datetime', 'end_at?': 'iso_datetime', 'location?': 'string|null', 'note?': 'string|null', 'client_ref?': 'string'}, 'description': '按 id 局部更新日程（不改 source）。'},
+            {'op': 'schedule.delete', 'schema': {'op': 'schedule.delete', 'id': 'int', 'client_ref?': 'string'}, 'description': '按 id 删除日程。'},
         ],
         'error_codes': {
             'unauthorized': {'status': 401, 'description': '非回环写请求缺少 Agent Token'},
@@ -257,6 +278,7 @@ def build_v2_manifest() -> dict:
         },
         'examples': {
             'read_state': 'curl -s http://127.0.0.1:8789/api/agent/v2/state',
+            'read_schedule': 'curl -s http://127.0.0.1:8789/api/agent/v2/schedule',
             'read_tasks': 'curl -s "http://127.0.0.1:8789/api/agent/v2/tasks?type=homework&status=todo"',
             'dry_run_apply': (
                 'curl -s -X POST http://127.0.0.1:8789/api/agent/v2/apply '
@@ -318,6 +340,16 @@ def create_agent_v2_router(
         if include_ignored:
             payload['ignored_fingerprints'] = st.list_timetable_ignored()
         return JSONResponse(payload, headers={'Cache-Control': 'no-store'})
+
+    @router.get('/schedule')
+    def v2_schedule():
+        st = get_store()
+        revision = getattr(st, 'version', 0)
+        events = st.list_schedule_events()
+        return JSONResponse(
+            {'revision': revision, 'count': len(events), 'events': events},
+            headers={'Cache-Control': 'no-store'},
+        )
 
     @router.get('/courses')
     def v2_courses(name: str | None = None, kch: str | None = None):

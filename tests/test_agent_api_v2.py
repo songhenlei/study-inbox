@@ -117,6 +117,7 @@ def test_v2_manifest_and_read_endpoints_never_leak_secrets(env):
         'task.add', 'task.update', 'task.upsert', 'task.delete', 'task.ignore', 'task.unignore',
         'ignore.add', 'ignore.remove', 'deleted.add_course', 'deleted.remove',
         'settings.update_term', 'settings.use_calendar',
+        'schedule.add', 'schedule.update', 'schedule.delete',
     ):
         assert expected_op in op_names
 
@@ -130,6 +131,8 @@ def test_v2_manifest_and_read_endpoints_never_leak_secrets(env):
     assert state['counts']['courses'] == 1
     assert state['counts']['online_courses'] == 1
     assert state['counts']['grades'] == 1
+    assert state['counts']['schedule'] == 0
+    assert state['schedule_count'] == 0
     assert state['calendar']['start'] == '2026-09-07'
     assert state['term']['configured'] is False
 
