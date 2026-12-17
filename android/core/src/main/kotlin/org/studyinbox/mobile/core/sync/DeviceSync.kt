@@ -8,6 +8,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import org.studyinbox.mobile.core.ApiErrorKind
 import org.studyinbox.mobile.core.ApiException
+import org.studyinbox.mobile.core.local.AgentFileBridge
+import org.studyinbox.mobile.core.local.TaskIdentity
+import org.studyinbox.mobile.core.pcTokenHeaders
 import org.studyinbox.mobile.core.ApiParser
 import org.studyinbox.mobile.core.HttpRequest
 import org.studyinbox.mobile.core.HttpTransport
@@ -82,13 +85,7 @@ class DeviceSyncClient(
     fun push(request: DeviceSyncRequest): DeviceSyncResponse {
         validate(request)
         val origin = origin()
-        val headers = buildMap {
-            val value = token().trim()
-            if (value.isNotEmpty()) {
-                put("X-Study-Inbox-Agent-Token", value)
-                put("Authorization", "Bearer $value")
-            }
-        }
+        val headers = pcTokenHeaders(token())
         val response = try {
             transport.execute(
                 HttpRequest(
@@ -146,17 +143,22 @@ class DeviceSyncClient(
         ops: List<PendingOp>,
         millis: Long,
     ): DeviceSyncRequest {
-        val sending = items.filter { it.type in PcTaskTypes.v1 }
+        val sending = items.filter {
+            it.type in PcTaskTypes.v1 && (it.nativeId != null || !it.id.matches(hashId) ||
+                it.id == TaskIdentity.makeId(it.source, null, it.title, it.course, it.type))
+        }
         val stayHome = items.asSequence().filter { it.type !in PcTaskTypes.v1 }.map { it.id }.toSet()
         return DeviceSyncRequest(
             deviceId = deviceId,
             platform = platform,
             claim = true,
             items = sending,
-            ops = ops.filter { it.taskId !in stayHome }.map { DeviceOp(op = it.op, id = it.taskId, status = it.status) },
+            ops = ops.filter { it.taskId !in stayHome && it.op != AgentFileBridge.AGENT_QUEUE }.map { DeviceOp(op = it.op, id = it.taskId, status = it.status) },
             clientTime = DeviceSyncClock.offset(millis),
         )
     }
+
+    private val hashId = Regex("[0-9a-f]{12}")
 
     private fun validate(request: DeviceSyncRequest) {
         if (request.platform.isBlank()) throw ApiException(ApiErrorKind.CONFIG, "平台代码无效")

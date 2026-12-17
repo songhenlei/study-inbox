@@ -1,0 +1,95 @@
+package org.studyinbox.mobile.core
+
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.LocalDate
+
+class DeviceOverviewTest {
+    private val requests = mutableListOf<HttpRequest>()
+    private var response = HttpResponse(200, fixture)
+    private val client = DeviceOverviewClient(object : HttpTransport {
+        override fun execute(request: HttpRequest): HttpResponse {
+            requests += request
+            return response
+        }
+    }, "http://192.168.1.8:8789/web/", " test-token ")
+
+    @Test
+    fun refreshCommitsOnlySuccessfulValidSnapshots() {
+        var cached: DeviceOverview? = null
+        client.refresh("2026-12-17T16:00:00") { cached = it }
+        val previous = checkNotNull(cached)
+        assertEquals("2026-12-17T16:00:00", previous.fetchedAt)
+        assertEquals("0", previous.payload.obj("innovation_credits")!!.rows("items").single().text("earned"))
+        assertTrue(previous.payload.rows("grades").single().flag("ignored"))
+        assertEquals("http://192.168.1.8:8789/api/device/overview", requests.single().url)
+        assertEquals(pcTokenHeaders("test-token"), requests.single().headers)
+        response = HttpResponse(404, "{}")
+        val old = assertThrows(ApiException::class.java) { client.refresh("later") { cached = it } }
+        assertEquals("电脑端版本太旧，请更新电脑端", old.message)
+        assertSame(previous, cached)
+        response = HttpResponse(200, """{"ok":true,"schedule":[]}""")
+        assertThrows(ApiException::class.java) { client.refresh("later") { cached = it } }
+        assertSame(previous, cached)
+        response = HttpResponse(503, "{}")
+        assertThrows(ApiException::class.java) { client.refresh("later") { cached = it } }
+        assertSame(previous, cached)
+    }
+
+    @Test
+    fun mapsAlternateCoursesAndSplitsCrossMidnightInBeijing() {
+        val overview = DeviceOverview.decode(fixture, "now")
+        val monday = LocalDate.parse("2026-12-14")
+        val blocks = overview.weekBlocks(monday)
+        assertEquals(2, overview.termWeek(monday))
+        val course = blocks.single { it.kind == "course" }
+        assertEquals(listOf(0, 480, 585), listOf(course.day, course.start, course.end))
+        assertEquals("分周备注", course.row.text("note"))
+        val event = blocks.single { it.kind == "schedule" }
+        assertEquals(listOf(0, 1410, 1440), listOf(event.day, event.start, event.end))
+        assertEquals("自定义备注", event.row.text("note"))
+        val exam = blocks.single { it.kind == "exam" }
+        assertEquals(listOf(3, 540, 660), listOf(exam.day, exam.start, exam.end))
+        assertTrue(overview.weekBlocks(monday.plusWeeks(1)).isEmpty())
+    }
+
+    @Test
+    fun writesAndExportUsePcPathsAndBothTokenHeaders() {
+        val fields = buildJsonObject { put("note", "示例") }
+        client.grade("线性代数 & A", restore = false)
+        client.grade("线性代数 & A", restore = true)
+        client.saveSchedule(null, fields)
+        client.saveSchedule(12, fields)
+        client.deleteSchedule(12)
+        response = HttpResponse(200, "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
+        assertTrue(client.export().endsWith("END:VCALENDAR\r\n"))
+        assertEquals(listOf("POST", "DELETE", "POST", "PATCH", "DELETE", "GET"), requests.map { it.method })
+        assertEquals(listOf("/api/ignore", "/api/ignore", "/api/schedule", "/api/schedule/12",
+            "/api/schedule/12", "/api/export/schedule.ics"), requests.map { java.net.URI(it.url).path })
+        assertTrue(requests[1].url.endsWith("course=%E7%BA%BF%E6%80%A7%E4%BB%A3%E6%95%B0+%26+A"))
+        assertEquals(fields.toString(), requests[2].body)
+        assertTrue(requests.all { it.headers["X-Study-Inbox-Agent-Token"] == "test-token" &&
+            it.headers["Authorization"] == "Bearer test-token" })
+        assertFalse(requests.first().retryConnectionFailure)
+    }
+
+    companion object {
+        private val fixture = """
+            {
+              "ok":true,"revision":123,"generated_at":"2026-12-17T15:20:00",
+              "term":{"manual":false,"calendar":{"start":"2026-12-07"},"times":["08:00","09:00"],"duration":45},
+              "timetable":[{"name":"高数","day":1,"start":1,"end":2,"week_numbers":[1],"note":"首周",
+                "alternates":[{"week_numbers":[2],"note":"分周备注"}]}],
+              "schedule":[{"id":12,"title":"活动","start_at":"2026-12-14T23:30",
+                "end_at":"2026-12-15T01:30","note":"自定义备注"}],
+              "exams":[{"id":"jw:exam","title":"考试","start_at":"2026-12-17T01:00Z","due_at":null}],
+              "grades":[{"source":"jw","course":"高数","score":95,"ignored":true}],
+              "academic_summary":{"summary":{"gpa":3.8,"earned_credits":90,"required_credits":160}},
+              "innovation_credits":{"items":[{"category":"实践","required":4,"earned":0,"returned":null}]},
+              "online_courses":{"courses":[{"name":"示例","items_total":2,"items_done":1,"chapters":[]}]}
+            }
+        """.trimIndent()
+    }
+}

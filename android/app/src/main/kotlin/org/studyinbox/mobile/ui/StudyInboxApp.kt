@@ -25,6 +25,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import android.app.Activity
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.unit.dp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -52,6 +56,19 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
     val nav = rememberNavController()
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
+    val overview by vm.overview.collectAsStateWithLifecycle()
+    val bridge by vm.bridgeUi.collectAsStateWithLifecycle()
+    val calendar = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/calendar")) { uri ->
+        vm.saveCalendar(uri) { ok ->
+            Toast.makeText(context, if (ok) "日程已保存" else "日程保存失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val exportCalendar: () -> Unit = {
+        vm.fetchCalendar { ready ->
+            if (ready) calendar.launch("study-inbox-schedule.ics")
+            else Toast.makeText(context, "导出失败，请检查电脑连接", Toast.LENGTH_SHORT).show()
+        }
+    }
     val loginLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val platform = result.data?.getStringExtra(PlatformLoginActivity.EXTRA_PLATFORM)
         if (result.resultCode == Activity.RESULT_OK && !platform.isNullOrBlank()) vm.onLoginFinished(platform)
@@ -69,10 +86,12 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
         snackbar.showSnackbar(text)
         vm.consumeNotice(text)
     }
-    LaunchedEffect(route) {
+    val overviewRoutes = setOf("schedule", "grades", "online")
+    LaunchedEffect(route, state.baseUrl, state.agentToken) {
         when (route) {
             "platforms" -> vm.refreshPlatforms()
             "ignored" -> vm.refreshIgnored()
+            in overviewRoutes -> vm.refreshOverview()
         }
     }
     Scaffold(
@@ -81,13 +100,16 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
             TopAppBar(
                 title = { Text(titleFor(route)) },
                 navigationIcon = {
-                    if (route == "detail") {
+                    if (route == "detail" || route == "pc" || route == "bridge" || route in overviewRoutes) {
                         IconButton(onClick = { nav.popBackStack() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                         }
                     }
                 },
                 actions = {
+                    if (route == "settings" || route == "overview") {
+                        TextButton(onClick = { nav.navigate("pc") }) { Text("电脑端") }
+                    }
                     if (route == "inbox" || route == "platforms") {
                         TextButton(onClick = { vm.syncAll() }, enabled = !state.busy) {
                             Text("同步")
@@ -102,11 +124,12 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
             )
         },
         bottomBar = {
-            if (route != "detail") {
+            if (route !in setOf("detail", "pc", "bridge")) {
                 NavigationBar {
                     BarItem("inbox", "收件箱", Icons.Filled.Home, route, nav)
                     BarItem("platforms", "平台", Icons.Filled.Info, route, nav)
                     BarItem("ignored", "已忽略", Icons.AutoMirrored.Filled.List, route, nav)
+                    BarItem("overview", "总览", Icons.Filled.Info, if (route in overviewRoutes) "overview" else route, nav)
                     BarItem("settings", "设置", Icons.Filled.Settings, route, nav)
                 }
             }
@@ -161,7 +184,39 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
                 IgnoredScreen(state = state, onRestore = vm::restore, onRetry = vm::refreshIgnored)
             }
             composable("settings") {
-                SettingsScreen(state = state, onSave = vm::submitPc, onRetest = vm::retest)
+                SettingsScreen(state = state, onSave = vm::submitPc, onRetest = vm::retest,
+                    onBridge = { nav.navigate("bridge") })
+            }
+            composable("overview") {
+                Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((target, label) in listOf("schedule" to "日程表", "grades" to "成绩", "online" to "网课")) {
+                        OutlinedButton(onClick = { nav.navigate(target) }, modifier = Modifier.fillMaxWidth()) { Text(label) }
+                    }
+                }
+            }
+            composable("schedule") {
+                Column {
+                    OverviewHeader(overview, vm::refreshOverview)
+                    ScheduleScreen(overview, vm, exportCalendar, state.baseUrl.isNotBlank())
+                }
+            }
+            composable("grades") {
+                Column {
+                    OverviewHeader(overview, vm::refreshOverview)
+                    GradesScreen(overview, vm)
+                }
+            }
+            composable("online") {
+                Column {
+                    OverviewHeader(overview, vm::refreshOverview)
+                    OnlineCoursesScreen(overview)
+                }
+            }
+            composable("pc") {
+                PcWebScreen(state.baseUrl, state.agentToken, exportCalendar)
+            }
+            composable("bridge") {
+                BridgeScreen(bridge, vm)
             }
         }
         }
@@ -196,5 +251,11 @@ private fun titleFor(route: String) = when (route) {
     "platforms" -> "平台与同步"
     "ignored" -> "已忽略"
     "settings" -> "连接设置"
+    "overview" -> "电脑总览"
+    "schedule" -> "日程表"
+    "grades" -> "成绩"
+    "online" -> "网课"
+    "pc" -> "电脑端完整视图"
+    "bridge" -> "外部 Agent（文件桥）"
     else -> "学习收件箱"
 }

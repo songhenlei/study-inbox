@@ -134,10 +134,7 @@ object TaskRules {
                 val offset = java.time.OffsetDateTime.parse(iso)
                 offset.atZoneSameInstant(java.time.ZoneOffset.ofHours(8)).toLocalDateTime().format(seconds)
             } else {
-                val local = when {
-                    iso.length == 16 -> LocalDateTime.parse(iso, DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"))
-                    else -> LocalDateTime.parse(iso)
-                }
+                val local = LocalDateTime.parse(iso)
                 local.withNano(0).format(seconds)
             }
         } catch (error: DateTimeParseException) {
