@@ -705,16 +705,16 @@ function emptyTaskPanel(hasTasks) {
     actions.classList.add("state-choices");
     action("连接平台", "connect", "登录学习通、易班或雨课堂，之后自动同步");
     action("手动导入", "import", "粘贴一条作业或考试通知");
-    action("导入课表", "importTimetable", "上传教务 PDF，或粘贴课程文本");
+    action("导入日程表", "importTimetable", "上传教务 PDF，或粘贴课程文本");
   } else if (!hasTasks) {
     const title = allTasks.length ? "还没有" + document.querySelector("#tab-title").textContent : "还没有作业或考试";
     panel = statePanel(title, hasConnected
       ? "同步已连接的平台，或粘贴一条作业、考试通知。"
-      : "连接平台后会自动同步。也可以粘贴一条通知，或导入课表。", "empty");
+      : "连接平台后会自动同步。也可以粘贴一条通知，或导入日程表。", "empty");
     if (hasConnected) action("全部同步", "syncAll");
     else action("连接平台", "connect");
     action("手动导入", "import");
-    if (!hasConnected) action("导入课表", "importTimetable");
+    if (!hasConnected) action("导入日程表", "importTimetable");
   } else {
     const isExamTab = currentTab === "exam";
     const title = {
@@ -1703,7 +1703,7 @@ function renderTasks(allIn) {
   const fromSkeleton = !!inbox.querySelector(".skeleton-list");
   const now = Date.now();
   updateTabCounts(allIn, now);
-  if (currentTab === "timetable") return;
+  if (currentTab === "timetable" || currentTab === "agent") return;
   if (currentTab === "course") { renderOnlineCoursesPanel(); return; }
   if (currentTab === "ignored") { renderIgnoredPanel(); return; }
   if (currentTab === "grades") { renderGradesPanel(); return; }
@@ -1794,6 +1794,187 @@ async function request(url, body, method = "POST") {
   }
   return response;
 }
+
+function apiErrorMessage(detail) {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) return detail.map(apiErrorMessage).filter(Boolean).join("；");
+  if (detail && typeof detail === "object") return apiErrorMessage(detail.message || detail.msg || detail.error || detail.detail) || JSON.stringify(detail);
+  return "";
+}
+
+async function jsonApi(path, { method = "GET", data, timeout = 10000 } = {}) {
+  const options = { method, signal: AbortSignal.timeout(timeout), cache: "no-store" };
+  if (data !== undefined) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(data);
+  }
+  const response = await fetch(api + path, options).catch(() => {
+    throw new Error("未收到本地服务响应，请检查连接后重试。");
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(apiErrorMessage(result?.detail) || apiErrorMessage(result?.message) || "请求失败（HTTP " + response.status + "）");
+  }
+  return result;
+}
+
+const assistantPage = (() => {
+  const $ = selector => document.querySelector(selector);
+  const endpoint = "/api/assistant/";
+  const config = $("#agent-config-form");
+  const chat = $("#agent-chat-form");
+  const configStatus = $("#agent-config-status");
+  const chatStatus = $("#agent-chat-status");
+  const preview = $("#agent-preview");
+  const confirm = $("#agent-confirm");
+  const cancel = $("#agent-cancel");
+  const history = [];
+  let pending = null;
+  let chatBusy = false;
+  let configBusy = false;
+  let loadedConfig = false;
+
+  function status(node, message, error = false) {
+    node.textContent = message;
+    node.classList.toggle("tt-error", error);
+  }
+
+  function setConfigBusy(busy) {
+    configBusy = busy;
+    config.setAttribute("aria-busy", String(busy));
+    for (const input of config.elements) input.disabled = busy;
+  }
+
+  function showConfig(data) {
+    config.elements.base_url.value = data?.base_url ?? config.elements.base_url.value;
+    config.elements.model.value = data?.model ?? config.elements.model.value;
+    config.elements.key.value = "";
+    const saved = $("#agent-key-saved");
+    if (typeof data?.key_saved === "boolean") saved.hidden = !data.key_saved;
+  }
+
+  async function open() {
+    if (loadedConfig || configBusy) return;
+    setConfigBusy(true);
+    status(configStatus, "读取配置中…");
+    try {
+      showConfig(await jsonApi(endpoint + "config"));
+      status(configStatus, "");
+      loadedConfig = true;
+    } catch (error) {
+      status(configStatus, error.message, true);
+    } finally {
+      setConfigBusy(false);
+    }
+  }
+
+  config.onsubmit = async event => {
+    event.preventDefault();
+    if (configBusy) return;
+    const { base_url, model, key } = Object.fromEntries(new FormData(config));
+    const data = { base_url: base_url.trim(), model: model.trim() };
+    if (!/^https?:\/\//i.test(data.base_url) || !data.model) {
+      return status(configStatus, "请输入 HTTP 或 HTTPS 地址和模型名。", true);
+    }
+    if (key.trim()) data.key = key.trim();
+    setConfigBusy(true);
+    status(configStatus, "保存中…");
+    try {
+      const saved = await jsonApi(endpoint + "config", { method: "PUT", data });
+      showConfig({ ...data, key_saved: data.key ? true : undefined, ...saved });
+      loadedConfig = true;
+      status(configStatus, "配置已保存。");
+    } catch (error) {
+      status(configStatus, error.message, true);
+    } finally {
+      setConfigBusy(false);
+    }
+  };
+
+  function setChatBusy(busy) {
+    chatBusy = busy;
+    chat.setAttribute("aria-busy", String(busy));
+    for (const control of chat.elements) control.disabled = busy || Boolean(pending);
+    confirm.disabled = cancel.disabled = busy;
+  }
+
+  function message(role, content, filenames = []) {
+    const item = element("article", "", "agent-message agent-" + role);
+    item.append(element("strong", role === "user" ? "你" : "Agent"), element("p", content));
+    if (filenames.length) item.append(element("p", "附件 · " + filenames.join("、"), "agent-note"));
+    $("#agent-messages").append(item);
+    history.push({ role, content });
+  }
+
+  function showPreview(plan) {
+    pending = plan;
+    preview.hidden = !plan;
+    $("#agent-summary").textContent = plan?.summary || "";
+    $("#agent-operations").replaceChildren(...(plan?.operations || []).map(operation =>
+      element("li", typeof operation === "string" ? operation : JSON.stringify(operation))
+    ));
+  }
+
+  function encodeFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve({ name: file.name, content_base64: reader.result.split(",", 2)[1] });
+      reader.onerror = () => reject(new Error("附件读取失败：" + file.name));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  chat.onsubmit = async event => {
+    event.preventDefault();
+    if (chatBusy || pending) return;
+    const input = chat.elements.message.value.trim();
+    const files = Array.from(chat.elements.files.files);
+    if (!input && !files.length) return status(chatStatus, "请输入消息或选择附件。", true);
+    const invalid = files.find(file => !/\.(txt|md|json|csv|ics|pdf)$/i.test(file.name) || file.size > 8 * 1024 * 1024);
+    if (invalid) return status(chatStatus, "附件格式不支持或超过 8 MB：" + invalid.name, true);
+    setChatBusy(true);
+    status(chatStatus, "Agent 正在处理…");
+    try {
+      const data = { message: input, files: await Promise.all(files.map(encodeFile)), history };
+      const result = await jsonApi(endpoint + "chat", { method: "POST", data, timeout: 400000 });
+      message("user", input, files.map(file => file.name));
+      if (result.reply) message("assistant", result.reply);
+      showPreview(result.pending);
+      chat.reset();
+      status(chatStatus, pending ? "请确认或取消上面的变更。" : "");
+      if (pending && currentTab === "agent") preview.focus({ preventScroll: false });
+    } catch (error) {
+      status(chatStatus, error.message, true);
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
+  async function resolvePreview(action) {
+    if (chatBusy || !pending) return;
+    setChatBusy(true);
+    status(chatStatus, action === "confirm" ? "正在应用…" : "正在取消…");
+    try {
+      await jsonApi(endpoint + action, { method: "POST", data: { id: pending.id } });
+      showPreview(null);
+      if (action === "confirm") {
+        status(chatStatus, "变更已应用。");
+        void timetable.refresh();
+        void loadTasks();
+      } else {
+        status(chatStatus, "已取消变更。");
+      }
+    } catch (error) {
+      status(chatStatus, error.message, true);
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
+  confirm.onclick = () => void resolvePreview("confirm");
+  cancel.onclick = () => void resolvePreview("cancel");
+  return { open };
+})();
 
 async function taskList(response) {
   const tasks = await response.json();
@@ -2143,6 +2324,9 @@ function connectEventStream() {
           void timetable.refresh({ termChanged: reasons.has("term") });
         }
         void loadTasks();
+        if (currentTab === "timetable" && reasons.has("schedule") && !shouldRefreshTimetable) {
+          void timetable.refreshSchedule();
+        }
         void checkConnection(true);
       }, 150);
     });
@@ -2243,6 +2427,7 @@ async function loadTasks() {
     if (portalLoadNeeded) void loadNativePortals();
     const tasks = await taskList(response);
     allTasks = tasks;
+    if (currentTab === "timetable") timetable.render();
     demoMode = false;
     hasLoadedOnce = true;
     showingCachedTasks = false;
@@ -2325,9 +2510,13 @@ function setTab(tab, { promptImport = false } = {}) {
   document.body.classList.toggle("tab-course", tab === "course");
   const isTimetable = tab === "timetable";
   document.body.classList.toggle("tab-timetable", isTimetable);
-  inbox.hidden = isTimetable;
+  const isAgent = tab === "agent";
+  document.body.classList.toggle("tab-agent", isAgent);
+  document.querySelector("#agent-page").hidden = !isAgent;
+  inbox.hidden = isTimetable || isAgent;
+  if (isAgent) void assistantPage.open();
   document.querySelector("#tt-page").hidden = !isTimetable;
-  document.querySelector(".toolbar-wrap").hidden = ["ignored", "settings", "grades", "timetable", "course"].includes(tab);
+  document.querySelector(".toolbar-wrap").hidden = ["ignored", "settings", "grades", "timetable", "course", "agent"].includes(tab);
   if (isTimetable) timetable.open({ promptImport });
   if (tab === "course") {
     currentView = "course";

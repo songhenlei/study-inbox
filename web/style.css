@@ -1466,7 +1466,7 @@ body.tab-course .view-switch {
     inset: auto 0 0;
     z-index: 35;
     display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
+    grid-template-columns: repeat(8, minmax(0, 1fr));
     padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     border-top: 1px solid var(--separator);
@@ -1865,3 +1865,55 @@ a.online-item-link {
 a.online-open-hint:hover {
   text-decoration: underline;
 }
+
+.tab-agent .header-actions, .tab-agent .sync, .tab-agent .mobile-brand,
+.tab-agent #login-banner, .tab-agent #sync-banner, .tab-agent #task-error,
+.tab-agent #network-error { display: none; }
+.tab-agent #tab-title { display: inline; }
+#agent-page { display: grid; gap: 16px; max-width: 960px; }
+.agent-card {
+  min-width: 0;
+  padding: clamp(14px, 3vw, 24px);
+  background: var(--surface);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+.agent-card h2 { margin: 0 0 12px; font-size: 18px; }
+.agent-note { color: #586171; margin-block: 4px; font-size: 14px; }
+.agent-card form { display: grid; gap: 10px; }
+.agent-card label, #schedule-form label { display: grid; gap: 4px; min-width: 0; }
+.agent-card input, .agent-card textarea, #schedule-form input, #schedule-form textarea {
+  width: 100%;
+  min-width: 0;
+}
+.agent-card input[type=file] { height: auto; }
+.agent-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+#agent-key-saved { color: #586171; font-size: 13px; }
+#agent-messages {
+  display: grid;
+  gap: 8px;
+  max-height: 52vh;
+  overflow: auto;
+}
+.agent-message {
+  padding: 10px 12px;
+  background: var(--bg);
+  border-radius: 12px;
+}
+.agent-user { background: var(--blue-soft); }
+.agent-message:last-child { margin-bottom: 12px; }
+.agent-message p, #agent-preview p, #agent-preview li {
+  margin-block: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#agent-preview {
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--separator);
+  border-radius: 12px;
+  background: var(--bg);
+}
+#agent-preview h3 { margin: 0; }
+#agent-preview ul { max-height: 220px; overflow: auto; padding-inline-start: 24px; }
+#schedule-delete { color: #bf282b; }

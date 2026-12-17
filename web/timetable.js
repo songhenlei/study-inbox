@@ -6,7 +6,6 @@ const timetable = (() => {
   const calendarUrl = api + "/api/calendar";
   const termUrl = api + "/api/term";
   const view = $("#tt-view");
-  const compact = matchMedia("(max-width: 760px)");
   const days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
   const storageKey = "study-inbox:term";
   const defaults = ["08:00", "08:55", "09:55", "10:50", "11:45", "13:30",
@@ -153,7 +152,12 @@ const timetable = (() => {
   let requestId = 0;
   let lastClock = "";
   let editMode = false;
-  let dragState = null;
+  let dragging = false;
+  let schedule = [];
+  let scheduleRequest = 0;
+  const minuteMs = 60000;
+  const scale = 1.4;
+  const snap = 5;
   let entryBusy = false;
 
   function isManualTerm() {
@@ -344,7 +348,7 @@ const timetable = (() => {
   function empty(title, detail, text, onClick) {
     const panel = statePanel(title, detail, "empty tt-empty");
     panel.prepend(icon("timetable"));
-    const button = element("button", text || "导入课表", "primary");
+    const button = element("button", text || "导入日程表", "primary");
     button.type = "button";
     button.onclick = onClick || showImport;
     panel.append(button);
@@ -424,7 +428,7 @@ const timetable = (() => {
     const note = $("#tt-edit-note");
     note.hidden = !row || row.source === "manual";
     note.textContent = row?.source === "import"
-      ? "再次导入课表会覆盖本次修改。" : "下次教务同步会覆盖本次修改。";
+      ? "再次导入日程表会覆盖本次修改。" : "下次教务同步会覆盖本次修改。";
     setError(entryForm);
     editor.showModal();
   }
@@ -435,9 +439,7 @@ const timetable = (() => {
     render();
     if (editMode) {
       showToast(
-        compact.matches
-          ? "编辑模式：手机端点「复制」新增课程；拖动和拉伸在电脑端可用。"
-          : "编辑模式：拖动课程移动，拖底部把手改时长（每节 " + term.duration + " 分钟），点「复制」新增同款",
+        "拖动课程可换天或调整节次，拖动底部手柄可调整结束节次。",
         { duration: 4000 }
       );
     }
@@ -476,25 +478,12 @@ const timetable = (() => {
       const message = { POST: "已添加课程", PATCH: "已更新课程", DELETE: "已删除课程" };
       showToast(message[method], { type: "success" });
     } catch {
-      setError(dialog, "未收到操作结果，请重新读取课表后确认。");
+      setError(dialog, "未收到操作结果，请重新读取日程表后确认。");
     } finally {
       dialog.removeAttribute("aria-busy");
       dialog.oncancel = null;
       for (const control of controls) control.disabled = false;
     }
-  }
-
-  function periodAtY(day, clientY) {
-    const column = view.querySelector('.tt-column[data-day="' + day + '"]');
-    if (!column) return null;
-    const slots = column.querySelectorAll(".tt-slot");
-    if (slots.length < 2) return null;
-    const first = slots[0].getBoundingClientRect();
-    const second = slots[1].getBoundingClientRect();
-    const height = second.top - first.top;
-    if (!(height > 0)) return null;
-    const index = Math.floor((clientY - first.top) / height) + 1;
-    return Math.max(1, Math.min(12, index));
   }
 
   async function commitEntry(method, id, data, message) {
@@ -507,14 +496,14 @@ const timetable = (() => {
       });
       if (!response.ok) {
         const result = await response.json().catch(() => null);
-        showToast(typeof result?.detail === "string" ? result.detail : "课表更新失败，请稍后重试。", { type: "error" });
+        showToast(typeof result?.detail === "string" ? result.detail : "日程表更新失败，请稍后重试。", { type: "error" });
         return false;
       }
       await open({ afterChange: true });
       if (message) showToast(message, { type: "success" });
       return true;
     } catch {
-      showToast("课表更新失败，请检查本机服务后重试。", { type: "error" });
+      showToast("日程表更新失败，请检查本机服务后重试。", { type: "error" });
       return false;
     }
   }
@@ -536,247 +525,382 @@ const timetable = (() => {
     }
   }
 
-  function startCourseDrag(event, row, button) {
-    if (!editMode || compact.matches || entryBusy || !Number.isSafeInteger(row.id)) {
-      event.preventDefault();
-      return;
+  const periodStart = (n) => minutes(term.times[n - 1]);
+  const periodEnd = (n) => periodStart(n) + term.duration;
+  const selectedMonday = () => shiftDate(localDate(term.start), ((week || 1) - 1) * 7);
+  // Treat local ISO values as wall-clock coordinates without browser timezone conversion.
+  function wallMinutes(value) {
+    if (typeof value !== "string") return NaN;
+    if (/(?:Z|[+-]\d\d:\d\d)$/i.test(value)) return Date.parse(value) / minuteMs + 480;
+    const match = value.match(/^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d)?)/);
+    return match ? Date.parse(match[1] + "T" + match[2] + "Z") / minuteMs : NaN;
+  }
+  const wallISO = (value) => new Date(Math.round(value * minuteMs)).toISOString().slice(0, 19);
+  const dayMinutes = (date) => wallMinutes(dateKey(date) + "T00:00");
+  const clock = (value) => timeText(Math.floor(value));
+
+  function nearestPeriod(target, first, last, at) {
+    let best = first;
+    for (let i = first + 1; i <= last; i++) {
+      if (Math.abs(at(i) - target) < Math.abs(at(best) - target)) best = i;
     }
-    const pointed = periodAtY(row.day, event.clientY);
-    dragState = {
-      id: row.id,
-      day: row.day,
-      start: row.start,
-      end: row.end,
-      grabOffset: pointed === null ? 0 : Math.max(0, Math.min(row.end - row.start, pointed - row.start)),
+    return best;
+  }
+
+  function timeBlocks(rows, monday) {
+    const blocks = rows.map(row => ({
+      kind: "course", row, day: row.day, start: periodStart(row.start), end: periodEnd(row.end),
+    }));
+    const first = dayMinutes(monday);
+    const limit = first + 7 * 1440;
+    for (const [kind, records] of [["schedule", schedule], ["exam", allTasks.filter(row => row.type === "exam")]]) {
+      for (const row of records) {
+        const start = wallMinutes(row.start_at);
+        let end = wallMinutes(kind === "exam" ? row.due_at : row.end_at);
+        if (!Number.isFinite(start) || start < first || start >= limit) continue;
+        if (!(end > start)) {
+          if (kind === "schedule") continue;
+          end = start + 120;
+        }
+        for (let date = first + Math.floor((start - first) / 1440) * 1440; date < Math.min(limit, end); date += 1440) {
+          const segmentEnd = date + 1440 === limit ? end : Math.min(date + 1440, end);
+          blocks.push({
+            kind, row, day: (date - first) / 1440 + 1,
+            start: Math.max(0, start - date), end: segmentEnd - date,
+            fullStart: start, fullEnd: end, date, first: start >= date, last: segmentEnd === end,
+          });
+        }
+      }
+    }
+    return blocks.filter(block => Number.isFinite(block.start) && block.end > block.start);
+  }
+
+  function positionBlock(button, start, end, axisStart) {
+    button.style.top = Math.max(0, (start - axisStart) * scale) + "px";
+    button.style.height = (end - start) * scale + "px";
+  }
+
+  function gestureChange(block, resize, delta, nextDay) {
+    let { start, end } = block;
+    let patch;
+    if (block.kind === "course") {
+      const row = block.row;
+      if (resize) {
+        const period = nearestPeriod(end + delta, row.start, term.times.length, periodEnd);
+        end = periodEnd(period);
+        if (period !== row.end) patch = { end: period };
+      } else {
+        const count = row.end - row.start;
+        const period = nearestPeriod(start + delta, 1, term.times.length - count, periodStart);
+        start = periodStart(period);
+        end = periodEnd(period + count);
+        if (period !== row.start || nextDay !== row.day) patch = { day: nextDay, start: period, end: period + count };
+      }
+    } else if (resize) {
+      const snapped = Math.round((block.fullEnd + delta) / snap) * snap;
+      const next = Math.max(block.fullStart + 1, Math.min(block.fullStart + 31 * 1440, snapped));
+      end = Math.max(start + 1, Math.min(Math.max(1440, block.end), next - block.date));
+      if (next !== block.fullEnd) patch = { end_at: wallISO(next) };
+    } else {
+      start = Math.max(0, Math.min(1440 - snap, Math.round((start + delta) / snap) * snap));
+      const next = block.date + (nextDay - block.day) * 1440 + start;
+      const duration = block.fullEnd - block.fullStart;
+      end = Math.min(Math.max(1440, block.end), start + duration);
+      if (next !== block.fullStart) patch = { start_at: wallISO(next), end_at: wallISO(next + duration) };
+    }
+    return { start, end, patch };
+  }
+
+  function attachGesture(button, block, axisStart, handle) {
+    const target = handle || button;
+    const resize = Boolean(handle);
+    target.addEventListener("pointerdown", down => {
+      if (down.button !== 0 || dragging || entryBusy || down.target.closest(".tt-copy-btn")) return;
+      if (!resize && down.target.closest(".tt-resize-handle")) return;
+      const body = button.closest(".tt-clock-body");
+      const originTop = body.getBoundingClientRect().top;
+      const initialScroll = view.scrollLeft;
+      const pointer = down.pointerId;
+      let moved = false;
+      let patch;
+      let destination;
+      dragging = true;
+      target.setPointerCapture(pointer);
+
+      function move(event) {
+        if (event.pointerId !== pointer) return;
+        const dy = event.clientY - down.clientY + originTop - body.getBoundingClientRect().top;
+        const dx = event.clientX - down.clientX + view.scrollLeft - initialScroll;
+        if (!moved && Math.hypot(dx, dy) < 4) return;
+        moved = true;
+        const over = document.elementFromPoint(event.clientX, event.clientY)?.closest(".tt-column");
+        const column = resize ? body : over?.querySelector(".tt-clock-body");
+        destination?.classList.remove("tt-drop-target");
+        destination = column?.dataset.day ? column : body;
+        destination.classList.add("tt-drop-target");
+        const change = gestureChange(block, resize, dy / scale, Number(destination.dataset.day));
+        patch = change.patch;
+        positionBlock(button, change.start, change.end, axisStart);
+        button.style.transform = "translateX(" + (destination.getBoundingClientRect().left - body.getBoundingClientRect().left) + "px)";
+        button.classList.add("tt-moving");
+      }
+
+      function finish(event) {
+        if (event.pointerId !== pointer) return;
+        target.removeEventListener("pointermove", move);
+        target.removeEventListener("pointerup", finish);
+        target.removeEventListener("lostpointercapture", finish);
+        dragging = false;
+        if (!moved && event.type === "pointerup") return;
+        if (moved) button.addEventListener("click", click => click.stopImmediatePropagation(), { once: true, capture: true });
+        destination?.classList.remove("tt-drop-target");
+        button.classList.remove("tt-moving");
+        button.style.transform = "";
+        positionBlock(button, block.start, block.end, axisStart);
+        if (event.type !== "pointerup" || !patch) {
+          render();
+          return;
+        }
+        entryBusy = true;
+        const save = block.kind === "course"
+          ? commitEntry("PATCH", block.row.id, patch, resize ? "已调整课时" : "已移动课程")
+          : saveSchedule("PATCH", block.row.id, patch);
+        void save.catch(error => showToast(error.message, { type: "error" })).finally(() => {
+          entryBusy = false;
+          render();
+        });
+      }
+      target.addEventListener("pointermove", move);
+      target.addEventListener("pointerup", finish);
+      target.addEventListener("lostpointercapture", finish);
+    });
+  }
+
+  function showExam(row) {
+    const card = makeCard(row, Date.now());
+    card.querySelector(".card-ignore")?.remove();
+    $("#schedule-exam-card").replaceChildren(card);
+    $("#schedule-exam").showModal();
+  }
+
+  function blockButton(block, axisStart, period) {
+    const { row, kind } = block;
+    const title = kind === "course" ? row.name : row.title;
+    const location = kind === "course" ? row.room : row.location;
+    const range = clock(block.start) + "–" + clock(block.end);
+    const button = element("button", "", "tt-course tt-" + kind + "-block");
+    button.type = "button";
+    button.title = [kind === "exam" ? "考试" : "", title, range, location].filter(Boolean).join(" · ");
+    button.setAttribute("aria-label", button.title);
+    button.onclick = () => {
+      if (kind === "course") showDetail(row);
+      if (kind === "schedule") showScheduleEditor(row);
+      if (kind === "exam") showExam(row);
     };
-    event.dataTransfer.effectAllowed = "move";
-    try { event.dataTransfer.setData("text/plain", String(row.id)); } catch { /* ignore */ }
-    button.classList.add("is-dragging");
-    view.classList.add("tt-dragging");
-  }
-
-  function endCourseDrag(button) {
-    dragState = null;
-    view.classList.remove("tt-dragging");
-    button.classList.remove("is-dragging");
-    for (const target of view.querySelectorAll(".tt-drop-target")) target.classList.remove("tt-drop-target");
-  }
-
-  function columnDragOver(event) {
-    if (!editMode || !dragState || compact.matches) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    event.currentTarget.classList.add("tt-drop-target");
-  }
-
-  function columnDragLeave(event) {
-    const column = event.currentTarget;
-    if (!event.relatedTarget || !column.contains(event.relatedTarget)) {
-      column.classList.remove("tt-drop-target");
+    const editable = kind === "course" && editMode && Number.isSafeInteger(row.id);
+    if (kind === "course") {
+      addCourseTile(button, title);
+      button.classList.toggle("is-live", period >= row.start && period <= row.end);
     }
+    if (editable) {
+      const copy = element("span", "复制", "tt-copy-btn");
+      copy.title = "复制到后一天同一节次";
+      copy.setAttribute("role", "button");
+      copy.tabIndex = 0;
+      copy.onclick = event => {
+        event.stopPropagation();
+        void duplicateCourse(row);
+      };
+      copy.onkeydown = event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          copy.click();
+        }
+      };
+      button.append(copy);
+    }
+    button.append(element("strong", title, "tt-name"), element("span", range, "tt-clock-range"));
+    if (location) button.append(element("span", location, "tt-room"));
+    if (kind === "course" && row.teacher) button.append(element("span", row.teacher, "tt-teacher"));
+    if (editable || (kind === "schedule" && block.first)) {
+      button.classList.add("tt-editable");
+      attachGesture(button, block, axisStart);
+    }
+    if (editable || (kind === "schedule" && block.last)) {
+      const handle = element("span", "", "tt-resize-handle");
+      handle.title = editable ? "拖动调整结束节次" : "拖动调整结束时间";
+      handle.onclick = event => event.stopPropagation();
+      button.append(handle);
+      attachGesture(button, block, axisStart, handle);
+      if (editable) {
+        handle.tabIndex = 0;
+        handle.setAttribute("role", "button");
+        handle.setAttribute("aria-label", handle.title);
+        handle.onkeydown = async event => {
+          if (!["ArrowUp", "ArrowDown"].includes(event.key) || entryBusy) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const end = Math.max(row.start, Math.min(term.times.length, row.end + (event.key === "ArrowDown" ? 1 : -1)));
+          if (end === row.end) return;
+          entryBusy = true;
+          try {
+            await commitEntry("PATCH", row.id, { end }, "已调整课时");
+          } finally {
+            entryBusy = false;
+          }
+        };
+      }
+    }
+    positionBlock(button, block.start, block.end, axisStart);
+    if (block.end - block.start < 25) button.classList.add("tt-short");
+    return button;
   }
 
-  async function columnDrop(event) {
-    if (!editMode || !dragState || compact.matches) return;
-    event.preventDefault();
-    const column = event.currentTarget;
-    column.classList.remove("tt-drop-target");
-    const state = dragState;
-    dragState = null;
-    view.classList.remove("tt-dragging");
-    const day = Number(column.dataset.day);
-    const pointed = periodAtY(day, event.clientY);
-    if (!day || !pointed || entryBusy) return;
-    const duration = state.end - state.start + 1;
-    const start = Math.max(1, Math.min(13 - duration, pointed - state.grabOffset));
-    if (day === state.day && start === state.start) return;
-    entryBusy = true;
+  function addBlocks(body, blocks, axisStart, period) {
+    const sorted = blocks.sort((a, b) => a.start - b.start || a.end - b.end);
+    let group = [];
+    let groupEnd = -Infinity;
+    let laneEnds = [];
+    function flush() {
+      for (const [block, lane] of group) {
+        const button = blockButton(block, axisStart, period);
+        button.style.left = (lane / laneEnds.length * 100) + "%";
+        button.style.width = (100 / laneEnds.length) + "%";
+        body.append(button);
+      }
+      group = [];
+      laneEnds = [];
+      groupEnd = -Infinity;
+    }
+    for (const block of sorted) {
+      if (block.start >= groupEnd) flush();
+      const free = laneEnds.findIndex(end => end <= block.start);
+      const lane = free < 0 ? laneEnds.length : free;
+      laneEnds[lane] = block.end;
+      groupEnd = Math.max(groupEnd, block.end);
+      group.push([block, lane]);
+    }
+    flush();
+  }
+
+  function clockGrid(blocks, monday, today, period) {
+    const grid = element("div", "", "tt-grid");
+    const first = Math.floor(Math.min(360, ...blocks.map(block => block.start)) / 60) * 60;
+    const last = Math.ceil(Math.max(1440, ...blocks.map(block => block.end)) / 60) * 60;
+    grid.style.setProperty("--clock-height", ((last - first) * scale) + "px");
+    grid.style.setProperty("--clock-hour", (60 * scale) + "px");
+    for (let d = 0; d <= 7; d++) {
+      const column = element("div", "", "tt-column");
+      const date = shiftDate(monday, d - 1);
+      const isToday = d > 0 && dateKey(date) === today;
+      column.classList.toggle("tt-current", isToday);
+      const label = element("div", d ? days[d - 1] : "时间", "tt-dow");
+      if (d) label.append(element("strong", String(date.getDate())));
+      label.classList.toggle("is-today", isToday);
+      if (isToday) label.setAttribute("aria-current", "date");
+      const body = element("div", "", "tt-clock-body");
+      if (d) {
+        body.dataset.day = String(d);
+        addBlocks(body, blocks.filter(block => block.day === d), first, isToday ? period : 0);
+      } else {
+        for (let t = first; t <= last; t += 60) {
+          const tick = element("span", clock(t), "tt-hour");
+          tick.style.top = ((t - first) * scale) + "px";
+          body.append(tick);
+        }
+      }
+      column.append(label, body);
+      grid.append(column);
+    }
+    return grid;
+  }
+
+  async function refreshSchedule() {
+    const id = ++scheduleRequest;
+    const notice = $("#schedule-load-error");
     try {
-      await commitEntry("PATCH", state.id, { day, start, end: start + duration - 1 }, "已移动课程");
+      const data = await jsonApi("/api/schedule");
+      if (!Array.isArray(data)) throw new Error("日程格式异常。");
+      if (id !== scheduleRequest) return;
+      schedule = data;
+      notice.hidden = true;
+    } catch (error) {
+      if (id !== scheduleRequest) return;
+      notice.textContent = "日程读取失败：" + error.message;
+      notice.hidden = false;
+    }
+    render();
+  }
+
+  const scheduleEditor = $("#schedule-editor");
+  const scheduleForm = $("#schedule-form");
+  let scheduleId = null;
+  const scheduleDelete = $("#schedule-delete");
+
+  function showScheduleEditor(row) {
+    scheduleForm.reset();
+    setError(scheduleForm);
+    scheduleId = row?.id ?? null;
+    $("#schedule-title").textContent = row ? "编辑日程" : "新建日程";
+    scheduleDelete.hidden = !row;
+    const monday = selectedMonday();
+    const today = dateKey(new Date());
+    const start = today >= dateKey(monday) && today <= dateKey(shiftDate(monday, 6)) ? today : dateKey(monday);
+    const fields = row || { start_at: start + "T09:00", end_at: start + "T10:00" };
+    for (const name of ["title", "start_at", "end_at", "location", "note"]) {
+      scheduleForm.elements[name].value = name.endsWith("_at")
+        ? wallISO(wallMinutes(fields[name]))
+        : fields[name] || "";
+    }
+    scheduleEditor.showModal();
+  }
+
+  async function saveSchedule(method, id, data) {
+    await jsonApi(id == null ? "/api/schedule" : "/api/schedule/" + encodeURIComponent(id), { method, data });
+    showToast({ POST: "已新建日程", PATCH: "已更新日程", DELETE: "已删除日程" }[method], { type: "success" });
+    await refreshSchedule();
+  }
+
+  async function submitSchedule(method, data) {
+    if (entryBusy) return;
+    entryBusy = true;
+    setError(scheduleForm);
+    scheduleEditor.setAttribute("aria-busy", "true");
+    const controls = scheduleEditor.querySelectorAll("button, input, textarea");
+    for (const control of controls) control.disabled = true;
+    try {
+      await saveSchedule(method, scheduleId, data);
+      scheduleEditor.close();
+    } catch (error) {
+      setError(scheduleForm, error.message);
     } finally {
+      for (const control of controls) control.disabled = false;
+      scheduleEditor.removeAttribute("aria-busy");
       entryBusy = false;
     }
   }
 
-  function startResize(event, row, button) {
-    if (!editMode || compact.matches || entryBusy || !Number.isSafeInteger(row.id)) return;
+  scheduleEditor.oncancel = event => {
+    if (entryBusy) event.preventDefault();
+  };
+  $("#schedule-add").onclick = () => showScheduleEditor();
+  scheduleDelete.onclick = () => {
+    if (window.confirm("删除这条日程？")) void submitSchedule("DELETE");
+  };
+  scheduleForm.onsubmit = event => {
     event.preventDefault();
-    event.stopPropagation();
-    const column = button.closest(".tt-column");
-    const slots = column ? column.querySelectorAll(".tt-slot") : [];
-    if (slots.length < 2) return;
-    const first = slots[0].getBoundingClientRect();
-    const second = slots[1].getBoundingClientRect();
-    const height = second.top - first.top;
-    if (!(height > 0)) return;
-    const startY = event.clientY;
-    const originalEnd = row.end;
-    let nextEnd = originalEnd;
-    button.classList.add("is-resizing");
-    const move = (moveEvent) => {
-      const delta = Math.round((moveEvent.clientY - startY) / height);
-      nextEnd = Math.max(row.start, Math.min(12, originalEnd + delta));
-      button.style.gridRow = (row.start + 1) + " / span " + (nextEnd - row.start + 1);
-    };
-    const finish = async (endEvent) => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", finish);
-      button.classList.remove("is-resizing");
-      if (endEvent.type === "pointercancel") nextEnd = originalEnd;
-      if (nextEnd === originalEnd) return;
-      entryBusy = true;
-      try {
-        const ok = await commitEntry("PATCH", row.id, { end: nextEnd }, "已调整课时");
-        if (!ok) render();
-      } finally {
-        entryBusy = false;
-      }
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", finish);
-    window.addEventListener("pointercancel", finish);
-  }
-
-  function courseButton(row, period) {
-    const live = period >= row.start && period <= row.end;
-    const button = element("button", "", "tt-course");
-    button.type = "button";
-    button.classList.toggle("is-live", live);
-    button.classList.toggle("tt-single", row.start === row.end);
-    button.setAttribute("aria-label", [row.name, days[row.day - 1], periodText(row),
-      row.room, row.teacher, live ? "上课中" : ""].filter(Boolean).join("，"));
-    button.onclick = () => showDetail(row);
-    addCourseTile(button, row.name);
-    const name = element("strong", row.name, "tt-name");
-    const room = element("span", row.room || "地点待定", "tt-room");
-    room.prepend(icon("place"));
-    const teacher = element("span", row.teacher, "tt-teacher");
-    if (compact.matches) {
-      const body = element("span", "", "tt-course-body");
-      body.append(name, room);
-      if (row.teacher) body.append(teacher);
-      button.append(body, element("span", live ? "上课中" : periodText(row), "tt-range"));
-    } else {
-      button.append(name, room);
-      if (row.teacher) button.append(teacher);
-      button.style.gridRow = (row.start + 1) + " / span " + (row.end - row.start + 1);
+    const data = Object.fromEntries(new FormData(scheduleForm));
+    data.title = data.title.trim();
+    if (!data.title) return setError(scheduleForm, "请填写标题。");
+    const start = wallMinutes(data.start_at);
+    const end = wallMinutes(data.end_at);
+    if (!(end > start) || end - start > 31 * 1440) {
+      return setError(scheduleForm, "结束时间须晚于开始时间，时长最多 31 天。");
     }
-    if (editMode && Number.isSafeInteger(row.id)) {
-      const copy = element("span", "复制", "tt-copy-btn");
-      copy.setAttribute("role", "button");
-      copy.tabIndex = 0;
-      copy.title = "复制这门课到后一天同一节次，可再拖动调整";
-      copy.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        duplicateCourse(row);
-      });
-      copy.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        event.stopPropagation();
-        duplicateCourse(row);
-      });
-      copy.addEventListener("pointerdown", (event) => event.stopPropagation());
-      button.append(copy);
-      if (!compact.matches) {
-        button.draggable = true;
-        button.classList.add("tt-editable");
-        button.addEventListener("dragstart", (event) => startCourseDrag(event, row, button));
-        button.addEventListener("dragend", () => endCourseDrag(button));
-        const handle = element("span", "", "tt-resize-handle");
-        handle.setAttribute("role", "button");
-        handle.tabIndex = 0;
-        handle.title = "上下拖动调整结束节次（每节 " + term.duration + " 分钟）";
-        handle.setAttribute("aria-label", handle.title);
-        handle.addEventListener("pointerdown", (event) => startResize(event, row, button));
-        handle.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); });
-        handle.addEventListener("keydown", (event) => {
-          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-          event.preventDefault();
-          event.stopPropagation();
-          const next = Math.max(row.start, Math.min(12, row.end + (event.key === "ArrowDown" ? 1 : -1)));
-          if (next === row.end || entryBusy) return;
-          entryBusy = true;
-          commitEntry("PATCH", row.id, { end: next }, "已调整课时").finally(() => { entryBusy = false; });
-        });
-        button.append(handle);
-      }
-    }
-    return button;
-  }
-
-  function dayLabel(date, isToday, hasClass) {
-    const n = dayOfWeek(date);
-    const label = element(compact.matches ? "button" : "div", "", "tt-dow");
-    label.classList.toggle("is-today", isToday);
-    if (isToday) label.setAttribute("aria-current", "date");
-    label.append(element("span", days[n - 1]), element("strong", String(date.getDate())));
-    if (compact.matches) {
-      label.classList.toggle("has-class", hasClass);
-      label.setAttribute("aria-pressed", String(n === selectedDay));
-      label.onclick = () => {
-        selectedDay = n;
-        render();
-        view.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
-      };
-    }
-    return label;
-  }
-
-  function agenda(rows, period) {
-    const list = element("div", "", "tt-agenda");
-    for (const row of rows) {
-      const item = element("div", "", "tt-agenda-row");
-      const times = element("span", "", "tt-agenda-time");
-      times.append(element("strong", term.times[row.start - 1]), element("span", endTime(row.end)));
-      if (period >= row.start && period <= row.end) times.append(element("b", "第" + period + "节"));
-      item.append(times, courseButton(row, period));
-      list.append(item);
-    }
-    if (!rows.length) {
-      const nextDay = weekRows().map((row) => row.day).find((day) => day !== selectedDay);
-      list.append(empty(
-        days[selectedDay - 1] + "没有课",
-        nextDay ? "这一天没有课。可以点上面的日期，或直接看有课的一天。" : "这一天没有课。点上面的日期看看别的天。",
-        nextDay ? "查看有课的一天" : "换一天",
-        nextDay
-          ? () => {
-            selectedDay = nextDay;
-            render();
-            view.querySelector(".tt-days [aria-pressed=true]")?.focus({ preventScroll: true });
-          }
-          : () => view.querySelector(".tt-days button")?.focus()
-      ));
-    }
-    return list;
-  }
-
-  function dayColumn(heading, rows, today, period) {
-    const col = element("div", "", "tt-column" + (today ? " tt-current" : ""));
-    col.append(heading);
-    term.times.forEach((time, i) => {
-      const slot = element("div", "", "tt-slot");
-      slot.style.gridRow = i + 2;
-      if (i + 1 === period) slot.classList.add("is-now");
-      if (!rows) slot.append(element("strong", String(i + 1)), element("span", time));
-      col.append(slot);
-    });
-    // 同日重叠的课程分列，避免某个按钮被完全覆盖。
-    const lanes = [];
-    for (const row of rows || []) {
-      const button = courseButton(row, today ? period : 0);
-      const free = lanes.findIndex(end => end < row.start);
-      const lane = free === -1 ? lanes.length : free;
-      lanes[lane] = row.end;
-      button.style.gridColumn = rows.some(r => r !== row && r.start <= row.end && r.end >= row.start)
-        ? String(lane + 1) : "1 / -1";
-      col.append(button);
-    }
-    col.style.gridTemplateColumns = "repeat(" + (lanes.length || 1) + ", minmax(0, 1fr))";
-    return col;
-  }
+    data.start_at = wallISO(start);
+    data.end_at = wallISO(end);
+    void submitSchedule(scheduleId == null ? "POST" : "PATCH", data);
+  };
 
   function weekRows() {
     const rows = [];
@@ -819,15 +943,14 @@ const timetable = (() => {
   }
 
   function render() {
-    if (!entries || currentTab !== "timetable") return;
+    if (!entries || currentTab !== "timetable" || dragging) return;
     const editButton = $("#tt-edit-mode");
     if (editButton) {
       editButton.classList.toggle("is-active", editMode);
       editButton.setAttribute("aria-pressed", String(editMode));
       const label = editButton.querySelector("span");
-      if (label) label.textContent = editMode ? "完成编辑" : "编辑课表";
+      if (label) label.textContent = editMode ? "完成编辑" : "编辑日程表";
     }
-    view.classList.toggle("tt-edit-mode", editMode);
     const now = new Date();
     const limit = weekLimit();
     syncWeekPicker(limit);
@@ -844,82 +967,53 @@ const timetable = (() => {
     $("#tt-prev").disabled = week <= 1;
     $("#tt-next").disabled = week >= limit;
     renderCalendarBadge(realWeek);
-    $(".tt-toolbar").hidden = !entries.length;
-    if (!entries.length) {
-      view.replaceChildren(empty("还没有课表", "可以在右上角添加课程，也可以导入课表 PDF 或粘贴课程文本。"));
-      return;
-    }
+    $(".tt-toolbar").hidden = false;
     const rows = weekRows();
+    const blocks = timeBlocks(rows, monday);
     const monthDay = (d) => (d.getMonth() + 1) + "月" + d.getDate() + "日";
-    const summary = compact.matches ? (monday.getMonth() + 1) + "月" :
-      monday.getFullYear() + "年" + monthDay(monday) + " – " + monthDay(sunday);
+    const summary = monday.getFullYear() + "年" + monthDay(monday) + " – " + monthDay(sunday);
     $("#tt-summary").replaceChildren(element("span", summary), element("span", rows.length + " 堂课"));
-    if (!rows.length) {
-      const todayWeek = Math.min(limit, Math.max(1, realWeek));
-      const backToToday = inTerm && !isThisWeek && classWeeks().includes(todayWeek);
-      const target = backToToday ? todayWeek : nearestClassWeek(week);
+    if (!blocks.length) {
+      const target = nearestClassWeek(week);
       const canSwitch = target != null && target !== week;
       view.replaceChildren(empty(
-        "第 " + week + " 周没有课",
-        canSwitch
-          ? (target === todayWeek
-            ? "这周没有课。可以回到本周，或导入新的课表。"
-            : "这周没有课。可以切到有课的一周，或导入新的课表。")
-          : "这周没有课。可以换一周看看，或导入新的课表。",
-        canSwitch ? (target === todayWeek ? "回到本周" : "切换到有课的周") : "导入课表",
+        entries.length || schedule.length ? "第 " + week + " 周没有日程" : "还没有日程",
+        "可以新建日程、添加课程或导入日程表 PDF。",
+        canSwitch ? "切换到有课的周" : "导入日程表",
         canSwitch ? () => { week = target; render(); } : showImport
       ));
       return;
     }
-    const grid = element("div", "", compact.matches ? "tt-days" : "tt-grid");
-    if (!compact.matches) grid.append(dayColumn(element("div", "节次", "tt-dow"), null, false, period));
-    for (let d = 1; d <= 7; d++) {
-      const today = isThisWeek && d === dayOfWeek(now);
-      const daily = rows.filter(r => r.day === d);
-      const label = dayLabel(shiftDate(monday, d - 1), today, daily.length > 0);
-      if (compact.matches) {
-        grid.append(label);
-        continue;
-      }
-      const column = dayColumn(label, daily, today, period);
-      column.dataset.day = String(d);
-      column.addEventListener("dragover", columnDragOver);
-      column.addEventListener("dragleave", columnDragLeave);
-      column.addEventListener("drop", columnDrop);
-      grid.append(column);
-    }
-    view.replaceChildren(grid);
-    if (compact.matches) {
-      view.append(agenda(rows.filter(r => r.day === selectedDay), selectedDay === dayOfWeek(now) ? period : 0));
-    }
+    const scroll = view.scrollLeft;
+    view.replaceChildren(clockGrid(blocks, monday, dateKey(now), period));
+    view.scrollLeft = scroll;
   }
 
   async function open({ afterImport = false, promptImport = false, afterChange = false, fromSse = false, termChanged = false } = {}) {
-    if (fromSse && dragState) return;
     const id = ++requestId;
     const firstLoad = !calendarLoaded;
     const prevStart = term.start;
     const prevWeeks = term.weeks;
     const prevManual = isManualTerm();
-    if (!entries || afterImport) {
+    if ((!entries || afterImport) && currentTab === "timetable") {
       $(".tt-toolbar").hidden = true;
-      view.replaceChildren(element("p", "正在读取课表…", "tt-loading"));
+      view.replaceChildren(element("p", "正在读取日程表…", "tt-loading"));
     }
     let data;
     try {
       const [ttResp] = await Promise.all([request(url), fetchCalendar(), fetchTerm()]);
       data = await ttResp.json();
-      if (!Array.isArray(data)) throw new Error("课表格式异常");
+      if (!Array.isArray(data)) throw new Error("日程表格式异常");
     } catch {
       if (id !== requestId) return;
       if (entries && !afterImport && !afterChange) {
         render();
-        if (!fromSse) showToast("课表刷新失败，保留上次读取的课程。", { type: "error" });
+        if (!fromSse) showToast("日程表刷新失败，保留上次读取的课程。", { type: "error" });
         return;
       }
       entries = null;
       $(".tt-toolbar").hidden = true;
-      view.replaceChildren(empty("暂时无法读取课表", "请确认本地服务已启动。", "重新读取", () => open()));
+      view.replaceChildren(empty("暂时无法读取日程表", "请确认本地服务已启动。", "重新读取", () => open()));
       return;
     }
     if (id !== requestId) return;
@@ -934,10 +1028,11 @@ const timetable = (() => {
         week = Math.min(...entries.flatMap(r => [r, ...(r.alternates || [])].map(s => s.week_numbers[0])));
         rows = weekRows();
       }
-      if (compact.matches && !rows.some(r => r.day === selectedDay)) selectedDay = rows[0].day;
+      if (rows.length && !rows.some(r => r.day === selectedDay)) selectedDay = rows[0].day;
     }
     render();
     if (promptImport && currentTab === "timetable") showImport();
+    await refreshSchedule();
   }
 
   function refresh(options = {}) {
@@ -1099,7 +1194,7 @@ const timetable = (() => {
   function showImport() {
     form.reset();
     $("#tt-import-date").value = term.start;
-    $("#tt-filename").textContent = "选择课表 PDF";
+    $("#tt-filename").textContent = "选择日程表 PDF";
     $("#tt-import-note").textContent = entries?.length
       ? "仅替换上次导入的课程，保留人工添加和教务同步的课程。已删除的排课会自动跳过。"
       : "请按校历核对开学日期。仅在本机解析和保存课程信息。";
@@ -1113,7 +1208,7 @@ const timetable = (() => {
     button.onclick = () => button.closest("dialog").close();
   }
   file.onchange = () => {
-    $("#tt-filename").textContent = file.files[0]?.name || "选择课表 PDF";
+    $("#tt-filename").textContent = file.files[0]?.name || "选择日程表 PDF";
     setError(form);
   };
   modal.oncancel = e => { if (submit.disabled) e.preventDefault(); };
@@ -1124,7 +1219,7 @@ const timetable = (() => {
     const options = { method: "POST", signal: AbortSignal.timeout(30000) };
     if (file.required) {
       if (file.files[0].size >= 10 * 1024 * 1024) {
-        setError(form, "请上传小于 10 MB 的课表 PDF。");
+        setError(form, "请上传小于 10 MB 的日程表 PDF。");
         return;
       }
       options.body = new FormData();
@@ -1154,15 +1249,15 @@ const timetable = (() => {
       }
       const termResult = await saveTerm({ ...term, start }, { manual: true });
       if (!termResult.ok) {
-        setError(form, "课表已导入（" + data.count + " 个时段），但开学日期保存失败：" + termResult.error);
-        showToast("课表已导入，但学期设置保存失败：" + termResult.error, { type: "error" });
+        setError(form, "日程表已导入（" + data.count + " 个时段），但开学日期保存失败：" + termResult.error);
+        showToast("日程表已导入，但学期设置保存失败：" + termResult.error, { type: "error" });
         void open({ afterImport: true });
         return;
       }
       modal.close();
       showToast("已导入 " + data.count + " 个上课时段", { type: "success" });
     } catch {
-      setError(form, "未收到导入结果，请检查本地服务并重新读取课表。");
+      setError(form, "未收到导入结果，请检查本地服务并重新读取日程表。");
       return;
     } finally {
       for (const control of controls) control.disabled = false;
@@ -1188,11 +1283,10 @@ const timetable = (() => {
     }
     render();
   };
-  compact.addEventListener("change", render);
   setInterval(() => {
     if (currentTab !== "timetable" || !entries) return;
     const now = new Date();
     if (dateKey(now) + currentPeriod(now) !== lastClock) render();
   }, 30000);
-  return { open, refresh };
+  return { open, refresh, refreshSchedule, render };
 })();
