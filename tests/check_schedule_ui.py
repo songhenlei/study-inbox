@@ -94,7 +94,7 @@ def check(browser, screenshots):
     assert course["x"] < exam["x"]
     assert abs(course["height"] - 140) < 1
     loc(".tt-exam-block").click()
-    expect(loc("#schedule-exam .card-open-link")).to_have_attribute("href", EXAM["url"])
+    expect(loc("#schedule-exam .card-open-link")).to_have_attribute("data-open-url", EXAM["url"])
     loc("#schedule-exam [data-tt-close]").click()
 
     if screenshots:
