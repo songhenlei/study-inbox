@@ -17,7 +17,7 @@
 | 后端/接口 | `server/**`、`core/**`、`adapters/**`、`docs/agent-api*.md`、`docs/agent-assistant.md`、`docs/device-sync.md` |
 | 共享文档 | `docs/进展.md`（只追加）、`docs/并行工作.md`、`docs/decisions.md`、`docs/README.md` |
 
-状态表和规则以 [docs/并行工作.md](docs/并行工作.md) 为准，本文件只重复硬规则。当前测试：Python 428 passed, 1 skipped；Rust 66；Android core 54 + app 4；UI 检查 `check_grades_ui.cjs` / `check_schedule_ui.py` / `check_agent_chat_ui.py` 通过。iOS 原生 v1+v2 代码已合 main（`cb866d2`），17 项 XCTest 未编译未运行；workflow 在 `ios/ios-build.workflow.yml`；Android v2 已合 main（`9c79d0b`），真机用户明确忽略。
+状态表和规则以 [docs/并行工作.md](docs/并行工作.md) 为准，本文件只重复硬规则。当前测试：Python 428 passed, 1 skipped；Rust 66；Android core 57 + app 4；UI 检查 `check_grades_ui.cjs` / `check_schedule_ui.py` / `check_agent_chat_ui.py` 通过。iOS 原生 v3 已由 GitHub Actions 编译并通过 25 项 XCTest（run `50021659712`；IPA 在 `%USERPROFILE%\Downloads\StudyInbox-v3-unsigned.ipa`）；v3 真机待用户复验；workflow 在分支 `work/ios/20261217-ci`（PAT 已加 workflow，12-20 到期）；Android v3 已合 main（APK `%USERPROFILE%\Downloads\StudyInbox-Android-v3.apk`），真机用户明确忽略。
 
 ## 硬规则
 
