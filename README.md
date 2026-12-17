@@ -57,7 +57,9 @@ start.cmd
 - `/api/agent/v2`（全量接口：课表/课程/作业与考试任务/忽略与课表指纹/永久屏蔽/学期设置；默认 `dry_run` 预演、跨资源单事务原子写入、持久化 `revision` 乐观锁与非回环 Token 鉴权；成绩/网课进度/凭据严格只读）：见 [`docs/agent-api-v2.md`](docs/agent-api-v2.md)；
 - 命令行工具 [`scripts/study-inbox-agent.py`](scripts/study-inbox-agent.py) 与 Skill [`docs/skills/study-inbox-editor/SKILL.md`](docs/skills/study-inbox-editor/SKILL.md)（已装到本机 skills）。
 
-手机↔电脑任务同步（Android **B** 方案）见 [`docs/device-sync.md`](docs/device-sync.md) 与规格 [`docs/android-local-sync.md`](docs/android-local-sync.md)；Android 端 B 版已合入 main（App 内登录/手机适配器/本地库，单元测试与 APK 构建通过，**未真机验收**）。
+手机↔电脑任务同步（Android **B** 方案）见 [`docs/device-sync.md`](docs/device-sync.md) 与规格 [`docs/android-local-sync.md`](docs/android-local-sync.md)；Android 端 B 版已合入 main（App 内登录/手机适配器/本地库，单元测试与 APK 构建通过；**模拟器验收进行中**：四页/本地库/双向同步已验，4 项缺陷修复后复验，未真机），详见 [`docs/进展.md`](docs/进展.md)。
+
+成绩页另提供只读接口 `GET /api/academic-summary`：教务官方平均学分绩点（GPA）与已获/要求/未获学分，来自教务「学生学业情况查询」页面；页面不自行计算累计绩点。
 
 ## 手动启动（开发用）
 
@@ -140,4 +142,4 @@ samples/      合成样例（不含真实数据）
 
 ## 测试
 
-2026-12-17 主会话复核全量 `pytest tests -q` 为 `356 passed, 1 skipped`（共 357 项，见 `docs/进展.md`）。同日更早一次曾记成 `306 passed, 1 skipped`。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。本次 Windows 打包没有重跑 pytest。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)。
+2026-12-17 主会话复核全量 `pytest tests -q` 为 `372 passed, 1 skipped`（共 373 项，见 `docs/进展.md`；合入教务官方 GPA/学分汇总后）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)。
