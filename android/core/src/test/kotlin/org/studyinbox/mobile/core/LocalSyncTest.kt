@@ -179,6 +179,11 @@ class LocalSyncTest {
 
     @Test
     fun sessionReadyUsesCookiesOrHome() {
+        val login = "https://www.yuketang.cn/web"
+        assertEquals(login, PlatformCatalog.get("yuketang")?.loginUrl)
+        assertFalse(PlatformCatalog.sessionReady("yuketang", login, ""))
+        assertTrue(PlatformCatalog.sessionReady("yuketang", login, "sessionid=abc"))
+        assertTrue(PlatformCatalog.sessionReady("yuketang", "https://www.yuketang.cn/v2/web/index", ""))
         assertTrue(PlatformCatalog.sessionReady("yuketang", "https://www.yuketang.cn/", "sessionid=abc"))
         assertTrue(PlatformCatalog.sessionReady("jw", "https://jwglxt.zstu.edu.cn/jwglxt/xtgl/index_initMenu.html?jsdm=xs", "JSESSIONID=1"))
         assertFalse(PlatformCatalog.sessionReady("jw", "https://sso.zstu.edu.cn/login", "JSESSIONID=1"))

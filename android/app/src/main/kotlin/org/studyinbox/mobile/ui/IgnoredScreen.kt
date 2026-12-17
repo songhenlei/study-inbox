@@ -13,7 +13,10 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -27,6 +30,7 @@ import org.studyinbox.mobile.core.sourceLabel
 fun IgnoredScreen(
     state: AppState,
     onRestore: (IgnoredEntry) -> Unit,
+    onDelete: (String) -> Unit,
     onRetry: () -> Unit,
 ) {
     when {
@@ -50,14 +54,15 @@ fun IgnoredScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(state.ignored, key = { it.kind + ":" + it.ref }) { entry ->
-                IgnoredCard(entry, !state.busy, onRestore)
+                IgnoredCard(entry, !state.busy, onRestore, onDelete)
             }
         }
     }
 }
 
 @Composable
-private fun IgnoredCard(entry: IgnoredEntry, enabled: Boolean, onRestore: (IgnoredEntry) -> Unit) {
+private fun IgnoredCard(entry: IgnoredEntry, enabled: Boolean, onRestore: (IgnoredEntry) -> Unit, onDelete: (String) -> Unit) {
+    var confirm by rememberSaveable { mutableStateOf(false) }
     val course = entry.courseParts()
     val title = when (entry.kind) {
         "task" -> entry.title?.takeIf { it.isNotBlank() } ?: "事务 ${entry.ref}"
@@ -81,8 +86,24 @@ private fun IgnoredCard(entry: IgnoredEntry, enabled: Boolean, onRestore: (Ignor
                 entry.createdAt?.let { Text("忽略于 ${clockText(it)}", style = MaterialTheme.typography.bodySmall) }
             }
             if (entry.kind == "task" || entry.kind == "course") {
-                OutlinedButton(onClick = { onRestore(entry) }, enabled = enabled) { Text("恢复") }
+                Column {
+                    OutlinedButton(onClick = { onRestore(entry) }, enabled = enabled) { Text("恢复") }
+                    if (entry.kind == "task") {
+                        TextButton(onClick = { confirm = true }, enabled = enabled) { Text("删除") }
+                    }
+                }
             }
         }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("彻底删除？") },
+            text = { Text("删除后，这条记录不会再出现在同步结果里。") },
+            confirmButton = {
+                TextButton(onClick = { confirm = false; onDelete(entry.ref) }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
+        )
     }
 }

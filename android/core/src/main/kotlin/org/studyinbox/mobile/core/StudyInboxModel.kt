@@ -51,6 +51,7 @@ data class AppState(
     val agentTokenSet: Boolean = false,
     val agentToken: String = "",
     val localTaskCount: Int = 0,
+    val localRevision: Long = 0,
     val pendingOpCount: Int = 0,
     val deviceId: String = "",
 ) {

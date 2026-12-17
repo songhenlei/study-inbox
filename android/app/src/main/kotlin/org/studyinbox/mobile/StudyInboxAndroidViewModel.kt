@@ -4,6 +4,12 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.ByteArrayOutputStream
+import org.studyinbox.mobile.core.ApiErrorKind
+import org.studyinbox.mobile.core.ApiException
+import org.studyinbox.mobile.core.PC_ADDRESS_REQUIRED
+import org.studyinbox.mobile.core.TIMETABLE_PDF_LIMIT
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,14 +82,63 @@ class StudyInboxAndroidViewModel(app: Application) : AndroidViewModel(app) {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                val message = error.message ?: "无法读取电脑总览"
-                _overview.value = _overview.value.copy(loading = false, online = false,
-                    error = if (written) "电脑已保存，刷新失败：$message" else message)
+                val message = error.message ?: "无法刷新数据"
+                val rejectedWrite = write != null && !written && error is ApiException &&
+                    error.kind != ApiErrorKind.NETWORK
+                _overview.value = _overview.value.copy(
+                    loading = false,
+                    online = rejectedWrite && _overview.value.online,
+                    error = if (written) "电脑已保存，刷新失败：$message" else message,
+                )
                 complete(written)
             }
             val latest = model.state.value
             if (latest.baseUrl != address || latest.agentToken != connection.agentToken) refreshOverview()
         }
+    }
+
+    fun importTimetable(uri: Uri) {
+        if (model.state.value.baseUrl.isBlank()) {
+            model.showNotice(PC_ADDRESS_REQUIRED)
+            return
+        }
+        var imported: Int? = null
+        overviewAction(write = {
+            val (name, bytes) = readTimetablePdf(uri)
+            imported = importTimetable(name, bytes)
+        }) { saved ->
+            val message = if (saved) "已导入 $imported 条课程" else null
+            model.showNotice(listOfNotNull(message, _overview.value.error).joinToString("\n"))
+        }
+    }
+
+    private fun readTimetablePdf(uri: Uri): Pair<String, ByteArray> {
+        val resolver = getApplication<Application>().contentResolver
+        val name = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "日程表.pdf"
+        val bytes = try {
+            checkNotNull(resolver.openInputStream(uri)).use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (out.size() + count > TIMETABLE_PDF_LIMIT) {
+                        throw ApiException(ApiErrorKind.CONFIG, "PDF 不能超过 10 MB")
+                    }
+                    out.write(buffer, 0, count)
+                }
+                out.toByteArray()
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: Exception) {
+            throw ApiException(ApiErrorKind.CONFIG, "无法读取所选 PDF，请重新选择文件", cause = error)
+        }
+        return name to bytes
     }
 
     fun fetchCalendar(ready: (Boolean) -> Unit) = launch {
@@ -181,7 +236,10 @@ class StudyInboxAndroidViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshTasks(fromPull: Boolean = false) = launch { model.refreshTasks(fromPull) }
     fun refreshPlatforms() = model.refreshPlatforms()
     fun refreshIgnored() = model.refreshIgnored()
-    fun syncAll() = launch { model.syncAll() }
+    fun syncAll() = launch {
+        model.syncAll()
+        if (model.state.value.baseUrl.isNotBlank()) refreshOverview()
+    }
     fun syncPlatform(platform: String) = launch { model.syncPlatform(platform) }
     fun setQuery(query: TaskQuery) = model.setQuery(query)
     fun selectTask(id: String?) = model.selectTask(id)
@@ -191,6 +249,7 @@ class StudyInboxAndroidViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onLoginFinished(platform: String) {
         model.onLoginFinished(platform)
+        syncPlatform(platform)
     }
 
     fun clearLogin(platform: String) {

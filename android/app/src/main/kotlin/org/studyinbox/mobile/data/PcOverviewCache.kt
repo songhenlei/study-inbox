@@ -28,7 +28,7 @@ class PcOverviewCache(context: Context) {
             put("fetched_at", overview.fetchedAt)
             put("data", overview.payload)
         }.toString().toByteArray(Charsets.UTF_8)
-        require(bytes.size <= 8 * 1024 * 1024) { "电脑总览超过缓存上限（8 MiB）" }
+        require(bytes.size <= 8 * 1024 * 1024) { "电脑返回的数据太大，无法保存到手机" }
         val output = file.startWrite()
         try {
             output.write(bytes)
