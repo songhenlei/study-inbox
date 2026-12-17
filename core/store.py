@@ -34,7 +34,7 @@ TASK_SOURCES = frozenset({'chaoxing', 'yiban', 'yuketang', 'jw', 'mooc', 'manual
 TASK_URL_KINDS = frozenset({'detail', 'course', 'notice', 'none'})
 TASK_WRITABLE_SET = frozenset({'title', 'type', 'course', 'start_at', 'due_at', 'due_date_hint', 'status', 'url', 'url_kind'})
 TASK_MATCH_SET = frozenset({'source', 'type', 'title', 'course', 'native_id'})
-IGNORE_KINDS = frozenset({'task', 'course', 'timetable'})
+IGNORE_KINDS = frozenset({'task', 'course', 'timetable', 'score'})
 DELETED_KINDS = frozenset({'task', 'course'})
 TIMETABLE_COLUMNS = ', '.join((*TIMETABLE_FIELDS, 'source', 'updated_at'))
 TIMETABLE_INSERT = (
@@ -2009,7 +2009,7 @@ class Store:
 
         visible_tasks = len(self.list())
         online_courses, _ = self.list_online_courses()
-        ignored_by_kind = {'task': 0, 'course': 0, 'timetable': 0}
+        ignored_by_kind = {'task': 0, 'course': 0, 'timetable': 0, 'score': 0}
         for r in ignored_rows:
             if r['kind'] in ignored_by_kind:
                 ignored_by_kind[r['kind']] += 1
@@ -2190,6 +2190,22 @@ class Store:
         course = op.get('course')
         kind = op.get('kind')
         ref = op.get('ref')
+
+        if kind == 'score' and kind in allowed_kinds:
+            field = 'ref'
+            if source is not None or course is not None:
+                if ref is not None:
+                    raise AgentValidationError('invalid_request', '使用 source/course 时不要同时传 ref', index=index)
+                field = 'source' if source != 'jw' else 'course'
+            elif isinstance(ref, str):
+                source, _, course = ref.partition('|')
+            if task_id is not None:
+                raise AgentValidationError('invalid_request', 'kind=score 不支持 task_id', index=index)
+            if (source != 'jw' or not isinstance(course, str) or not course.strip()
+                    or re.search(r'[\x00\ud800-\udfff]', course)):
+                raise AgentValidationError('validation_error', '忽略成绩需要教务来源 jw 和课程名',
+                                           index=index, extra={'field': field})
+            return 'score', f'jw|{course.strip()}'
 
         if task_id is not None:
             if kind not in (None, 'task') or ref is not None or source is not None or course is not None:

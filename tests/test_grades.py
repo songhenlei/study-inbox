@@ -89,7 +89,7 @@ def test_grade_endpoints_only_return_jw(api, db):
     agent = client.get('/api/agent/v2/grades')
     assert agent.status_code == 200
     assert agent.json()['count'] == 1
-    assert agent.json()['grades'] == [grade]
+    assert agent.json()['grades'] == [dict(grade, ignored=False)]
     assert len(db.list_scores()) == 2
 
 
