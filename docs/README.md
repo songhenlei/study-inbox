@@ -20,7 +20,7 @@
 | [android-local-sync.md](android-local-sync.md) | B 方案规格：Android 手机适配器 + 本地库 + 双向同步 | 🚧 |
 | [skills/study-inbox-editor/SKILL.md](skills/study-inbox-editor/SKILL.md) | Study Inbox Agent Skill 草案（操作流程、红线与 CLI 示例） | ⭐ |
 | [ios-web.md](ios-web.md) | iOS Safari / 添加到主屏幕的网页端计划 | 🚧 |
-| [Agent页与日程表-spec.md](Agent页与日程表-spec.md) | 第三阶段：Agent 菜单页（Rust 后端 + 逻辑沙箱 + OpenAI 兼容）与日程表（真实时钟轴/日程/考试块）实现规格 | 🚧 |
+| [Agent页与日程表-spec.md](Agent页与日程表-spec.md) | 第三阶段：Agent 菜单页（Rust 后端 + 逻辑沙箱 + OpenAI 兼容）与日程表（真实时钟轴/日程/考试块）实现规格（已实现） | ⭐ |
 | [decisions.md](decisions.md) | 架构与范围决策记录（ADR） | ⭐ |
 
 ## 平台与接口

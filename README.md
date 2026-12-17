@@ -138,8 +138,10 @@ tests/        pytest。当前测试数与证据见 docs/进展.md 顶部
 samples/      合成样例（不含真实数据）
 ```
 
-侧栏页面：作业、考试、网课、课表、课程成绩、已忽略、设置。筛选是全部 / 未完成 / 7 天内；历史开关作业页显示「显示已完成」、考试页显示「显示已考完」，状态共用。没有「待确认」筛选，也没有卡片上的「完成」按钮。
+侧栏页面：作业、考试、网课、**日程表**（原「课表」）、课程成绩、已忽略、设置、**Agent**。筛选是全部 / 未完成 / 7 天内；历史开关作业页显示「显示已完成」、考试页显示「显示已考完」，状态共用。没有「待确认」筛选，也没有卡片上的「完成」按钮。
+
+**日程表**：7 天 × 06:00–24:00 真实时钟轴，课程按节次换算成时间；可新建/编辑/删除日程，拖动改开始时间（时长不变）、底部手柄改结束时间（最短 1 分钟），也可跨天；有起止时间的固定考试只读显示在对应时间。**Agent 页**：填自己的 OpenAI 兼容 base URL / model / key，让模型根据你给的信息、通知链接、文件等修改日程表/课表——只通过本应用的 Agent 接口改数据、先预览后确认，key 只存本机 `.cache/assistant-config.json`、不回显；详见 [`docs/agent-assistant.md`](docs/agent-assistant.md)。
 
 ## 测试
 
-2026-12-17 主会话复核全量 `pytest tests -q` 为 `374 passed, 1 skipped`（共 375 项，见 `docs/进展.md`；合入教务官方 GPA/学分汇总后）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)。
+2026-12-17 主会话复核全量 `pytest tests -q` 为 `378 passed, 1 skipped`（共 379 项，见 `docs/进展.md`；合入日程表/Agent 阶段后）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)；另有 Rust `cargo test` 55 项、Android `:core:test` 43 + `:app:testDebugUnitTest` 4 项通过。
