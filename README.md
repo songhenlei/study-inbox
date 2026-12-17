@@ -81,7 +81,7 @@ python -m venv .venv
 
 1. 如果刚才已经双击过 `start.cmd`，先运行 `stop.cmd`。8789 上已有网关时，`start.cmd lan` 只会发现「已经在运行」，**不会**改成局域网监听。
 2. 运行 `.\start.cmd lan`（或先设 `STUDY_INBOX_LAN=1` 再运行 `python -m server.launch --lan`）。这是 Python 进程，绑定 `0.0.0.0:8789`，窗口会打印局域网地址。防火墙提示时只允许专用网络。
-3. iPhone 用 Safari 打开该地址，可用「添加到主屏幕」。
+3. iPhone 用 Safari 打开该地址，可用「添加到主屏幕」。安卓可以安装 `android/` 里的原生客户端，地址填 `http://<电脑 IP>:8789`，步骤见 `android/README.md`。
 4. 电脑和手机在同一个 Tailscale 账号下时，若本机能跑通 `tailscale ip -4`，窗口会多打一行 Tailscale 地址。
 
 手机端可以看作业、考试、网课、课表、成绩、已忽略，并做忽略、删除和手动导入。登录按钮在远程页面上不可用。点开原平台链接会在手机浏览器打开，不带电脑上的 cookie。「全部同步」打的是电脑上的服务。用完执行 `stop.cmd`。公网来源的写请求会被拒绝，但同一局域网里的设备能读到本机数据。iOS 网页端的真机验收清单和 PWA 待办见 [`docs/ios-web.md`](docs/ios-web.md)（**尚未在真机 Safari 验收**）。
@@ -130,7 +130,7 @@ core/         归一化 schema、SQLite、粘贴解析、课表
 server/       FastAPI：任务、同步、登录、课表、成绩、网课、忽略/删除、导出
 web/          单页前端（无构建、无 CDN）
 rust-core/    8789 网关。bin/study-inbox-gateway.exe 已入库
-android/      WebView 调试工程。APK 不在 git 里
+android/      原生 Kotlin 客户端（Jetpack Compose），对接本机 HTTP API。说明见 `android/README.md`。APK 不在 git 里
 docs/         决策、接口、启动说明、答辩材料
 tests/        pytest。当前测试数与证据见 docs/进展.md 顶部
 samples/      合成样例（不含真实数据）

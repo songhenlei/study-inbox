@@ -1,0 +1,75 @@
+# 学习收件箱 · 安卓客户端（B 版）
+
+手机自己登录五个平台，只读同步作业、考试和通知，写入本机 SQLite。不连电脑也能看收件箱、改完成状态、忽略和删除。电脑是可选的共享中转：给电脑浏览器和 iOS 网页看同一份任务。默认数据源是本地库，不是电脑上的 `/api/tasks`。
+
+包名 `org.studyinbox.mobile`，`versionName` 0.3.0，最低 Android 9（API 28）。
+
+## 手机上的用法
+
+1. 打开「平台」。每个平台点「登录」，在应用自己的 WebView 里登录一次。登录态是系统 `CookieManager` 里这个应用的 cookie，不读取官方 App，也不需要 root。
+2. 点「同步已登录的平台」，或下拉收件箱。应用用本机 cookie 拉取任务，按与电脑相同的 ID、去重、完成保留和清理规则写入本地库，然后刷新列表。
+3. 应用回到前台时只重新读本地库，不会每次都打平台。进程启动时，如果已有登录平台，会再同步一次。系统还会注册一个至少 15 分钟一次的 WorkManager 任务（需要网络），唯一名称 `study-inbox-local-sync`。
+4. 「清除登录」会清掉该平台相关域名的 cookie，并记一条本地退出标记。平台返回需要重新登录时，卡片上显示 `needs_reauth`。教务连不上校园网或零信任时显示 `needs_vpn`，旧任务保留。
+
+教务是否登录不看匿名 `JSESSIONID`，只看 WebView 是否到达 `.../jwglxt/xtgl/index_initMenu.html`。易班登录成功后会再打开一次优课「我的课群」。
+
+## 可选：推到电脑
+
+电脑上：
+
+1. 若 8789 上已有只听本机的网关，先 `stop.cmd`，再 `start.cmd lan`（绑定 `0.0.0.0:8789`）。
+2. 设置 `STUDY_INBOX_AGENT_TOKEN`。手机和电脑在同一 Wi-Fi 或同一 Tailscale。不要把 8789 暴露到公网。HTTP 没有加密。
+
+手机「设置」里保存电脑根地址（不要带 `/web/`）和 token，例如 `http://192.168.1.8:8789`。模拟器访问电脑本机用 `http://10.0.2.2:8789`。地址留空表示只用本地库。
+
+同步成功后，手机会 `POST /api/device/sync`，带上该平台的全部任务、尚未推送的状态/忽略/删除操作，以及 `claim: true`。成功时用响应替换该平台的本地任务，并清掉对应的待推送操作。失败时本地任务和操作都保留，下次再试。同一字段两边都改过时，以电脑合并后的响应为准。
+
+请求在 token 非空时同时带 `X-Study-Inbox-Agent-Token` 和 `Authorization: Bearer`。响应必须包含 `items`；缺少任务列表时手机不会把本地平台任务清空。
+
+## 本地库
+
+数据库文件是应用私有目录里的 `study_inbox.db`（SQLiteOpenHelper，无 Room）。表：
+
+| 表 | 内容 |
+|---|---|
+| `tasks` | 与电脑 `FIELDS` 相同的任务列 |
+| `ignored` | 任务级忽略（v1 不同步课程级忽略） |
+| `deleted` | 任务级彻底删除，同步时不再复活 |
+| `meta` | 各平台同步状态、电脑 revision |
+| `pending_ops` | 还没成功推到电脑的 status / ignore / unignore / delete |
+
+任务 ID：有 `native_id` 时是 `平台:native_id`；否则对 Python `json.dumps([source, title, course, type])`（`ensure_ascii`，分隔符 `", "`）做 SHA1，取前 12 位十六进制。已确认完成（`status=done` 且有 `confirmed_at`）不会被下一次平台快照改回未完成。已完成且截止已过的作业/通知会清掉，已忽略的保留。考试在结束满 7 天后清掉。学习通和雨课堂标题里的章节测验、练习、测试会丢掉；标题含作业、实验、报告、论文、设计、汇报的保留。
+
+## 五个平台实际抓什么
+
+| 平台 | 登录后读取 | 上限 | 这一版做不到 |
+|---|---|---|---|
+| 易班优课 | 已加入课群的作业和考试 | 30 个课群，每群最多 40 份作业详情 | 不读课表 |
+| 雨课堂 | 课程列表、待办、即将考试 | 12 个班级 | 课程行若进入任务表，只作为任务，不是课表功能 |
+| 教务 | 当前猜测学期的考试；成绩只用来判断考试是否已考完 | 一个学期：8 月及以后是当年 3，否则是上一年 12 | 成绩和课表不入库、不同步 |
+| 中国大学 MOOC | 已学课程里的考试 | 4 页课程、12 门课 | 章节视频和测验进度不在 v1 |
+| 学习通 | 课程、作业列表、考试列表 | 12 门课 | 缺 `workEnc` 时再用 WebView 取页面；旧课拿不到 enc 时该课没有作业列表。未在真机上对过页面 |
+
+学习通优先走 HTTP。解析逻辑在 `android/core` 的 `PlatformParsers.kt`，抓取在 `AndroidPlatformFetcher`。没有 Playwright。
+
+## 不在这一版
+
+课表、成绩单、网课进度、学期设置、课程级忽略/删除、手工添加的任务。设置页和平台页会直接说明这些没有同步。打开任务链接用系统浏览器，WebView 里的 cookie 不会带过去。
+
+## 在这台开发机上编译
+
+工具链在主仓库，不在这个 worktree 里：
+
+```powershell
+$env:JAVA_HOME='<repo>\android\.gradle\tools\jdk17'
+$env:ANDROID_HOME='<repo>\android\.gradle\tools\sdk'
+$env:GRADLE_USER_HOME='<repo>\android\.gradle\home\.gradle'
+cd <repo>-android-b\android
+& '<repo>\android\.gradle\tools\gradle-8.9\bin\gradle.bat' :core:test :app:assembleDebug
+```
+
+Debug APK 在 `android/app/build/outputs/apk/debug/app-debug.apk`。明文 HTTP 仍由 `network_security_config.xml` 允许，只用于连自己的电脑。
+
+## 本次实际跑过的检查
+
+构建结果见同一次提交说明和 `<repo-external-tmp>\sync-probe\IMPL-BY.md`。没有真机或模拟器，没有用真实账号登录任何平台。

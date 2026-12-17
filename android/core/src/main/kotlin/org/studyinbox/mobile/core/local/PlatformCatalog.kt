@@ -1,0 +1,91 @@
+package org.studyinbox.mobile.core.local
+
+/** 五个平台的登录入口和会话判据，与 `adapters/login.py` 对齐。 */
+data class PlatformSpec(
+    val id: String,
+    val label: String,
+    val loginUrl: String,
+    val homePrefix: String,
+    val cookieNames: Set<String>,
+    val cookieUrls: List<String>,
+    val extraUrls: List<String> = emptyList(),
+)
+
+object PlatformCatalog {
+    const val DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+
+    val ALL: List<PlatformSpec> = listOf(
+        PlatformSpec(
+            id = "yiban",
+            label = "易班优课",
+            loginUrl = "https://www.yiban.cn/login",
+            homePrefix = "https://www.yiban.cn/",
+            cookieNames = setOf("yiban_uid", "YBUID"),
+            cookieUrls = listOf("https://www.yiban.cn/", "https://www.yooc.me/"),
+            extraUrls = listOf("https://www.yooc.me/dashboard/mygroup"),
+        ),
+        PlatformSpec(
+            id = "yuketang",
+            label = "雨课堂",
+            loginUrl = "https://www.yuketang.cn/",
+            homePrefix = "https://www.yuketang.cn/v2/web/index",
+            cookieNames = setOf("sessionid"),
+            cookieUrls = listOf("https://www.yuketang.cn/"),
+        ),
+        PlatformSpec(
+            id = "jw",
+            label = "教务",
+            loginUrl = "https://jwglxt.zstu.edu.cn/sso/jasiglogin",
+            homePrefix = "https://jwglxt.zstu.edu.cn/jwglxt/xtgl/index_initMenu.html",
+            cookieNames = emptySet(),
+            cookieUrls = listOf("https://jwglxt.zstu.edu.cn/", "https://sso.zstu.edu.cn/"),
+        ),
+        PlatformSpec(
+            id = "mooc",
+            label = "中国大学MOOC",
+            loginUrl = "https://www.icourse163.org/member/login.htm",
+            homePrefix = "",
+            cookieNames = setOf("STUDY_SESS", "STUDY_INFO", "P_INFO"),
+            cookieUrls = listOf("https://www.icourse163.org/"),
+        ),
+        PlatformSpec(
+            id = "chaoxing",
+            label = "学习通",
+            loginUrl = "https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com",
+            homePrefix = "https://i.chaoxing.com/base",
+            cookieNames = setOf("_uid", "uf"),
+            cookieUrls = listOf(
+                "https://i.chaoxing.com/",
+                "https://mooc1.chaoxing.com/",
+                "https://mooc1-api.chaoxing.com/",
+                "https://passport2.chaoxing.com/",
+            ),
+        ),
+    )
+
+    fun get(id: String): PlatformSpec? = ALL.firstOrNull { it.id == id }
+
+    fun sessionReady(platform: String, url: String, cookieHeader: String): Boolean {
+        val spec = get(platform) ?: return false
+        if (cookieHeaderHas(cookieHeader, spec.cookieNames)) return true
+        if (spec.homePrefix.isNotEmpty() && url.startsWith(spec.homePrefix)) return true
+        if (platform == "yiban" && (url.startsWith("https://www.yooc.me/group/") || url.startsWith("https://www.yooc.me/dashboard"))) {
+            return true
+        }
+        return false
+    }
+
+    fun cookieHeaderHas(header: String, names: Set<String>): Boolean {
+        if (names.isEmpty() || header.isBlank()) return false
+        val present = header.split(';').map { it.substringBefore('=').trim() }.toSet()
+        return names.any { it in present }
+    }
+
+    fun cookieValue(header: String, name: String): String? =
+        header.split(';')
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("$name=") }
+            ?.substringAfter('=')
+            ?.takeIf { it.isNotEmpty() }
+}
