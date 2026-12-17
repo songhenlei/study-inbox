@@ -359,6 +359,18 @@ def academic_summary(response: Response):
     }
 
 
+@app.get('/api/innovation-credits')
+def innovation_credits(response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    snapshot = store.list_innovation()
+    state = sync_state.get('jw', {}).get('state')
+    if state in ('needs_reauth', 'needs_vpn', 'error'):
+        snapshot['status'] = state
+    if snapshot['status'] == 'needs_reauth' and _sync_cookie_path(ADAPTERS['jw']) is None:
+        snapshot['status'] = 'idle'
+    return {'source': 'jw', **snapshot}
+
+
 @app.get('/api/online-courses')
 def online_courses():
     def _build():
@@ -780,12 +792,16 @@ def sync_platform(platform: str):
     return result
 
 
-def _sync_platform_data(platform, cfg):
+def _sync_cookie_path(cfg):
     candidates = [
         Path(os.environ.get('STUDY_INBOX_COOKIES', '')),
         ROOT / cfg['cookies'],
     ]
-    cookies = next((p for p in candidates if str(p) and p.is_file()), None)
+    return next((p for p in candidates if str(p) and p.is_file()), None)
+
+
+def _sync_platform_data(platform, cfg):
+    cookies = _sync_cookie_path(cfg)
     if cookies is None:
         raise HTTPException(400, f'{cfg["label"]}尚未连接，请点击该平台的「登录」，登录成功后会自动同步。')
     tmp = ROOT / '.cache' / 'tmp'
@@ -825,9 +841,24 @@ def _sync_platform_data(platform, cfg):
         timetable_rows = None
         calendar_data = None
         academic_summary_data = None
+        innovation_data = None
         if isinstance(rows, dict):
             if platform == 'jw':
                 academic_summary_data = rows.get('academic_summary')
+                if 'innovation_complete' in rows:
+                    raw_innovation = rows.get('innovation')
+                    complete = (
+                        rows['innovation_complete'] is True
+                        and isinstance(raw_innovation, list)
+                        and all(isinstance(row, dict) for row in raw_innovation)
+                    )
+                    status = rows.get('innovation_status')
+                    innovation_data = {
+                        'rows': raw_innovation if complete else [],
+                        'complete': complete,
+                        'fetched_at': rows.get('innovation_fetched_at'),
+                        'status': status if status in ('needs_reauth', 'needs_vpn') else 'error',
+                    }
             scores = rows.get('scores')
             scores_complete = rows.get('scores_complete', True) is True
             raw_online = rows.get('online_courses')
@@ -854,6 +885,7 @@ def _sync_platform_data(platform, cfg):
                 or isinstance(raw_online, list)
                 or isinstance(raw_tt, list)
                 or isinstance(raw_cal, dict)
+                or innovation_data is not None
             )
             rows = rows.get('tasks', [] if has_side_payload else None)
         if not isinstance(rows, list):
@@ -892,6 +924,8 @@ def _sync_platform_data(platform, cfg):
             store.set_calendar(calendar_data)
         if academic_summary_data is not None:
             store.save_academic_summary(platform, academic_summary_data)
+        if innovation_data is not None:
+            store.replace_innovation(platform, **innovation_data)
     except ValueError:
         raise HTTPException(502, '适配器输出无效') from None
     except sqlite3.Error:

@@ -1556,6 +1556,36 @@ body.tab-course .view-switch {
   height: 8px;
   accent-color: var(--blue);
 }
+.innovation-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.innovation-table th,
+.innovation-table td {
+  padding: 8px 4px;
+  text-align: left;
+  border-bottom: 1px solid var(--separator);
+}
+.innovation-table th:first-child {
+  width: 34%;
+}
+.innovation-table th {
+  color: var(--secondary);
+}
+.innovation-notice {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.innovation-meta {
+  display: grid;
+  gap: 4px;
+}
+.innovation-meta a {
+  justify-self: start;
+  color: var(--blue);
+}
 .grade-card .card-body {
   min-width: 0;
   overflow-wrap: anywhere;

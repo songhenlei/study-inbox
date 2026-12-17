@@ -6,11 +6,13 @@
     （凭据从环境变量 `ZSTU_JW_USER` / `ZSTU_JW_PASS` 或 `--username` / `--password` 读取，不落盘密码；遇验证码立刻报 `NEEDS_REAUTH` 退出）
 - 同步（只读）：
   - `python adapters/jw.py --cookies .cache/jw-cookies.json --out out.json`
-  - 走 `adapters/zstu_net.py` 公网 IP 直连（免 VPN，不走代理），拉取：
+  - 沿用校园网/aTrust 的教务会话（不走环境代理），拉取：
     1. 个人课表（`POST /jwglxt/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N2151`）
     2. 考试安排（`POST /jwglxt/kwgl/kscx_cxXsksxxIndex.html?doType=query&gnmkdm=N358105`）
     3. 课程成绩（`POST /jwglxt/cjcx/cjcx_cxXsgrcj.html?doType=query&gnmkdm=N305005`）
     4. 校历（`GET https://s.zstu.edu.cn/portal-api/homepage/schoolCalendar/get`）
+    5. 学业情况汇总（`GET /jwglxt/xsxy/xsxyqk_cxXsxyqkIndex.html?gnmkdm=N105515`）
+    6. 创新创业获得学分（`POST /jwglxt/xmfzgl/xshdfzcx_cxXshdfzcxIndex.html?gnmkdm=N4780&doType=query`）
 
 只读，不选课、不提交业务表单、不进入任何考试作答页。
 """
@@ -53,6 +55,10 @@ EXAM_BATCH_API_URL = f"{JW_BASE}/jwglxt/ksglcommon/common_cxKsmcByXnxq.html?gnmk
 EXAM_SESSIONS_API_URL = f"{JW_BASE}/jwglxt/kwgl/kscx_cxKssjByKsmc.html?gnmkdm=N358105"
 SCORE_API_URL = f"{JW_BASE}/jwglxt/cjcx/cjcx_cxXsgrcj.html?doType=query&gnmkdm=N305005"
 ACADEMIC_SUMMARY_URL = f"{JW_BASE}/jwglxt/xsxy/xsxyqk_cxXsxyqkIndex.html?gnmkdm=N105515&layout=default"
+INNOVATION_API_URL = f"{JW_BASE}/jwglxt/xmfzgl/xshdfzcx_cxXshdfzcxIndex.html?gnmkdm=N4780&doType=query"
+INNOVATION_FIELDS = {"xmlbmc": "category", "zgfzyq": "required", "sjyxfz": "earned", "thfzcz": "returned"}
+INNOVATION_PAGE_SIZE = 20
+INNOVATION_MAX_PAGES = 10
 CALENDAR_API_URL = "https://s.zstu.edu.cn/portal-api/homepage/schoolCalendar/get"
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141.0 Safari/537.36"
@@ -867,6 +873,60 @@ def fetch_academic_summary(session: requests.Session, *, timeout: float = 10.0) 
     return summary
 
 
+def _innovation_page(payload: Any, page: int, expected_total: int | None) -> tuple[list[dict], int]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise ValueError("Invalid N4780 items")
+    total = payload.get("totalCount")
+    current = payload.get("currentPage")
+    if type(total) is not int or total < 0 or (expected_total is not None and total != expected_total):
+        raise ValueError("Invalid N4780 totalCount")
+    if current is not None and current != page:
+        raise ValueError("Unexpected N4780 currentPage")
+    items = payload["items"]
+    remaining = max(total - (page - 1) * INNOVATION_PAGE_SIZE, 0)
+    if len(items) != min(remaining, INNOVATION_PAGE_SIZE):
+        raise ValueError("Incomplete N4780 page")
+    rows = []
+    for item in items:
+        if not isinstance(item, dict) or not INNOVATION_FIELDS.keys() & item.keys():
+            raise ValueError("Invalid N4780 row")
+        row = {field: item.get(key) for key, field in INNOVATION_FIELDS.items()}
+        if any(
+            value is not None and (
+                type(value) not in (str, int, float) or (isinstance(value, float) and not math.isfinite(value))
+            )
+            for value in row.values()
+        ):
+            raise ValueError("Invalid N4780 field")
+        rows.append(row)
+    return rows, total
+
+
+def fetch_innovation(session: requests.Session, *, timeout: float = 10.0) -> tuple[list[dict], str]:
+    """仅返回完整的 N4780 快照；错误或分页不完整时丢弃本次结果。"""
+    rows: list[dict] = []
+    total = None
+    try:
+        for page in range(1, INNOVATION_MAX_PAGES + 1):
+            payload = _post_jw_json(session, INNOVATION_API_URL, {
+                "queryModel.showCount": str(INNOVATION_PAGE_SIZE),
+                "queryModel.currentPage": str(page),
+            }, timeout=timeout)
+            page_rows, total = _innovation_page(payload, page, total)
+            rows.extend(page_rows)
+            if len(rows) == total:
+                return rows, "ok"
+            if total > INNOVATION_MAX_PAGES * INNOVATION_PAGE_SIZE:
+                break
+    except NeedsReauthError:
+        return [], "needs_reauth"
+    except (NeedsVpnError, requests.Timeout, requests.ConnectionError):
+        return [], "needs_vpn"
+    except (requests.RequestException, RuntimeError, ValueError):
+        pass
+    return [], "error"
+
+
 def fetch_all(
     cookies_path: Path,
     *,
@@ -875,7 +935,7 @@ def fetch_all(
     session: requests.Session | None = None,
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    """只读拉取课表、考试、成绩、校历与官方学业汇总。"""
+    """只读拉取课表、考试、成绩、校历、官方学业汇总与创新创业学分。"""
     own = session is None
     if own:
         sys_ip = _system_jw_ip()
@@ -921,7 +981,16 @@ def fetch_all(
                 if isinstance(raw_exams, list) and raw_exams
                 else {}
             )
-        academic_summary = fetch_academic_summary(sess, timeout=min(timeout, 10.0))
+        summary_timeout = min(timeout, 10.0)
+        if own:
+            # 两份汇总沿用已验证/续签的 Cookie，各用独立会话并行读取。
+            with _clone_jw_session(sess) as child, ThreadPoolExecutor(max_workers=2) as pool:
+                innovation_future = pool.submit(fetch_innovation, child, timeout=summary_timeout)
+                academic_summary = fetch_academic_summary(sess, timeout=summary_timeout)
+                innovation, innovation_status = innovation_future.result()
+        else:
+            academic_summary = fetch_academic_summary(sess, timeout=summary_timeout)
+            innovation, innovation_status = fetch_innovation(sess, timeout=summary_timeout)
     except (requests.Timeout, requests.ConnectionError) as exc:
         raise NeedsVpnError(
             "NEEDS_VPN: 连接教务系统超时或网络不可达，请确认已连接校园网或开启 aTrust 零信任后重试"
@@ -944,6 +1013,10 @@ def fetch_all(
         "tasks": tasks,
         "scores": scores,
         "academic_summary": academic_summary,
+        "innovation": innovation,
+        "innovation_complete": innovation_status == "ok",
+        "innovation_status": innovation_status,
+        "innovation_fetched_at": synced_at,
         "timetable": timetable,
     }
     if calendar is not None:
