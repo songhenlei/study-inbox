@@ -75,10 +75,10 @@ fun DetailScreen(
         Fact("最近同步", clockText(task.lastSyncedAt))
         task.confirmedAt?.takeIf { it.isNotBlank() }?.let { Fact("标记完成时间", clockText(it)) }
         if (task.sourceState == "needs_reauth") {
-            Text("电脑上的登录已失效，旧记录还在。请先在电脑重新登录，再同步。", color = MaterialTheme.colorScheme.error)
+            Text("这个平台在手机上的登录已失效，旧记录还在。请到「平台」重新登录后再同步。", color = MaterialTheme.colorScheme.error)
         }
         Text(
-            "作业和通知只保存标题、课程、时间和链接，正文仍在原平台。手机浏览器打开链接时需要自己登录，电脑上的登录状态不会带过来。",
+            "作业和通知只保存标题、课程、时间和链接，正文仍在原平台。用系统浏览器打开链接时，需要该浏览器自己的登录，应用里的 WebView 登录不会带过去。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

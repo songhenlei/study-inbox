@@ -69,8 +69,8 @@ fun InboxScreen(
     ) {
         when {
             state.connection is Connection.NeedsSetup -> MessagePane(
-                title = "先连上电脑上的收件箱",
-                body = "在设置里填写电脑显示的地址，例如 http://192.168.1.8:8789。手机和电脑需要在同一个网络。",
+                title = "先准备收件箱",
+                body = "可以先到平台页登录。要和电脑共享时，再在设置里填写电脑地址。",
                 action = "去设置",
                 onAction = onSettings,
             )
@@ -86,7 +86,7 @@ fun InboxScreen(
             )
             state.tasksPhase == LoadPhase.Loading && state.tasks.isEmpty() -> MessagePane(
                 title = "正在读取收件箱",
-                body = "稍等一下，正在向电脑拉取学习事务。",
+                body = "稍等一下，正在读取手机上的学习事务。",
             )
             state.tasksPhase == LoadPhase.Failed && state.tasks.isEmpty() -> MessagePane(
                 title = "没有读到事务",
@@ -140,7 +140,7 @@ private fun TaskList(
                 MessagePane(
                     title = if (state.tasks.isEmpty()) "还没有学习事务" else "这个筛选下没有事务",
                     body = if (state.tasks.isEmpty()) {
-                        "在电脑上登录学习通、易班优课、雨课堂、教务或中国大学 MOOC，然后点右上角同步。"
+                        "到「平台」登录易班优课、雨课堂、教务、中国大学 MOOC 或学习通，然后点同步。没有电脑也能看。"
                     } else {
                         "可以改成「全部」，或打开「显示已过期」。"
                     },

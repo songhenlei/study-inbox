@@ -5,6 +5,7 @@ data class HttpRequest(
     val url: String,
     val body: String? = null,
     val timeoutMs: Long = 12_000,
+    val headers: Map<String, String> = emptyMap(),
 )
 
 data class HttpResponse(

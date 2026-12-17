@@ -24,25 +24,44 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import org.studyinbox.mobile.StudyInboxAndroidViewModel
+import org.studyinbox.mobile.login.PlatformLoginActivity
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
     val state by vm.model.state.collectAsStateWithLifecycle()
     val nav = rememberNavController()
+    val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
+    val loginLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val platform = result.data?.getStringExtra(PlatformLoginActivity.EXTRA_PLATFORM)
+        if (result.resultCode == Activity.RESULT_OK && !platform.isNullOrBlank()) vm.onLoginFinished(platform)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            vm.reloadLocal()
+        }
+    }
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route ?: "inbox"
     LaunchedEffect(state.notice) {
@@ -129,13 +148,20 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
                 )
             }
             composable("platforms") {
-                PlatformScreen(state = state, onSync = vm::syncPlatform, onSyncAll = vm::syncAll, onRetry = vm::refreshPlatforms)
+                PlatformScreen(
+                    state = state,
+                    onSync = vm::syncPlatform,
+                    onSyncAll = vm::syncAll,
+                    onLogin = { platform -> loginLauncher.launch(PlatformLoginActivity.intent(context, platform)) },
+                    onClear = vm::clearLogin,
+                    onRetry = vm::refreshPlatforms,
+                )
             }
             composable("ignored") {
                 IgnoredScreen(state = state, onRestore = vm::restore, onRetry = vm::refreshIgnored)
             }
             composable("settings") {
-                SettingsScreen(state = state, onSave = vm::submitAddress, onRetest = vm::retest)
+                SettingsScreen(state = state, onSave = vm::submitPc, onRetest = vm::retest)
             }
         }
         }

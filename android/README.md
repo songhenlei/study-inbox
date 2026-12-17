@@ -1,70 +1,75 @@
-# 学习收件箱 · 安卓原生客户端
+# 学习收件箱 · 安卓客户端（B 版）
 
-这是一个 Kotlin + Jetpack Compose 客户端，直接调用电脑上已经跑起来的学习收件箱 HTTP API。界面里没有 WebView，也不在手机上登录学习通、易班、雨课堂、教务或中国大学 MOOC。平台登录和同步仍由电脑完成，手机负责查看和做已有的写操作。
+手机自己登录五个平台，只读同步作业、考试和通知，写入本机 SQLite。不连电脑也能看收件箱、改完成状态、忽略和删除。电脑是可选的共享中转：给电脑浏览器和 iOS 网页看同一份任务。默认数据源是本地库，不是电脑上的 `/api/tasks`。
 
-包名 `org.studyinbox.mobile`，最低 Android 9（API 28）。
+包名 `org.studyinbox.mobile`，`versionName` 0.3.0，最低 Android 9（API 28）。
 
-## 电脑上先把服务开到局域网
+## 手机上的用法
 
-1. 如果 8789 上已经有只监听本机的网关，先运行 `stop.cmd`。这时候再跑 `start.cmd lan` 不会改成对外监听。
-2. 运行 `start.cmd lan`（或 `python -m server.launch --lan`）。这是绑定 `0.0.0.0:8789` 的 Python 进程，窗口会打印局域网地址。
-3. 防火墙若询问，只允许专用网络。
-4. 手机和电脑连同一个 Wi-Fi，或同一个 Tailscale 网络。不要把 8789 暴露到公网。HTTP 没有加密。
+1. 打开「平台」。每个平台点「登录」，在应用自己的 WebView 里登录一次。登录态是系统 `CookieManager` 里这个应用的 cookie，不读取官方 App，也不需要 root。
+2. 点「同步已登录的平台」，或下拉收件箱。应用用本机 cookie 拉取任务，按与电脑相同的 ID、去重、完成保留和清理规则写入本地库，然后刷新列表。
+3. 应用回到前台时只重新读本地库，不会每次都打平台。进程启动时，如果已有登录平台，会再同步一次。系统还会注册一个至少 15 分钟一次的 WorkManager 任务（需要网络），唯一名称 `study-inbox-local-sync`。
+4. 「清除登录」会清掉该平台相关域名的 cookie，并记一条本地退出标记。平台返回需要重新登录时，卡片上显示 `needs_reauth`。教务连不上校园网或零信任时显示 `needs_vpn`，旧任务保留。
 
-演示数据可以用 `start.cmd demo`，地址是 `http://127.0.0.1:8791`。手机访问演示进程时，同样要把它绑到手机能够到达的地址；默认演示只听本机。
+教务是否登录不看匿名 `JSESSIONID`，只看 WebView 是否到达 `.../jwglxt/xtgl/index_initMenu.html`。易班登录成功后会再打开一次优课「我的课群」。
 
-## 手机上填写的地址
+## 可选：推到电脑
 
-在应用「设置」里保存服务根地址，不要带 `/web/`：
+电脑上：
 
-| 场景 | 地址 |
+1. 若 8789 上已有只听本机的网关，先 `stop.cmd`，再 `start.cmd lan`（绑定 `0.0.0.0:8789`）。
+2. 设置 `STUDY_INBOX_AGENT_TOKEN`。手机和电脑在同一 Wi-Fi 或同一 Tailscale。不要把 8789 暴露到公网。HTTP 没有加密。
+
+手机「设置」里保存电脑根地址（不要带 `/web/`）和 token，例如 `http://192.168.1.8:8789`。模拟器访问电脑本机用 `http://10.0.2.2:8789`。地址留空表示只用本地库。
+
+同步成功后，手机会 `POST /api/device/sync`，带上该平台的全部任务、尚未推送的状态/忽略/删除操作，以及 `claim: true`。成功时用响应替换该平台的本地任务，并清掉对应的待推送操作。失败时本地任务和操作都保留，下次再试。同一字段两边都改过时，以电脑合并后的响应为准。
+
+请求在 token 非空时同时带 `X-Study-Inbox-Agent-Token` 和 `Authorization: Bearer`。响应必须包含 `items`；缺少任务列表时手机不会把本地平台任务清空。
+
+## 本地库
+
+数据库文件是应用私有目录里的 `study_inbox.db`（SQLiteOpenHelper，无 Room）。表：
+
+| 表 | 内容 |
 |---|---|
-| 同一 Wi-Fi 上的电脑 | `http://<电脑局域网 IP>:8789`，例如 `http://192.168.1.8:8789` |
-| Android 模拟器访问电脑本机 | `http://10.0.2.2:8789` |
-| Tailscale | 窗口打印的 `http://100.x.x.x:8789`，或 `https://<名字>.ts.net:8789` |
+| `tasks` | 与电脑 `FIELDS` 相同的任务列 |
+| `ignored` | 任务级忽略（v1 不同步课程级忽略） |
+| `deleted` | 任务级彻底删除，同步时不再复活 |
+| `meta` | 各平台同步状态、电脑 revision |
+| `pending_ops` | 还没成功推到电脑的 status / ignore / unignore / delete |
 
-点「保存并测试」。应用请求 `GET /api/health`，期望正文 `{"ok":true}`。成功后会再读 `GET /api/revision`。地址保存在本机，卸载应用后消失。
+任务 ID：有 `native_id` 时是 `平台:native_id`；否则对 Python `json.dumps([source, title, course, type])`（`ensure_ascii`，分隔符 `", "`）做 SHA1，取前 12 位十六进制。已确认完成（`status=done` 且有 `confirmed_at`）不会被下一次平台快照改回未完成。已完成且截止已过的作业/通知会清掉，已忽略的保留。考试在结束满 7 天后清掉。学习通和雨课堂标题里的章节测验、练习、测试会丢掉；标题含作业、实验、报告、论文、设计、汇报的保留。
 
-连不上时常见原因：电脑服务没开、`start.cmd` 没加 `lan`、手机和电脑不在同一网络、地址写成了手机自己的 `127.0.0.1`。应用里的提示按这几种情况分开写。
+## 五个平台实际抓什么
 
-## 应用里有什么
+| 平台 | 登录后读取 | 上限 | 这一版做不到 |
+|---|---|---|---|
+| 易班优课 | 已加入课群的作业和考试 | 30 个课群，每群最多 40 份作业详情 | 不读课表 |
+| 雨课堂 | 课程列表、待办、即将考试 | 12 个班级 | 课程行若进入任务表，只作为任务，不是课表功能 |
+| 教务 | 当前猜测学期的考试；成绩只用来判断考试是否已考完 | 一个学期：8 月及以后是当年 3，否则是上一年 12 | 成绩和课表不入库、不同步 |
+| 中国大学 MOOC | 已学课程里的考试 | 4 页课程、12 门课 | 章节视频和测验进度不在 v1 |
+| 学习通 | 课程、作业列表、考试列表 | 12 门课 | 缺 `workEnc` 时再用 WebView 取页面；旧课拿不到 enc 时该课没有作业列表。未在真机上对过页面 |
 
-- **收件箱**：`GET /api/tasks`。下拉或点刷新重新拉取。可以按状态（全部 / 未完成 / 已完成 / 待确认 / 7 天内）、分类（作业 / 考试 / 通知 / 课程）和平台筛选。默认「未完成」，并隐藏已过截止的作业和通知；考试到期后仍按后端规则保留。
-- **详情**：标记完成或标回未完成走 `PATCH /api/tasks/{id}`，正文 `{"status":"done"}` 或 `{"status":"todo"}`。忽略走 `POST /api/ignore`，正文 `{"task_id":"..."}`。彻底删除走 `POST /api/delete`。有 http(s) 链接时用系统浏览器打开，不内嵌网页。
-- **已忽略**：`GET /api/ignore`。恢复单条走 `DELETE /api/ignore?task_id=`，恢复整门课走 `DELETE /api/ignore?source=&course=`。
-- **平台与同步**：`GET /api/adapters` 看登录和同步状态。同步走 `POST /api/sync/{platform}`，只同步电脑上已经登录的平台。概览数字来自 `GET /api/grades`、`GET /api/online-courses`、`GET /api/timetable`，读不到就显示「—」，不当成 0。
+学习通优先走 HTTP。解析逻辑在 `android/core` 的 `PlatformParsers.kt`，抓取在 `AndroidPlatformFetcher`。没有 Playwright。
 
-手机请求不带 `Origin`。这样局域网模式下的写操作不会被服务当成外部网页拒绝。登录接口没有接到手机上，因为登录会在电脑上打开浏览器。
+## 不在这一版
 
-明文 HTTP 由 `app/src/main/res/xml/network_security_config.xml` 允许，方便连接局域网地址。只在可信网络使用。
+课表、成绩单、网课进度、学期设置、课程级忽略/删除、手工添加的任务。设置页和平台页会直接说明这些没有同步。打开任务链接用系统浏览器，WebView 里的 cookie 不会带过去。
 
 ## 在这台开发机上编译
 
-需要 JDK 17 或更高（本仓库用 JDK 21 跑过 Gradle）、Android SDK Platform 35 和 Build-Tools 35.0.0。
+工具链在主仓库，不在这个 worktree 里：
 
-```bash
-export ANDROID_HOME="$HOME/android-sdk"   # 改成你的 SDK 路径
-export JAVA_HOME="/usr/lib/jvm/java-21-openjdk-amd64"
-cd android
-./gradlew :core:test :app:assembleDebug
+```powershell
+$env:JAVA_HOME='<repo>\android\.gradle\tools\jdk17'
+$env:ANDROID_HOME='<repo>\android\.gradle\tools\sdk'
+$env:GRADLE_USER_HOME='<repo>\android\.gradle\home\.gradle'
+cd <repo>-android-b\android
+& '<repo>\android\.gradle\tools\gradle-8.9\bin\gradle.bat' :core:test :app:assembleDebug
 ```
 
-Windows 可以用 `gradlew.bat`。Android Studio 打开 `android/` 目录，Gradle JDK 选 17 或以上，同步后运行 `app`。
-
-Debug APK 在 `android/app/build/outputs/apk/debug/app-debug.apk`。用 USB 安装：
-
-```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
-
-签名是本机 debug 密钥。换电脑重新打包后，如果签名不同，需要先卸载手机上的旧包。
+Debug APK 在 `android/app/build/outputs/apk/debug/app-debug.apk`。明文 HTTP 仍由 `network_security_config.xml` 允许，只用于连自己的电脑。
 
 ## 本次实际跑过的检查
 
-2026-12-17 在 Linux 上：
-
-- `./gradlew :core:test`：27 项通过，0 失败。覆盖地址规范化、任务 JSON、适配器 / 忽略 / 同步结果解析、请求路径和正文、筛选、ViewModel 的加载、标记完成、忽略、恢复和同步。
-- `./gradlew :app:testDebugUnitTest`：应用模块没有额外的仪器测试，任务本身成功。
-- `./gradlew :app:assembleDebug`：打出 debug APK，大约 57 MB。Compose 的 debug 包没有裁剪，比原来大约 29 KB 的 WebView 壳大很多。`aapt dump badging` 看到包名 `org.studyinbox.mobile`、`versionName=0.2.0`、`minSdk=28`、`targetSdk=35`、`usesCleartextTraffic`、`networkSecurityConfig`、入口 `MainActivity`。权限是 `INTERNET`，另外还有 AndroidX 自己的内部权限。
-
-没有连接真机或模拟器，没有对真实账号或局域网服务做点击验收。安装、连上 `start.cmd lan`、下拉刷新、同步和忽略后的界面，需要在 Android Studio 或手机上再看一遍。
+构建结果见同一次提交说明和 `<repo-external-tmp>\sync-probe\IMPL-BY.md`。没有真机或模拟器，没有用真实账号登录任何平台。

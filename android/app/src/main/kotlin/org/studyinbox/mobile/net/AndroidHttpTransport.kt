@@ -32,12 +32,12 @@ class AndroidHttpTransport : HttpTransport {
                 ByteArray(0).toRequestBody(null)
             else -> null
         }
-        val built = Request.Builder()
+        val builder = Request.Builder()
             .url(request.url)
             .header("Accept", "application/json")
-            .header("User-Agent", "StudyInbox-Android/0.2.0")
-            .method(request.method, body)
-            .build()
+            .header("User-Agent", "StudyInbox-Android/0.3.0")
+        request.headers.forEach { (name, value) -> builder.header(name, value) }
+        val built = builder.method(request.method, body).build()
         val call = client.newCall(built)
         call.timeout().timeout(request.timeoutMs, TimeUnit.MILLISECONDS)
         try {

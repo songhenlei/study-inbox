@@ -18,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import org.studyinbox.mobile.core.AppState
-import org.studyinbox.mobile.core.Connection
 import org.studyinbox.mobile.core.LoadPhase
 import org.studyinbox.mobile.core.PlatformAdapter
 import org.studyinbox.mobile.core.sourceLabel
@@ -29,16 +28,14 @@ fun PlatformScreen(
     state: AppState,
     onSync: (String) -> Unit,
     onSyncAll: () -> Unit,
+    onLogin: (String) -> Unit,
+    onClear: (String) -> Unit,
     onRetry: () -> Unit,
 ) {
-    if (state.baseUrl.isBlank()) {
-        MessagePane(title = "还没有服务地址", body = "先在设置里填好电脑地址，再查看平台是否已登录。")
-        return
-    }
     if (state.adaptersPhase == LoadPhase.Failed && state.adapters.isEmpty()) {
         MessagePane(
             title = "没有读到平台状态",
-            body = "请确认电脑上的服务已经启动。演示模式不会返回平台列表。",
+            body = "本地平台列表还没准备好。",
             action = "重试",
             onAction = onRetry,
         )
@@ -54,21 +51,17 @@ fun PlatformScreen(
             val unfinished = state.tasks.count { it.status != "done" }
             val exams = state.tasks.count { it.type == "exam" && it.status != "done" }
             Text("收件箱里还有 $unfinished 条未完成，其中考试 $exams 条。", style = MaterialTheme.typography.bodyLarge)
-            val overview = state.overview
             Text(
-                "成绩 ${countText(overview?.grades)} · 网课 ${countText(overview?.onlineCourses)} · 课表 ${countText(overview?.timetableEntries)}",
+                "成绩、网课进度和课表不在这一版手机同步里。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (state.connection is Connection.Online && (state.connection as Connection.Online).report.demo) {
-                Text("当前是演示服务，不会连接真实学习平台。", color = MaterialTheme.colorScheme.primary)
-            }
         }
         item {
             Button(onClick = onSyncAll, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
-                Text(if (state.sync?.running == true) "正在同步" else "全部同步")
+                Text(if (state.sync?.running == true) "正在同步" else "同步已登录的平台")
             }
             Text(
-                "同步会让电脑去拉取已登录平台的新事务。登录仍在电脑上完成。",
+                "同步会用这台手机自己的登录去读取作业、考试和通知，并写入手机本地库。配置了电脑地址后，再把结果推到电脑。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
@@ -83,13 +76,8 @@ fun PlatformScreen(
         if (state.adaptersPhase == LoadPhase.Loading && state.adapters.isEmpty()) {
             item { Text("正在读取平台状态…") }
         }
-        if (state.adapters.isEmpty() && state.adaptersPhase == LoadPhase.Ready) {
-            item {
-                Text("当前没有平台列表。演示模式不连接平台；普通模式请确认服务已启动。")
-            }
-        }
         items(state.adapters, key = { it.platform }) { adapter ->
-            AdapterCard(adapter, now, !state.busy, onSync)
+            AdapterCard(adapter, now, !state.busy, onSync, onLogin, onClear)
         }
     }
 }
@@ -100,22 +88,28 @@ private fun AdapterCard(
     now: Long,
     enabled: Boolean,
     onSync: (String) -> Unit,
+    onLogin: (String) -> Unit,
+    onClear: (String) -> Unit,
 ) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(adapter.label.ifBlank { sourceLabel(adapter.platform) }, style = MaterialTheme.typography.titleMedium)
             Text(syncStatusText(adapter, now), style = MaterialTheme.typography.bodyMedium)
-            Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onLogin(adapter.platform) }, enabled = enabled) {
+                    Text(if (adapter.loggedIn) "重新登录" else "登录")
+                }
                 OutlinedButton(
                     onClick = { onSync(adapter.platform) },
                     enabled = enabled && adapter.loggedIn,
-                ) { Text(if (adapter.loggedIn) "同步这个平台" else "未登录") }
+                ) { Text(if (adapter.loggedIn) "同步" else "未登录") }
             }
-            if (!adapter.loggedIn) {
-                Text("请先在电脑上点这个平台的「登录」。", style = MaterialTheme.typography.bodySmall)
+            if (adapter.loggedIn || adapter.sync?.state == "needs_reauth") {
+                OutlinedButton(onClick = { onClear(adapter.platform) }, enabled = enabled) { Text("清除登录") }
+            }
+            if (!adapter.loggedIn && adapter.sync?.state != "needs_reauth") {
+                Text("在本机登录一次。不能使用官方 App 或电脑上的登录状态。", style = MaterialTheme.typography.bodySmall)
             }
         }
     }
 }
-
-private fun countText(value: Int?): String = value?.toString() ?: "—"

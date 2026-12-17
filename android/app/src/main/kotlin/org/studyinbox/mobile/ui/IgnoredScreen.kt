@@ -30,17 +30,13 @@ fun IgnoredScreen(
     onRetry: () -> Unit,
 ) {
     when {
-        state.baseUrl.isBlank() -> MessagePane(
-            title = "还没有服务地址",
-            body = "连上电脑后，才能查看和恢复已忽略的事务。",
-        )
         state.ignoredPhase == LoadPhase.Loading && state.ignored.isEmpty() -> MessagePane(
             title = "正在读取已忽略",
             body = "稍等一下。",
         )
         state.ignoredPhase == LoadPhase.Failed && state.ignored.isEmpty() -> MessagePane(
             title = "没有读到已忽略列表",
-            body = state.ignoredError ?: "请确认电脑上的服务已经启动。",
+            body = state.ignoredError ?: "本地忽略列表还没准备好。",
             action = "重试",
             onAction = onRetry,
         )

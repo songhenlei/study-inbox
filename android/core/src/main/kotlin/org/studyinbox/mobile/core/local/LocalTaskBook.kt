@@ -1,0 +1,222 @@
+package org.studyinbox.mobile.core.local
+
+import org.studyinbox.mobile.core.IgnoredEntry
+import org.studyinbox.mobile.core.StudyTask
+
+data class FlagRow(val kind: String, val ref: String, val createdAt: String? = null)
+
+data class PendingOp(
+    val seq: Long = 0,
+    val platform: String,
+    val op: String,
+    val taskId: String,
+    val status: String? = null,
+    val createdAt: String,
+)
+
+class TaskTables(
+    val tasks: MutableList<StudyTask> = mutableListOf(),
+    val ignored: MutableList<FlagRow> = mutableListOf(),
+    val deleted: MutableList<FlagRow> = mutableListOf(),
+    val meta: MutableMap<String, String> = mutableMapOf(),
+    val ops: MutableList<PendingOp> = mutableListOf(),
+) {
+    fun deepCopy(): TaskTables = TaskTables(
+        tasks.map { it }.toMutableList(),
+        ignored.map { it.copy() }.toMutableList(),
+        deleted.map { it.copy() }.toMutableList(),
+        meta.toMutableMap(),
+        ops.map { it.copy() }.toMutableList(),
+    )
+}
+
+interface TaskPersistence {
+    fun load(): TaskTables
+    fun save(tables: TaskTables)
+}
+
+class MemoryPersistence(initial: TaskTables = TaskTables()) : TaskPersistence {
+    private var current = initial.deepCopy()
+
+    override fun load(): TaskTables = current.deepCopy()
+
+    override fun save(tables: TaskTables) {
+        current = tables.deepCopy()
+    }
+}
+
+/**
+ * 手机本地库。每次修改都整表读出、在内存里按电脑端规则合并、再整表写回。
+ * 任务量是课程作业规模，这样 Room 和手写 SQL 的合并语义不会分叉。
+ */
+class LocalTaskBook(private val persistence: TaskPersistence) {
+    private val gate = Any()
+
+    fun visibleTasks(): List<StudyTask> = read { tables ->
+        val hidden = hiddenKeys(tables)
+        tables.tasks.filter { task ->
+            ("task" to task.id) !in hidden && ("course" to "${task.source}|${task.course.orEmpty()}") !in hidden
+        }.inboxSorted()
+    }
+
+    fun taskCount(): Int = read { it.tasks.size }
+
+    fun platformTasks(source: String): List<StudyTask> = read { tables ->
+        tables.tasks.filter { it.source == source }
+    }
+
+    fun pendingOps(platform: String? = null): List<PendingOp> = read { tables ->
+        tables.ops.filter { platform == null || it.platform == platform }.sortedBy { it.seq }
+    }
+
+    fun pendingCount(): Int = read { it.ops.size }
+
+    fun meta(key: String): String? = read { it.meta[key] }
+
+    fun putMeta(key: String, value: String) {
+        edit { it.meta[key] = value }
+    }
+
+    fun ignoredEntries(): List<IgnoredEntry> = read { tables ->
+        val titles = tables.tasks.associate { it.id to (it.title to it.course) }
+        tables.ignored
+            .sortedByDescending { it.createdAt.orEmpty() }
+            .map { row ->
+                val (title, course) = if (row.kind == "task") titles[row.ref] ?: (null to null) else null to null
+                IgnoredEntry(kind = row.kind, ref = row.ref, createdAt = row.createdAt, title = title, course = course)
+            }
+    }
+
+    fun upsertIncoming(items: List<StudyTask>, now: String) {
+        edit { tables ->
+            val deleted = tables.deleted.map { it.kind to it.ref }.toSet()
+            for (raw in items) {
+                if (raw.source.isBlank() || raw.title.isBlank() || raw.type.isBlank()) continue
+                val prepared = TaskRules.prepare(raw, now)
+                if (TaskRules.blocked(prepared, deleted)) continue
+                if (TaskRules.dropQuizHomework(prepared)) continue
+                val index = tables.tasks.indexOfFirst { it.id == prepared.id }
+                val previous = tables.tasks.getOrNull(index)
+                val merged = TaskRules.merge(previous, prepared, now)
+                if (index >= 0) tables.tasks[index] = merged else tables.tasks += merged
+            }
+            pruneIn(tables, now)
+        }
+    }
+
+    fun prune(now: String) {
+        edit { pruneIn(it, now) }
+    }
+
+    fun setStatus(id: String, status: String, now: String): StudyTask? = edit { tables ->
+        val index = tables.tasks.indexOfFirst { it.id == id }
+        if (index < 0) return@edit null
+        val saved = TaskRules.applyStatus(tables.tasks[index], status, now)
+        tables.tasks[index] = saved
+        saved
+    }
+
+    fun ignore(kind: String, ref: String, now: String): Boolean = edit { tables ->
+        if (tables.deleted.any { it.kind == kind && it.ref == ref }) return@edit false
+        if (tables.ignored.none { it.kind == kind && it.ref == ref }) {
+            tables.ignored += FlagRow(kind, ref, now)
+        }
+        true
+    }
+
+    fun unignore(kind: String, ref: String): Int = edit { tables ->
+        val before = tables.ignored.size
+        tables.ignored.removeAll { it.kind == kind && it.ref == ref }
+        before - tables.ignored.size
+    }
+
+    fun deleteTask(id: String, now: String): Int = edit { tables ->
+        val before = tables.tasks.size
+        tables.tasks.removeAll { it.id == id }
+        tables.ignored.removeAll { it.kind == "task" && it.ref == id }
+        if (tables.deleted.none { it.kind == "task" && it.ref == id }) {
+            tables.deleted += FlagRow("task", id, now)
+        }
+        before - tables.tasks.size
+    }
+
+    fun enqueue(op: PendingOp) {
+        edit { tables ->
+            val seq = (tables.ops.maxOfOrNull { it.seq } ?: 0L) + 1L
+            tables.ops += op.copy(seq = seq)
+        }
+    }
+
+    fun clearOps(platform: String) {
+        edit { tables -> tables.ops.removeAll { it.platform == platform } }
+    }
+
+    /**
+     * 用电脑合并后的平台快照替换本地该平台任务，并套用返回的忽略/删除集合。
+     * 这一步以电脑返回为准，不再套用本地 done 保护。
+     */
+    fun replacePlatform(
+        source: String,
+        items: List<StudyTask>,
+        ignoredIds: List<String>,
+        deletedIds: List<String>,
+        now: String,
+    ) {
+        edit { tables ->
+            val oldIds = tables.tasks.filter { it.source == source }.map { it.id }.toSet()
+            tables.tasks.removeAll { it.source == source }
+            tables.ignored.removeAll { it.kind == "task" && (it.ref in oldIds || it.ref.startsWith("$source:")) }
+            tables.deleted.removeAll { it.kind == "task" && (it.ref in oldIds || it.ref.startsWith("$source:")) }
+            val deleted = deletedIds.toSet()
+            for (raw in items) {
+                if (raw.source != source || raw.id.isBlank()) continue
+                if (raw.id in deleted) continue
+                tables.tasks += TaskRules.prepare(raw, now).copy(id = raw.id)
+            }
+            for (id in ignoredIds.distinct()) {
+                if (tables.ignored.none { it.kind == "task" && it.ref == id }) {
+                    tables.ignored += FlagRow("task", id, now)
+                }
+            }
+            for (id in deletedIds.distinct()) {
+                tables.tasks.removeAll { it.id == id }
+                tables.ignored.removeAll { it.kind == "task" && it.ref == id }
+                if (tables.deleted.none { it.kind == "task" && it.ref == id }) {
+                    tables.deleted += FlagRow("task", id, now)
+                }
+            }
+        }
+    }
+
+    fun recordSync(platform: String, state: String, count: Int?, error: String?, now: String, success: Boolean) {
+        edit { tables ->
+            tables.meta["sync.$platform.state"] = state
+            tables.meta["sync.$platform.last_attempt"] = now
+            if (count != null) tables.meta["sync.$platform.count"] = count.toString()
+            if (error.isNullOrBlank()) tables.meta.remove("sync.$platform.error") else tables.meta["sync.$platform.error"] = error
+            if (success) tables.meta["sync.$platform.last_success"] = now
+        }
+    }
+
+    private fun pruneIn(tables: TaskTables, now: String) {
+        val ignoredTasks = tables.ignored.filter { it.kind == "task" }.map { it.ref }.toSet()
+        val ignoredCourses = tables.ignored.filter { it.kind == "course" }.map { it.ref }.toSet()
+        val remove = TaskRules.idsToPrune(tables.tasks, ignoredTasks, ignoredCourses, now)
+        if (remove.isNotEmpty()) tables.tasks.removeAll { it.id in remove }
+    }
+
+    private fun hiddenKeys(tables: TaskTables): Set<Pair<String, String>> =
+        (tables.ignored + tables.deleted).map { it.kind to it.ref }.toSet()
+
+    private fun <T> read(block: (TaskTables) -> T): T = synchronized(gate) { block(persistence.load()) }
+
+    private fun <T> edit(block: (TaskTables) -> T): T = synchronized(gate) {
+        val tables = persistence.load()
+        val result = block(tables)
+        persistence.save(tables)
+        result
+    }
+}
+
+private fun List<StudyTask>.inboxSorted(): List<StudyTask> =
+    sortedWith(compareBy<StudyTask> { it.dueAt == null }.thenBy { it.dueAt ?: "" }.thenBy { it.id })

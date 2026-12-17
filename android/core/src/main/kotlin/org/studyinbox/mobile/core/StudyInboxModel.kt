@@ -12,6 +12,8 @@ import kotlin.coroutines.cancellation.CancellationException
 
 sealed class Connection {
     data object NeedsSetup : Connection()
+    /** 没有配置电脑地址。收件箱只读手机本地库。 */
+    data object LocalOnly : Connection()
     data object Checking : Connection()
     data class Online(val report: ConnectionReport) : Connection()
     data class Offline(val message: String) : Connection()
@@ -46,6 +48,11 @@ data class AppState(
     val busy: Boolean = false,
     val busyTaskId: String? = null,
     val selectedId: String? = null,
+    val agentTokenSet: Boolean = false,
+    val agentToken: String = "",
+    val localTaskCount: Int = 0,
+    val pendingOpCount: Int = 0,
+    val deviceId: String = "",
 ) {
     val selected: StudyTask? get() = tasks.firstOrNull { it.id == selectedId }
     val online: Boolean get() = connection is Connection.Online
