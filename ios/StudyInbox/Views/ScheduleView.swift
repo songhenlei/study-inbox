@@ -1,0 +1,598 @@
+import SwiftUI
+import UIKit
+
+struct ScheduleView: View {
+    @ObservedObject var overview: OverviewModel
+    @AppStorage("pcAddress") private var address = ""
+    @AppStorage("pcToken") private var token = ""
+
+    private enum ActiveSheet: Identifiable {
+        case createSchedule
+        case editSchedule(ScheduleEvent)
+        case course(TimetableRow)
+        case exam(OverviewExam)
+        case share(URL)
+
+        var id: String {
+            switch self {
+            case .createSchedule: return "create"
+            case let .editSchedule(ev): return "edit-\(ev.id)"
+            case let .course(row): return "course-\(row.id)"
+            case let .exam(ex): return "exam-\(ex.id)"
+            case let .share(url): return "share-\(url.absoluteString)"
+            }
+        }
+    }
+
+    @State private var selectedWeek: Int = 1
+    @State private var initializedWeek = false
+    @State private var activeSheet: ActiveSheet?
+    @State private var exporting = false
+    @State private var alertMessage: String?
+
+    private let dayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    private let startHour = 8
+    private let endHour = 22
+    private let hourHeight: CGFloat = 56
+    private let columnWidth: CGFloat = 128
+
+    private var hasPCAddress: Bool {
+        !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var term: ResolvedTerm {
+        overview.resolvedTerm
+    }
+
+    private var currentWeekNumber: Int {
+        max(1, TermScheduleLogic.currentWeek(for: Date(), term: term))
+    }
+
+    private var weekDates: [Date] {
+        TermScheduleLogic.weekDates(week: selectedWeek, term: term)
+    }
+
+    private var blocks: [ScheduleBlock] {
+        guard let data = overview.overview else { return [] }
+        return TermScheduleLogic.blocks(
+            forWeek: selectedWeek,
+            term: term,
+            timetable: data.timetable,
+            schedule: data.schedule,
+            exams: data.exams
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            weekHeader
+            if overview.errorMessage != nil || overview.cachedAt != nil {
+                OverviewStatusBanner(overview: overview)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+            }
+            Divider()
+            contentBody
+        }
+        .navigationTitle("日程表")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    activeSheet = .createSchedule
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .disabled(!hasPCAddress || overview.writing)
+
+                Button {
+                    Task { await exportICS() }
+                } label: {
+                    if exporting {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                }
+                .disabled(!hasPCAddress || exporting)
+
+                Button {
+                    Task { await overview.refresh(address: address, token: token) }
+                } label: {
+                    if overview.loading {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .disabled(overview.loading)
+            }
+        }
+        .task {
+            if !initializedWeek {
+                selectedWeek = currentWeekNumber
+                initializedWeek = true
+            }
+            if hasPCAddress {
+                await overview.refresh(address: address, token: token)
+                selectedWeek = currentWeekNumber
+            }
+        }
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .createSchedule:
+                ScheduleEditorSheet(
+                    event: nil,
+                    defaultDate: weekDates.first ?? Date(),
+                    isOffline: overview.isOfflineCache || !hasPCAddress,
+                    onSave: { input in
+                        await overview.createSchedule(input, address: address, token: token)
+                    },
+                    onDelete: nil
+                )
+            case let .editSchedule(existing):
+                ScheduleEditorSheet(
+                    event: existing,
+                    defaultDate: weekDates.first ?? Date(),
+                    isOffline: overview.isOfflineCache || !hasPCAddress,
+                    onSave: { input in
+                        await overview.updateSchedule(id: existing.id, input, address: address, token: token)
+                    },
+                    onDelete: {
+                        await overview.deleteSchedule(id: existing.id, address: address, token: token)
+                    }
+                )
+            case let .course(course):
+                CourseDetailSheet(course: course, term: term)
+            case let .exam(exam):
+                ExamDetailSheet(exam: exam)
+            case let .share(url):
+                ActivityShareSheet(items: [url])
+            }
+        }
+        .alert("提示", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text(alertMessage ?? "")
+        }
+    }
+
+    private var weekHeader: some View {
+        HStack(spacing: 10) {
+            Button {
+                selectedWeek = max(1, selectedWeek - 1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .padding(6)
+            }
+            .disabled(selectedWeek <= 1)
+
+            VStack(spacing: 2) {
+                Text("第 \(selectedWeek) 周")
+                    .font(.headline)
+                if let first = weekDates.first, let last = weekDates.last {
+                    Text("\(shortDate(first)) – \(shortDate(last))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            if selectedWeek != currentWeekNumber {
+                Button("本周") {
+                    selectedWeek = currentWeekNumber
+                }
+                .font(.caption.weight(.medium))
+                .buttonStyle(.bordered)
+            }
+
+            Button {
+                selectedWeek = min(53, selectedWeek + 1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .padding(6)
+            }
+            .disabled(selectedWeek >= 53)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: .systemBackground))
+    }
+
+    @ViewBuilder
+    private var contentBody: some View {
+        if overview.overview == nil {
+            ContentUnavailableView {
+                Label("暂无日程数据", systemImage: "calendar")
+            } description: {
+                Text(hasPCAddress ? "下拉或点击右上角刷新，从电脑端获取课表与日程。" : "请先在「设置」中配置电脑根地址后刷新。")
+            } actions: {
+                if hasPCAddress {
+                    Button("立即刷新") {
+                        Task { await overview.refresh(address: address, token: token) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+        } else if blocks.isEmpty {
+            ScrollView {
+                ContentUnavailableView {
+                    Label("第 \(selectedWeek) 周暂无安排", systemImage: "calendar.badge.clock")
+                } description: {
+                    Text("本周没有课表课程、日程或固定时间考试。点击右上角 + 可添加日程。")
+                }
+                .padding(.top, 48)
+            }
+            .refreshable {
+                await overview.refresh(address: address, token: token)
+            }
+        } else {
+            weekGrid
+        }
+    }
+
+    private var weekGrid: some View {
+        let totalHours = endHour - startHour
+        let totalHeight = CGFloat(totalHours) * hourHeight
+        let todayKey = TermScheduleLogic.dateOnlyFormatter().string(from: Date())
+
+        return ScrollView(.vertical) {
+            HStack(alignment: .top, spacing: 0) {
+                // Left time axis
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 44)
+                    ZStack(alignment: .topLeading) {
+                        Color.clear.frame(width: 46, height: totalHeight)
+                        ForEach(startHour..<endHour, id: \.self) { hour in
+                            Text(String(format: "%02d:00", hour))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, alignment: .trailing)
+                                .offset(y: CGFloat(hour - startHour) * hourHeight - 6)
+                        }
+                    }
+                }
+
+                // Horizontally scrollable 7 day columns
+                ScrollView(.horizontal, showsIndicators: true) {
+                    HStack(alignment: .top, spacing: 4) {
+                        ForEach(0..<7, id: \.self) { index in
+                            let dayNum = index + 1
+                            let date = index < weekDates.count ? weekDates[index] : Date()
+                            let isToday = TermScheduleLogic.dateOnlyFormatter().string(from: date) == todayKey
+                            let dayBlocks = blocks.filter { $0.dayIndex == dayNum }
+
+                            VStack(spacing: 0) {
+                                // Day header
+                                VStack(spacing: 2) {
+                                    Text(dayNames[index])
+                                        .font(.caption.weight(isToday ? .bold : .medium))
+                                        .foregroundStyle(isToday ? Color.accentColor : .primary)
+                                    Text(shortDate(date))
+                                        .font(.caption2)
+                                        .foregroundStyle(isToday ? Color.accentColor : .secondary)
+                                }
+                                .frame(width: columnWidth, height: 44)
+                                .background(isToday ? Color.accentColor.opacity(0.1) : Color(uiColor: .secondarySystemGroupedBackground))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                                // Day timeline canvas
+                                ZStack(alignment: .topLeading) {
+                                    // Hour divider lines
+                                    ForEach(0..<totalHours, id: \.self) { idx in
+                                        Rectangle()
+                                            .fill(Color.secondary.opacity(0.14))
+                                            .frame(width: columnWidth, height: 0.5)
+                                            .offset(y: CGFloat(idx) * hourHeight)
+                                    }
+
+                                    ForEach(dayBlocks) { block in
+                                        blockView(block)
+                                            .offset(y: blockTopOffset(block))
+                                    }
+                                }
+                                .frame(width: columnWidth, height: totalHeight, alignment: .topLeading)
+                                .clipped()
+                            }
+                        }
+                    }
+                    .padding(.trailing, 8)
+                }
+            }
+            .padding(.bottom, 16)
+        }
+        .refreshable {
+            await overview.refresh(address: address, token: token)
+        }
+    }
+
+    private func blockTopOffset(_ block: ScheduleBlock) -> CGFloat {
+        let originMinutes = startHour * 60
+        let clampedStart = max(originMinutes, min(endHour * 60 - 20, block.startMinutes))
+        return CGFloat(clampedStart - originMinutes) / 60.0 * hourHeight
+    }
+
+    private func blockHeight(_ block: ScheduleBlock) -> CGFloat {
+        let originMinutes = startHour * 60
+        let maxMinutes = endHour * 60
+        let clampedStart = max(originMinutes, min(maxMinutes - 20, block.startMinutes))
+        let clampedEnd = max(clampedStart + 25, min(maxMinutes, block.endMinutes))
+        let raw = CGFloat(clampedEnd - clampedStart) / 60.0 * hourHeight
+        return max(44, raw - 2)
+    }
+
+    private func blockColor(_ kind: ScheduleBlockKind) -> Color {
+        switch kind {
+        case .course: return .blue
+        case .schedule: return .teal
+        case .exam: return .red
+        }
+    }
+
+    private func blockView(_ block: ScheduleBlock) -> some View {
+        let tint = blockColor(block.kind)
+        return Button {
+            switch block.kind {
+            case .course:
+                if let row = block.courseRow { activeSheet = .course(row) }
+            case .schedule:
+                if let ev = block.scheduleEvent { activeSheet = .editSchedule(ev) }
+            case .exam:
+                if let ex = block.exam { activeSheet = .exam(ex) }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(block.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+
+                if let subtitle = block.subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                if let note = block.note, !note.isEmpty {
+                    Text(note)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .padding(.top, 1)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .frame(width: columnWidth - 4, height: blockHeight(block), alignment: .topLeading)
+            .background(tint.opacity(0.14))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(tint.opacity(0.45), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 2)
+    }
+
+    private func shortDate(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TermScheduleLogic.beijingTimeZone
+        f.dateFormat = "M/d"
+        return f.string(from: date)
+    }
+
+    private func exportICS() async {
+        exporting = true
+        defer { exporting = false }
+        do {
+            let fileURL = try await overview.exportICSFile(address: address, token: token)
+            activeSheet = .share(fileURL)
+        } catch {
+            alertMessage = "导出日程失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+private struct ScheduleEditorSheet: View {
+    let event: ScheduleEvent?
+    let defaultDate: Date
+    let isOffline: Bool
+    let onSave: (ScheduleWriteInput) async -> String?
+    let onDelete: (() async -> String?)?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var startDate: Date
+    @State private var endDate: Date
+    @State private var location: String
+    @State private var note: String
+    @State private var saving = false
+    @State private var confirmDelete = false
+    @State private var errorText: String?
+
+    init(
+        event: ScheduleEvent?,
+        defaultDate: Date,
+        isOffline: Bool,
+        onSave: @escaping (ScheduleWriteInput) async -> String?,
+        onDelete: (() async -> String?)?
+    ) {
+        self.event = event
+        self.defaultDate = defaultDate
+        self.isOffline = isOffline
+        self.onSave = onSave
+        self.onDelete = onDelete
+
+        let defaultStart = TermScheduleLogic.calendar.date(bySettingHour: 9, minute: 0, second: 0, of: defaultDate) ?? Date()
+        let parsedStart = event.flatMap { TaskRules.due($0.start_at) }.flatMap { TaskRules.formatter().date(from: $0) }
+        let parsedEnd = event.flatMap { TaskRules.due($0.end_at) }.flatMap { TaskRules.formatter().date(from: $0) }
+
+        _title = State(initialValue: event?.title ?? "")
+        _startDate = State(initialValue: parsedStart ?? defaultStart)
+        _endDate = State(initialValue: parsedEnd ?? (parsedStart ?? defaultStart).addingTimeInterval(3600))
+        _location = State(initialValue: event?.location ?? "")
+        _note = State(initialValue: event?.note ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if isOffline {
+                    Section {
+                        Label("当前离线或未配置电脑地址，无法保存日程修改。", systemImage: "wifi.slash")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Section("日程信息") {
+                    TextField("标题（必填）", text: $title)
+                    DatePicker("开始时间", selection: $startDate)
+                    DatePicker("结束时间", selection: $endDate)
+                    TextField("地点（可选）", text: $location)
+                    TextField("备注（可选，会显示在日程块内）", text: $note, axis: .vertical)
+                        .lineLimit(2...5)
+                }
+
+                if let errorText {
+                    Section {
+                        Text(errorText)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                if let onDelete {
+                    Section {
+                        Button("删除日程", role: .destructive) {
+                            confirmDelete = true
+                        }
+                        .disabled(saving || isOffline)
+                        .confirmationDialog("确认删除此日程？", isPresented: $confirmDelete) {
+                            Button("删除", role: .destructive) {
+                                Task {
+                                    saving = true
+                                    let err = await onDelete()
+                                    saving = false
+                                    if let err { errorText = err } else { dismiss() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(event == nil ? "新建日程" : "编辑日程")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        Task { await save() }
+                    }
+                    .disabled(saving || isOffline)
+                }
+            }
+        }
+    }
+
+    private func save() async {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else {
+            errorText = "请填写日程标题"
+            return
+        }
+        guard endDate > startDate else {
+            errorText = "结束时间必须晚于开始时间"
+            return
+        }
+        saving = true
+        let input = ScheduleWriteInput(
+            title: trimmedTitle,
+            start_at: TaskRules.clock(startDate),
+            end_at: TaskRules.clock(endDate),
+            location: location,
+            note: note
+        )
+        let err = await onSave(input)
+        saving = false
+        if let err {
+            errorText = err
+        } else {
+            dismiss()
+        }
+    }
+}
+
+private struct CourseDetailSheet: View {
+    let course: TimetableRow
+    let term: ResolvedTerm
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("课程信息") {
+                    Text(course.name).font(.headline)
+                    if let range = TermScheduleLogic.periodTimeRange(start: course.start, end: course.end, term: term) {
+                        LabeledContent("时间", value: range.text)
+                    }
+                    LabeledContent("周次", value: course.weeks)
+                    if let room = course.room, !room.isEmpty { LabeledContent("地点", value: room) }
+                    if let teacher = course.teacher, !teacher.isEmpty { LabeledContent("教师", value: teacher) }
+                    if let credit = course.credit, !credit.isEmpty { LabeledContent("学分", value: credit) }
+                    if let kch = course.kch, !kch.isEmpty { LabeledContent("课程代码", value: kch) }
+                }
+                if let note = course.note, !note.isEmpty {
+                    Section("备注") {
+                        Text(note)
+                    }
+                }
+            }
+            .navigationTitle("课程详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct ExamDetailSheet: View {
+    let exam: OverviewExam
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("考试信息") {
+                    Text(exam.title).font(.headline)
+                    if let course = exam.course, !course.isEmpty { LabeledContent("课程", value: course) }
+                    if let start = exam.start_at { LabeledContent("开始", value: start.replacingOccurrences(of: "T", with: " ")) }
+                    if let due = exam.due_at { LabeledContent("结束/截止", value: due.replacingOccurrences(of: "T", with: " ")) }
+                    if let status = exam.status { LabeledContent("状态", value: status) }
+                    if let raw = exam.url, let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                        Link("打开原平台", destination: url)
+                    }
+                }
+            }
+            .navigationTitle("考试详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}
