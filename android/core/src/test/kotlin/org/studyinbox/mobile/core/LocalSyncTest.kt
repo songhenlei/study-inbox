@@ -213,6 +213,20 @@ class LocalSyncTest {
     }
 
     @Test
+    fun yibanLoginPageIsNotReadyUntilCookieOrRealHome() {
+        assertFalse(PlatformCatalog.sessionReady("yiban", "https://www.yiban.cn/login", ""))
+        assertFalse(PlatformCatalog.sessionReady("yiban", "https://www.yiban.cn/login?from=app", ""))
+        assertFalse(PlatformCatalog.sessionReady("yiban", "https://www.yiban.cn/login#sms", ""))
+        assertFalse(PlatformCatalog.sessionReady("yiban", "https://www.yiban.cn/login/", ""))
+        assertTrue(PlatformCatalog.sessionReady("yiban", "https://www.yiban.cn/", ""))
+        assertTrue(PlatformCatalog.sessionReady("yiban", "https://www.yiban.cn/?from=home", ""))
+        assertTrue(PlatformCatalog.sessionReady("yiban", "https://www.yooc.me/group/10759183", ""))
+        assertTrue(PlatformCatalog.sessionReady("yiban", "https://www.yooc.me/dashboard/mygroup", ""))
+        assertTrue(PlatformCatalog.sessionReady("yiban", "https://www.yiban.cn/login", "yiban_user_token=present"))
+        assertTrue(PlatformCatalog.sessionReady("yiban", "https://www.yooc.me/group/1", "sessionid=present"))
+    }
+
+    @Test
     fun deviceSyncRequestAndReplace() {
         val transport = RecordingTransport { request ->
             assertEquals("POST", request.method)

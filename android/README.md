@@ -11,7 +11,7 @@
 3. 应用回到前台时只重新读本地库，不会每次都打平台。进程启动时，如果已有登录平台，会再同步一次。系统还会注册一个至少 15 分钟一次的 WorkManager 任务（需要网络），唯一名称 `study-inbox-local-sync`。
 4. 「清除登录」会清掉该平台相关域名的 cookie，并记一条本地退出标记。平台返回需要重新登录时，卡片上显示 `needs_reauth`。教务连不上校园网或零信任时显示 `needs_vpn`，旧任务保留。
 
-教务是否登录不看匿名 `JSESSIONID`，只看 WebView 是否到达 `.../jwglxt/xtgl/index_initMenu.html`。易班是否登录看 `.yiban.cn` 的 `yiban_user_token`，或 `.yooc.me` 的 `user_token`、`sessionid`、`yiban_id`、`user_id`。登录成功后会再打开一次优课「我的课群」。清除登录会清掉这些 cookie，包括带 Domain 的那一份。
+教务是否登录不看匿名 `JSESSIONID`，只看 WebView 是否到达 `.../jwglxt/xtgl/index_initMenu.html`。易班是否登录看 `.yiban.cn` 的 `yiban_user_token`，或 `.yooc.me` 的 `user_token`、`sessionid`、`yiban_id`、`user_id`。`https://www.yiban.cn/login`（含 `?`、`#`、末尾 `/`）不算登录成功；到达 `https://www.yiban.cn/`（非 `/login`）或 `https://www.yooc.me/group/...`、`https://www.yooc.me/dashboard...` 才算。登录成功后会再打开一次优课「我的课群」。清除登录会清掉这些 cookie，包括带 Domain 的那一份。登录页保留桌面 UA，并打开宽视口、概览缩放和双指缩放。雨课堂官网把 viewport 锁在设备宽度且禁止缩放，主文档会在解析前改成按屏幕缩好的 1200 宽视口，并把「登录网页版」留在当前 WebView；`/web` 登录壳不改。页面把状态栏和导航条的 insets 垫在内容外面，提示和底部按钮不再被系统栏挡住。
 
 ## 可选：推到电脑
 
