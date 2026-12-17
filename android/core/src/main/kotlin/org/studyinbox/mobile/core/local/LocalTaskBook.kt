@@ -99,6 +99,8 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
         }
     }
 
+    fun revision(): Long = read { it.bridgeRevision() }
+
     fun taskCount(): Int = read { it.tasks.size }
 
     fun platformTasks(source: String): List<StudyTask> = read { tables ->

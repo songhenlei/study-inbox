@@ -3,6 +3,7 @@ package org.studyinbox.mobile.core
 import kotlinx.serialization.json.*
 import org.studyinbox.mobile.core.local.TaskRules
 import java.net.URLEncoder
+import java.util.UUID
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -31,7 +32,7 @@ data class DeviceOverview(val payload: JsonObject, val fetchedAt: String) {
                     val array = data[key] as? JsonArray
                     array == null || array.any { it !is JsonObject }
                 }
-            ) throw ApiException(ApiErrorKind.PARSE, "电脑返回的总览格式不正确")
+            ) throw ApiException(ApiErrorKind.PARSE, "电脑返回的数据格式不正确")
             return DeviceOverview(data, fetchedAt)
         }
     }
@@ -40,6 +41,10 @@ data class DeviceOverview(val payload: JsonObject, val fetchedAt: String) {
 fun pcTokenHeaders(token: String): Map<String, String> = token.trim().takeIf { it.isNotEmpty() }?.let {
     mapOf("X-Study-Inbox-Agent-Token" to it, "Authorization" to "Bearer $it")
 }.orEmpty()
+
+const val PC_ADDRESS_REQUIRED = "请先在设置 → 连接电脑填写电脑地址"
+const val TIMETABLE_PDF_LIMIT = 10 * 1024 * 1024
+private const val TIMETABLE_IMPORT = "/api/timetable/import"
 
 class DeviceOverviewClient(
     private val transport: HttpTransport,
@@ -71,26 +76,68 @@ class DeviceOverviewClient(
         request("DELETE", "/api/schedule/$id")
     }
 
+    fun importTimetable(filename: String, pdf: ByteArray): Int {
+        if (pdf.size > TIMETABLE_PDF_LIMIT) throw ApiException(ApiErrorKind.CONFIG, "PDF 不能超过 10 MB")
+        val magic = "%PDF-".toByteArray()
+        if (pdf.size < magic.size || !magic.indices.all { pdf[it] == magic[it] }) {
+            throw ApiException(ApiErrorKind.CONFIG, "请选择教务 PDF 文件")
+        }
+        val boundary = "StudyInbox-" + UUID.randomUUID()
+        val name = filename.replace("\r", "%0D").replace("\n", "%0A").replace("\"", "%22").replace("\\", "%5C")
+        val prefix = ("--$boundary\r\n" +
+            "Content-Disposition: form-data; name=\"file\"; filename=\"$name\"\r\n" +
+            "Content-Type: application/pdf\r\n\r\n").toByteArray()
+        val suffix = "\r\n--$boundary--\r\n".toByteArray()
+        val body = ByteArray(prefix.size + pdf.size + suffix.size)
+        prefix.copyInto(body)
+        pdf.copyInto(body, prefix.size)
+        suffix.copyInto(body, prefix.size + pdf.size)
+        val response = request("POST", TIMETABLE_IMPORT,
+            headers = mapOf("Content-Type" to "multipart/form-data; boundary=$boundary"),
+            binaryBody = body)
+        val result = runCatching { apiJson.parseToJsonElement(response) as? JsonObject }.getOrNull()
+        return (result?.get("count") as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 }
+            ?: throw ApiException(ApiErrorKind.PARSE, "电脑返回的导入数量格式不正确")
+    }
+
     fun export(): String = request("GET", "/api/export/schedule.ics", headers = mapOf("Accept" to "text/calendar"))
         .also {
             if (!it.startsWith("BEGIN:VCALENDAR")) throw ApiException(ApiErrorKind.PARSE, "电脑返回的日历文件格式不正确")
         }
 
-    private fun request(method: String, path: String, body: String? = null, headers: Map<String, String> = emptyMap()): String {
+    private fun request(
+        method: String,
+        path: String,
+        body: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        binaryBody: ByteArray? = null,
+    ): String {
         val address = when (val parsed = ServerAddress.normalize(origin)) {
             is AddressResult.Ok -> parsed.origin
-            is AddressResult.Invalid -> throw ApiException(ApiErrorKind.CONFIG, "请先在设置里填写电脑地址")
+            is AddressResult.Invalid -> throw ApiException(ApiErrorKind.CONFIG, PC_ADDRESS_REQUIRED)
         }
         val response = try {
             transport.execute(HttpRequest(method, address + path, body, headers = pcTokenHeaders(token) + headers,
-                retryConnectionFailure = method == "GET"))
+                retryConnectionFailure = method == "GET", binaryBody = binaryBody,
+                timeoutMs = if (path == TIMETABLE_IMPORT) 60_000 else 12_000))
         } catch (error: TransportException) {
-            throw ApiException(ApiErrorKind.NETWORK, "电脑暂时连不上，请检查连接后重试", cause = error)
+            val message = if (path == TIMETABLE_IMPORT) "连不上电脑，请检查同一 Wi-Fi / Tailscale"
+                else "电脑暂时连不上，请检查连接后重试"
+            throw ApiException(ApiErrorKind.NETWORK, message, cause = error)
         }
         if (response.status !in 200..299) {
+            val detail = if (path == TIMETABLE_IMPORT) {
+                runCatching { (apiJson.parseToJsonElement(response.body) as? JsonObject)?.text("detail") }.getOrNull()
+            } else null
             val message = when {
+                detail != null && response.status in setOf(404, 413, 422, 503) &&
+                    detail.any { it in '\u4e00'..'\u9fff' } -> detail
+                response.status == 404 && path == TIMETABLE_IMPORT -> "电脑端版本太旧，请更新电脑端"
+                response.status == 413 && path == TIMETABLE_IMPORT -> "PDF 太大，请选择小于 10 MB 的文件"
+                response.status == 422 && path == TIMETABLE_IMPORT -> "无法识别日程，请选择教务 PDF 文件"
+                response.status == 503 && path == TIMETABLE_IMPORT -> "电脑暂时无法导入日程，请稍后重试"
                 response.status == 404 && path == "/api/device/overview" -> "电脑端版本太旧，请更新电脑端"
-                response.status in setOf(401, 403) -> "电脑拒绝了请求，请检查设置里的 token 和电脑 LAN 模式"
+                response.status in setOf(401, 403) -> "电脑拒绝了请求，请检查同步令牌和电脑连接"
                 else -> ApiParser.messageForStatus(response.status, response.body)
             }
             throw ApiException(ApiErrorKind.HTTP, message, response.status)

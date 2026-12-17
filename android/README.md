@@ -1,17 +1,17 @@
-# 学习收件箱 · 安卓客户端（B 版）
+# Study Inbox · Android 原生端
 
-手机自己登录五个平台，只读同步作业、考试和通知，写入本机 SQLite。不连电脑也能看收件箱、改完成状态、忽略和删除。电脑是可选的共享中转：给电脑浏览器和 iOS 网页看同一份任务。默认数据源是本地库，不是电脑上的 `/api/tasks`。
+手机自己登录五个平台，只读同步作业、考试和通知，写入本机 SQLite。不连电脑也能在「学习」查看任务、改完成状态、忽略和删除。电脑是可选的共享中转：给电脑浏览器和 iOS 网页看同一份任务。默认数据源是本地库，不是电脑上的 `/api/tasks`。
 
 包名 `org.studyinbox.mobile`，`versionName` 0.3.0，最低 Android 9（API 28）。
 
 ## 手机上的用法
 
-1. 打开「平台」。每个平台点「登录」，在应用自己的 WebView 里登录一次。登录态是系统 `CookieManager` 里这个应用的 cookie，不读取官方 App，也不需要 root。
-2. 点「同步已登录的平台」，或下拉收件箱。应用用本机 cookie 拉取任务，按与电脑相同的 ID、去重、完成保留和清理规则写入本地库，然后刷新列表。
+1. 打开「设置 → 平台」。每个平台点「登录」，在应用自己的 WebView 里登录一次。登录态是系统 `CookieManager` 里这个应用的 cookie，不读取官方 App，也不需要 root。
+2. 点「全部同步」，或下拉「学习」里的作业或考试列表。应用用本机 cookie 拉取任务，按与电脑相同的 ID、去重、完成保留和清理规则写入本地库，然后刷新列表。
 3. 应用回到前台时只重新读本地库，不会每次都打平台。进程启动时，如果已有登录平台，会再同步一次。系统还会注册一个至少 15 分钟一次的 WorkManager 任务（需要网络），唯一名称 `study-inbox-local-sync`。
-4. 「清除登录」会清掉该平台相关域名的 cookie，并记一条本地退出标记。平台返回需要重新登录时，卡片上显示 `needs_reauth`。教务连不上校园网或零信任时显示 `needs_vpn`，旧任务保留。
+4. 平台行的更多菜单里，「清除登录」会清掉该平台相关域名的 cookie，并记一条本地退出标记。平台返回需要重新登录时，卡片上显示 `needs_reauth`。教务连不上校园网或零信任时显示 `needs_vpn`，旧任务保留。
 
-教务是否登录不看匿名 `JSESSIONID`，只看 WebView 是否到达 `.../jwglxt/xtgl/index_initMenu.html`。易班是否登录看 `.yiban.cn` 的 `yiban_user_token`，或 `.yooc.me` 的 `user_token`、`sessionid`、`yiban_id`、`user_id`。`https://www.yiban.cn/login`（含 `?`、`#`、末尾 `/`）不算登录成功；到达 `https://www.yiban.cn/`（非 `/login`）或 `https://www.yooc.me/group/...`、`https://www.yooc.me/dashboard...` 才算。登录成功后会再打开一次优课「我的课群」。清除登录会清掉这些 cookie，包括带 Domain 的那一份。登录页保留桌面 UA，并打开宽视口、概览缩放和双指缩放。雨课堂官网把 viewport 锁在设备宽度且禁止缩放，主文档会在解析前改成按屏幕缩好的 1200 宽视口，并把「登录网页版」留在当前 WebView；`/web` 登录壳不改。页面把状态栏和导航条的 insets 垫在内容外面，提示和底部按钮不再被系统栏挡住。
+教务是否登录不看匿名 `JSESSIONID`，只看 WebView 是否到达 `.../jwglxt/xtgl/index_initMenu.html`。易班是否登录看 `.yiban.cn` 的 `yiban_user_token`，或 `.yooc.me` 的 `user_token`、`sessionid`、`yiban_id`、`user_id`。`https://www.yiban.cn/login`（含 `?`、`#`、末尾 `/`）不算登录成功；到达 `https://www.yiban.cn/`（非 `/login`）或 `https://www.yooc.me/group/...`、`https://www.yooc.me/dashboard...` 才算。登录成功后会再打开一次优课「我的课群」。清除登录会清掉这些 cookie，包括带 Domain 的那一份。登录页保留桌面 UA，并打开宽视口、概览缩放和双指缩放。雨课堂从 https://www.yuketang.cn/web 打开登录页。没有会话时，停在该页不会判为登录成功。雨课堂官网把 viewport 锁在设备宽度且禁止缩放，主文档会在解析前改成按屏幕缩好的 1200 宽视口，并把「登录网页版」留在当前 WebView；`/web` 登录壳不改。页面把状态栏和导航条的 insets 垫在内容外面，提示和底部按钮不再被系统栏挡住。
 
 ## 可选：推到电脑
 
@@ -20,7 +20,7 @@
 1. 若 8789 上已有只听本机的网关，先 `stop.cmd`，再 `start.cmd lan`（绑定 `0.0.0.0:8789`）。
 2. 设置 `STUDY_INBOX_AGENT_TOKEN`。手机和电脑在同一 Wi-Fi 或同一 Tailscale。不要把 8789 暴露到公网。HTTP 没有加密。
 
-手机「设置」里保存电脑根地址（不要带 `/web/`）和 token，例如 `http://192.168.1.8:8789`。模拟器访问电脑本机用 `http://10.0.2.2:8789`。地址留空表示只用本地库。
+手机在「设置 → 连接电脑」填写电脑地址和同步令牌，再点「保存并测试」，例如 `http://192.168.1.8:8789`。模拟器访问电脑本机用 `http://10.0.2.2:8789`。地址留空表示只用本地库。
 
 同步成功后，手机会 `POST /api/device/sync`，只带该平台里类型为作业、考试、通知的任务，以及这些任务尚未推送的状态/忽略/删除操作，还有 `claim: true`。雨课堂留下的 `course` 行只留在手机上，不发给电脑。成功时用响应替换这三类本地任务，并清掉对应的待推送操作；`course` 行和它们的待推送操作保留。失败时本地任务和操作都保留，下次再试。同一字段两边都改过时，以电脑合并后的响应为准。
 
@@ -54,17 +54,17 @@
 
 学习通优先走 HTTP。解析逻辑在 `android/core` 的 `PlatformParsers.kt`，抓取在 `AndroidPlatformFetcher`。没有 Playwright。
 
-## Android v2 · 电脑总览与完整视图
+## Android v3 · 学习、日程表、课程成绩、设置
 
-在「设置」保存电脑根地址（例如 `http://192.168.1.8:8789`）和 token。底部「总览」可以打开三个页面：
+- **学习**按作业（包含通知）、考试、网课分段。卡片可以打开原平台、查看详情或忽略。「设置 → 管理 → 已忽略」可以恢复或彻底删除已忽略的任务。
+- **日程表**按周查看课程、固定时间考试和日程。横滑查看七天，可切周或回本周。新增、编辑、删除日程和备注均可在手机完成。「导出日程」在更多菜单里，通过系统文件保存器保存 ICS。
+- **导入日程表**从手机文件里选择教务 PDF（文件上限 10 MB）。手机将 PDF 发给电脑解析，成功后显示导入数量并刷新本页。需要先保存电脑地址，并在需要时填写同步令牌。
+- **课程成绩**显示教务官方 GPA、学分进度、创新创业与二课学分、单科成绩。点「编辑」可忽略或恢复单科。
+- **网课**显示课程进度、下一项待办和章节明细，也可查看本机同步过的网课条目。
 
-- **日程表**按周查看课程、固定时间考试和日程。横滑可查看七天，点日程可编辑时间、地点、备注或删除。「导出日程」打开 Android 文件保存器，可选下载目录。
-- **成绩**显示教务官方 GPA、学分进度、创新创业 / 二课和单科成绩。在「编辑」中可忽略或恢复单科，汇总和二课学分独立显示。
-- **网课**显示课程进度、下一项待办和章节明细。
+「设置 → 连接电脑 → 刷新数据」刷新日程表、课程成绩和网课。手机通过 GET /api/device/overview 获取并保存最近一份对应电脑地址的数据，离线时仍可查看。PDF 用 POST /api/timetable/import 的单文件 multipart 上传。日程、成绩和 ICS 导出请求也沿用两个同步令牌请求头。
 
-手机通过 `GET /api/device/overview` 一次获取数据，成功后保存最近一份快照和获取时间。电脑返回 404 时提示更新，离线或刷新失败时保留该电脑地址的快照。日程写入使用 `POST /api/schedule` 和 `PATCH|DELETE /api/schedule/{id}`，成绩忽略和恢复使用 `POST|DELETE /api/ignore`（`kind=score`、`source=jw`），导出使用 `GET /api/export/schedule.ics`。这些请求在 token 非空时同时带 `X-Study-Inbox-Agent-Token` 和 `Authorization: Bearer`。
-
-「总览」或「设置」顶栏的「电脑端」在 App 内打开该地址的 `/web/`，可使用电脑网页的 Agent、学期设置、课表/日程编辑和导出。系统返回键退出 WebView。Agent 功能取决于电脑服务的配置，网页的平台登录弹窗仍在电脑上完成。手机打开任务链接时使用系统浏览器，平台登录 WebView 的 cookie 保存在 App 内。
+「设置 → 连接电脑 → 网页版（备用）」在 App 内打开电脑网页，可使用网页的 Agent、学期设置和更多操作。系统返回键退出 WebView。网页的平台登录弹窗仍在电脑上完成。手机打开原平台任务链接时会使用系统浏览器。
 
 ## 外部 Agent（文件桥）
 
@@ -103,7 +103,7 @@ cd <repo>\android
 
 Debug APK 在 `android/app/build/outputs/apk/debug/app-debug.apk`。明文 HTTP 仍由 `network_security_config.xml` 允许，只用于连自己的电脑。
 
-## 本次实际跑过的检查（2026-12-17）
+## 早期版本构建与模拟器记录（2026-12-17）
 
 - `:core:test` **43 项** + `:app:testDebugUnitTest` **4 项**全过，`:app:assembleDebug` 成功（APK 最近一次 28,347,413 字节；调试 APK 不入库，本机在 `android/dist/study-inbox-debug.apk`）。
 - Windows 上的 Android 15 模拟器（emulator 37.3.10 + `system-images;android-35;google_apis;x86_64`，WHPX）验收通过：安装/启动、收件箱/平台/已忽略/设置四页、本地 SQLite 与冷重启持久化、五平台只读同步（易班 3、雨课堂 34 仅本地 course、教务 4、MOOC 0、学习通 25）、手机↔电脑双向同步（含 PC `done→todo`）、登录页 UI（易班不误报、安全区、视口/文案）均通过。教务 WebView 登录页在模拟器里白屏（宿主 aTrust 不覆盖模拟器网络），已登录态直接抓 API 正常。

@@ -197,7 +197,7 @@ class PhoneInboxModel(
         if (targets.isEmpty()) {
             if (announceEmpty || manual != null) {
                 update {
-                    it.copy(sync = SyncProgress(false, "同步结束", listOf(manual ?: "请先在「平台」里登录。登录只保存在这台手机里。")))
+                    it.copy(sync = SyncProgress(false, "同步结束", listOf(manual ?: "请先在「设置 → 平台」登录。")))
                 }
             }
             reloadLocal()
@@ -395,6 +395,7 @@ class PhoneInboxModel(
                 ignoredPhase = LoadPhase.Ready,
                 ignoredError = null,
                 localTaskCount = book.taskCount(),
+                localRevision = book.revision(),
                 pendingOpCount = book.pendingCount(),
                 deviceId = deviceId,
                 agentTokenSet = pcToken().isNotBlank(),

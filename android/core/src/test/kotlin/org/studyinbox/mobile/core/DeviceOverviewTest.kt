@@ -75,6 +75,65 @@ class DeviceOverviewTest {
         assertFalse(requests.first().retryConnectionFailure)
     }
 
+    @Test
+    fun importsPdfWithOriginalFilenameAndBinaryMultipart() {
+        val pdf = "%PDF-1.7\r\n".toByteArray() + byteArrayOf(0, -1, 42)
+        response = HttpResponse(200, """{"count":16}""")
+        assertEquals(16, client.importTimetable("教务 日程.pdf", pdf))
+        val request = requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("http://192.168.1.8:8789/api/timetable/import", request.url)
+        assertEquals("test-token", request.headers["X-Study-Inbox-Agent-Token"])
+        assertEquals("Bearer test-token", request.headers["Authorization"])
+        assertFalse(request.retryConnectionFailure)
+        val contentType = request.headers.getValue("Content-Type")
+        assertTrue(contentType.startsWith("multipart/form-data; boundary="))
+        val boundary = contentType.substringAfter("boundary=")
+        assertTrue(boundary.isNotBlank())
+        val opening = ("--$boundary\r\n" +
+            "Content-Disposition: form-data; name=\"file\"; filename=\"教务 日程.pdf\"\r\n" +
+            "Content-Type: application/pdf\r\n\r\n").toByteArray()
+        assertArrayEquals(opening + pdf + "\r\n--$boundary--\r\n".toByteArray(), request.binaryBody)
+    }
+
+    @Test
+    fun mapsTimetableErrorsAndRejectsInvalidCounts() {
+        val pdf = "%PDF-1.7".toByteArray()
+        for (status in listOf(404, 413, 422, 503)) {
+            response = HttpResponse(status, """{"detail":"电脑返回的中文说明"}""")
+            val error = assertThrows(ApiException::class.java) { client.importTimetable("test.pdf", pdf) }
+            assertEquals(status, error.status)
+            assertEquals("电脑返回的中文说明", error.message)
+        }
+        response = HttpResponse(404, """{"detail":"Not Found"}""")
+        assertEquals("电脑端版本太旧，请更新电脑端",
+            assertThrows(ApiException::class.java) { client.importTimetable("test.pdf", pdf) }.message)
+        for (body in listOf("{}", """{"count":-1}""", """{"count":"无"}""")) {
+            response = HttpResponse(200, body)
+            assertEquals(ApiErrorKind.PARSE,
+                assertThrows(ApiException::class.java) { client.importTimetable("test.pdf", pdf) }.kind)
+        }
+    }
+
+    @Test
+    fun rejectsNonPdfOversizeAndMissingAddressAndMapsNetworkFailure() {
+        val pdf = "%PDF-1.7".toByteArray()
+        for (bytes in listOf("text".toByteArray(), ByteArray(TIMETABLE_PDF_LIMIT + 1))) {
+            assertEquals(ApiErrorKind.CONFIG,
+                assertThrows(ApiException::class.java) { client.importTimetable("test.pdf", bytes) }.kind)
+        }
+        assertTrue(requests.isEmpty())
+        val broken = object : HttpTransport {
+            override fun execute(request: HttpRequest): HttpResponse = throw TransportException(TransportKind.REFUSED)
+        }
+        assertEquals(PC_ADDRESS_REQUIRED, assertThrows(ApiException::class.java) {
+            DeviceOverviewClient(broken, "", "").importTimetable("test.pdf", pdf)
+        }.message)
+        assertEquals(ApiErrorKind.NETWORK, assertThrows(ApiException::class.java) {
+            DeviceOverviewClient(broken, "http://127.0.0.1:8789", "").importTimetable("test.pdf", pdf)
+        }.kind)
+    }
+
     companion object {
         private val fixture = """
             {

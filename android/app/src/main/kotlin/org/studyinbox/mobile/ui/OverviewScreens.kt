@@ -11,6 +11,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -19,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -29,25 +32,25 @@ import org.studyinbox.mobile.core.local.TaskRules
 import java.time.LocalDate
 
 @Composable
-fun OverviewHeader(state: PcOverviewState, refresh: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            val stamp = state.snapshot?.fetchedAt?.replace('T', ' ')
-            Text(
-                when {
-                    state.online && stamp != null -> "获取于 $stamp"
-                    stamp != null -> "离线缓存 · $stamp"
-                    state.loading -> "正在获取电脑数据…"
-                    else -> "暂无电脑缓存"
-                },
-                modifier = Modifier.weight(1f).padding(top = 12.dp),
-                style = MaterialTheme.typography.bodySmall,
-            )
-            TextButton(onClick = refresh, enabled = !state.loading) { Text("刷新") }
-        }
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+fun OverviewHeader(state: PcOverviewState, refresh: () -> Unit, connected: Boolean, compactOffline: Boolean = false) {
+    if (!connected) {
+        Text(PC_ADDRESS_REQUIRED, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+        return
     }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        val label = when {
+            state.loading -> "正在刷新数据…"
+            state.online -> null
+            state.snapshot != null && compactOffline -> "离线 · 显示上次数据"
+            state.snapshot != null -> listOfNotNull("离线 · 显示上次数据", state.error).joinToString("\n")
+            else -> state.error ?: "暂无数据"
+        }
+        Box(Modifier.weight(1f)) {
+            if (label != null) Text(label, style = MaterialTheme.typography.bodySmall)
+        }
+        TextButton(onClick = refresh, enabled = !state.loading) { Text("刷新数据") }
+    }
+    if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
 }
 
 @Composable
@@ -96,7 +99,6 @@ fun GradesScreen(state: PcOverviewState, vm: StudyInboxAndroidViewModel) {
         }
         item {
             TextButton(onClick = { editing = !editing }) { Text(if (editing) "完成" else "编辑") }
-            if (editing && !state.online) Text("离线时无法忽略或恢复成绩，请连接电脑后刷新。")
             if (grades.isEmpty()) Text("教务暂未公布可显示的课程成绩")
         }
         items(grades) { grade ->
@@ -120,11 +122,16 @@ fun GradesScreen(state: PcOverviewState, vm: StudyInboxAndroidViewModel) {
 }
 
 @Composable
-fun OnlineCoursesScreen(state: PcOverviewState) {
-    val courses = state.snapshot?.payload?.obj("online_courses")?.rows("courses") ?: return
+fun OnlineCoursesScreen(
+    courses: List<JsonObject>,
+    localCourses: List<StudyTask>,
+    localCard: @Composable (StudyTask) -> Unit,
+) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (courses.isEmpty()) item { Text("暂无网课进度") }
+        if (courses.isEmpty() && localCourses.isEmpty()) item { Text("暂无网课进度") }
+        items(localCourses, key = { it.id }) { localCard(it) }
         items(courses) { course ->
+            val context = LocalContext.current
             var expanded by rememberSaveable(course.text("source"), course.text("id"), course.text("name")) { mutableStateOf(false) }
             val chapters = course.rows("chapters")
             val total = (course.text("items_total")?.toIntOrNull() ?: 0).coerceAtLeast(0)
@@ -143,8 +150,14 @@ fun OnlineCoursesScreen(state: PcOverviewState) {
                     Text("下一项 · $chapter$kind · ${next.text("title") ?: next.shown("section_title")}")
                 } else if (total > 0 && done == total) Text("全部视频与章节测验已完成")
                 for (todo in course.rows("todos")) Text("待办 · ${todo.shown("title")}")
-                if (chapters.isNotEmpty()) {
-                    TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起章节" else "查看章节") }
+                val url = course.text("open_url")?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                if (url != null || chapters.isNotEmpty()) {
+                    Row {
+                        if (url != null) TextButton(onClick = { openLink(context, url) }) { Text("打开网课") }
+                        if (chapters.isNotEmpty()) TextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "收起章节" else "查看章节")
+                        }
+                    }
                 }
                 if (expanded) for (chapter in chapters) {
                     Text("第 ${chapter.shown("no")} 章 · ${chapter.shown("title")}", style = MaterialTheme.typography.titleSmall)
@@ -163,7 +176,7 @@ fun OnlineCoursesScreen(state: PcOverviewState) {
 }
 
 @Composable
-fun ScheduleScreen(state: PcOverviewState, vm: StudyInboxAndroidViewModel, export: () -> Unit, canExport: Boolean) {
+fun ScheduleScreen(state: PcOverviewState, vm: StudyInboxAndroidViewModel, export: () -> Unit, canExport: Boolean, importPdf: () -> Unit) {
     val today = LocalDate.now(BeijingTime.ZONE)
     val thisMonday = weekMonday(today)
     var selected by rememberSaveable { mutableStateOf(thisMonday.toString()) }
@@ -189,9 +202,20 @@ fun ScheduleScreen(state: PcOverviewState, vm: StudyInboxAndroidViewModel, expor
                 put("start_at", "${date}T09:00")
                 put("end_at", "${date}T10:00")
             } }, enabled = canEdit) { Text("新建日程") }
-            TextButton(onClick = export, enabled = canExport) { Text("导出日程") }
+            Button(onClick = importPdf, enabled = !state.loading, shape = MaterialTheme.shapes.small) { Text("导入日程表") }
+            var more by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { more = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "更多日程操作")
+                }
+                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                    DropdownMenuItem(text = { Text("导出日程") }, enabled = canExport, onClick = {
+                        more = false
+                        export()
+                    })
+                }
+            }
         }
-        if (!canExport) Text("请先在设置里填写电脑地址", Modifier.padding(horizontal = 16.dp))
         if (overview != null) {
             if (blocks.isEmpty()) Text("本周暂无课程、日程或固定时间考试", Modifier.padding(horizontal = 16.dp))
             WeekGrid(monday, blocks) { block ->

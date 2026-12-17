@@ -1,5 +1,6 @@
 package org.studyinbox.mobile.net
 
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,9 +32,15 @@ class AndroidHttpTransport : HttpTransport {
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(true)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    private val noRetryClient = client.newBuilder().retryOnConnectionFailure(false).build()
+    // 写入使用新连接，避免选文件期间电脑关闭闲置连接。提交后也不会自动重放。
+    private val noRetryClient = client.newBuilder()
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .retryOnConnectionFailure(false)
+        .build()
 
     override fun execute(request: HttpRequest): HttpResponse {
         try {
@@ -52,7 +59,9 @@ class AndroidHttpTransport : HttpTransport {
 
     private fun perform(request: HttpRequest): HttpResponse {
         val payload = request.body
+        val binary = request.binaryBody
         val body = when {
+            binary != null -> binary.toRequestBody(request.headers.getValue("Content-Type").toMediaType())
             payload != null -> payload.toRequestBody(JSON)
             request.method == "POST" || request.method == "PUT" || request.method == "PATCH" ->
                 ByteArray(0).toRequestBody(null)

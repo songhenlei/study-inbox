@@ -7,10 +7,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TopAppBarDefaults
+import org.studyinbox.mobile.core.PC_ADDRESS_REQUIRED
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -22,12 +25,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import android.app.Activity
 import android.widget.Toast
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.unit.dp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,6 +46,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import org.studyinbox.mobile.PcOverviewState
 import org.studyinbox.mobile.StudyInboxAndroidViewModel
 import org.studyinbox.mobile.login.PlatformLoginActivity
 
@@ -69,6 +70,9 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
             else Toast.makeText(context, "导出失败，请检查电脑连接", Toast.LENGTH_SHORT).show()
         }
     }
+    val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::importTimetable)
+    }
     val loginLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val platform = result.data?.getStringExtra(PlatformLoginActivity.EXTRA_PLATFORM)
         if (result.resultCode == Activity.RESULT_OK && !platform.isNullOrBlank()) vm.onLoginFinished(platform)
@@ -80,145 +84,132 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
         }
     }
     val entry by nav.currentBackStackEntryAsState()
-    val route = entry?.destination?.route ?: "inbox"
+    val route = entry?.destination?.route ?: "learning"
     LaunchedEffect(state.notice) {
         val text = state.notice ?: return@LaunchedEffect
         snackbar.showSnackbar(text)
         vm.consumeNotice(text)
     }
-    val overviewRoutes = setOf("schedule", "grades", "online")
+    val tabs = setOf("learning", "schedule", "grades", "settings")
     LaunchedEffect(route, state.baseUrl, state.agentToken) {
         when (route) {
-            "platforms" -> vm.refreshPlatforms()
+            "settings" -> vm.refreshPlatforms()
             "ignored" -> vm.refreshIgnored()
-            in overviewRoutes -> vm.refreshOverview()
+            "schedule", "grades" -> if (state.baseUrl.isNotBlank()) vm.refreshOverview()
         }
     }
+    val pageData = if (overview.origin == state.baseUrl) overview else PcOverviewState()
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
-                title = { Text(titleFor(route)) },
+                title = { Text(titleFor(route), style = MaterialTheme.typography.headlineMedium) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = {
-                    if (route == "detail" || route == "pc" || route == "bridge" || route in overviewRoutes) {
+                    if (route !in tabs) {
                         IconButton(onClick = { nav.popBackStack() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                         }
                     }
                 },
                 actions = {
-                    if (route == "settings" || route == "overview") {
-                        TextButton(onClick = { nav.navigate("pc") }) { Text("电脑端") }
-                    }
-                    if (route == "inbox" || route == "platforms") {
-                        TextButton(onClick = { vm.syncAll() }, enabled = !state.busy) {
-                            Text("同步")
-                        }
-                    }
-                    if (route == "inbox") {
-                        IconButton(onClick = { vm.refreshTasks(true) }, enabled = !state.busy) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+                    if (route == "learning") {
+                        Button(onClick = vm::syncAll, enabled = !state.busy, shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.padding(end = 16.dp)) {
+                            Text(if (state.sync?.running == true) "正在同步" else "全部同步")
                         }
                     }
                 },
             )
         },
         bottomBar = {
-            if (route !in setOf("detail", "pc", "bridge")) {
-                NavigationBar {
-                    BarItem("inbox", "收件箱", Icons.Filled.Home, route, nav)
-                    BarItem("platforms", "平台", Icons.Filled.Info, route, nav)
-                    BarItem("ignored", "已忽略", Icons.AutoMirrored.Filled.List, route, nav)
-                    BarItem("overview", "总览", Icons.Filled.Info, if (route in overviewRoutes) "overview" else route, nav)
+            if (route in tabs) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    BarItem("learning", "学习", Icons.Filled.Home, route, nav)
+                    BarItem("schedule", "日程表", Icons.Filled.DateRange, route, nav)
+                    BarItem("grades", "课程成绩", Icons.Filled.Info, route, nav)
                     BarItem("settings", "设置", Icons.Filled.Settings, route, nav)
                 }
             }
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-        if (state.busy && !state.refreshing) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
-        NavHost(
-            navController = nav,
-            startDestination = "inbox",
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-            composable("inbox") {
-                InboxScreen(
-                    state = state,
-                    onQuery = vm::setQuery,
-                    onOpen = { id ->
-                        vm.selectTask(id)
-                        nav.navigate("detail")
-                    },
-                    onRefresh = { vm.refreshTasks(true) },
-                    onSettings = {
-                        nav.navigate("settings") {
-                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
+            if (state.busy && !state.refreshing) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            NavHost(
+                navController = nav,
+                startDestination = "learning",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                composable("learning") {
+                    LearningScreen(
+                        state = state,
+                        overview = pageData,
+                        onRefreshData = { if (state.baseUrl.isNotBlank()) vm.refreshOverview() },
+                        onIgnore = { vm.ignoreTask(it) },
+                        onOpen = { id ->
+                            vm.selectTask(id)
+                            nav.navigate("detail")
+                        },
+                        onRefresh = { vm.refreshTasks(true) },
+                        onSettings = {
+                            nav.navigate("settings") {
+                                popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                    )
+                }
+                composable("detail") {
+                    DetailScreen(
+                        state = state,
+                        onStatus = vm::setStatus,
+                        onIgnore = { id -> vm.ignoreTask(id) { ok -> if (ok) nav.popBackStack() } },
+                        onDelete = { id -> vm.deleteTask(id) { ok -> if (ok) nav.popBackStack() } },
+                    )
+                }
+                composable("ignored") {
+                    IgnoredScreen(state, vm::restore, { vm.deleteTask(it) }, vm::refreshIgnored)
+                }
+                composable("settings") {
+                    SettingsScreen(
+                        state, pageData, vm::submitPc, vm::refreshOverview, vm::syncAll, vm::syncPlatform,
+                        { platform -> loginLauncher.launch(PlatformLoginActivity.intent(context, platform)) },
+                        vm::clearLogin,
+                        { nav.navigate("ignored") }, { nav.navigate("pc") }, { nav.navigate("bridge") },
+                    )
+                }
+                composable("schedule") {
+                    Column {
+                        OverviewHeader(pageData, vm::refreshOverview, state.baseUrl.isNotBlank())
+                        ScheduleScreen(pageData, vm, exportCalendar, state.baseUrl.isNotBlank()) {
+                            if (state.baseUrl.isBlank()) {
+                                Toast.makeText(context, PC_ADDRESS_REQUIRED, Toast.LENGTH_LONG).show()
+                            } else {
+                                try {
+                                    pdfPicker.launch(arrayOf("application/pdf"))
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    Toast.makeText(context, "找不到系统文件选择器", Toast.LENGTH_LONG).show()
+                                }
+                            }
                         }
-                    },
-                )
-            }
-            composable("detail") {
-                DetailScreen(
-                    state = state,
-                    onStatus = vm::setStatus,
-                    onIgnore = { id -> vm.ignoreTask(id) { ok -> if (ok) nav.popBackStack() } },
-                    onDelete = { id -> vm.deleteTask(id) { ok -> if (ok) nav.popBackStack() } },
-                )
-            }
-            composable("platforms") {
-                PlatformScreen(
-                    state = state,
-                    onSync = vm::syncPlatform,
-                    onSyncAll = vm::syncAll,
-                    onLogin = { platform -> loginLauncher.launch(PlatformLoginActivity.intent(context, platform)) },
-                    onClear = vm::clearLogin,
-                    onRetry = vm::refreshPlatforms,
-                )
-            }
-            composable("ignored") {
-                IgnoredScreen(state = state, onRestore = vm::restore, onRetry = vm::refreshIgnored)
-            }
-            composable("settings") {
-                SettingsScreen(state = state, onSave = vm::submitPc, onRetest = vm::retest,
-                    onBridge = { nav.navigate("bridge") })
-            }
-            composable("overview") {
-                Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for ((target, label) in listOf("schedule" to "日程表", "grades" to "成绩", "online" to "网课")) {
-                        OutlinedButton(onClick = { nav.navigate(target) }, modifier = Modifier.fillMaxWidth()) { Text(label) }
                     }
                 }
-            }
-            composable("schedule") {
-                Column {
-                    OverviewHeader(overview, vm::refreshOverview)
-                    ScheduleScreen(overview, vm, exportCalendar, state.baseUrl.isNotBlank())
+                composable("grades") {
+                    Column {
+                        OverviewHeader(pageData, vm::refreshOverview, state.baseUrl.isNotBlank(), compactOffline = true)
+                        GradesScreen(pageData, vm)
+                    }
+                }
+                composable("pc") {
+                    PcWebScreen(state.baseUrl, state.agentToken, exportCalendar)
+                }
+                composable("bridge") {
+                    BridgeScreen(bridge, vm)
                 }
             }
-            composable("grades") {
-                Column {
-                    OverviewHeader(overview, vm::refreshOverview)
-                    GradesScreen(overview, vm)
-                }
-            }
-            composable("online") {
-                Column {
-                    OverviewHeader(overview, vm::refreshOverview)
-                    OnlineCoursesScreen(overview)
-                }
-            }
-            composable("pc") {
-                PcWebScreen(state.baseUrl, state.agentToken, exportCalendar)
-            }
-            composable("bridge") {
-                BridgeScreen(bridge, vm)
-            }
-        }
         }
     }
 }
@@ -248,14 +239,11 @@ private fun RowScope.BarItem(
 
 private fun titleFor(route: String) = when (route) {
     "detail" -> "事务详情"
-    "platforms" -> "平台与同步"
     "ignored" -> "已忽略"
-    "settings" -> "连接设置"
-    "overview" -> "电脑总览"
+    "settings" -> "设置"
     "schedule" -> "日程表"
-    "grades" -> "成绩"
-    "online" -> "网课"
-    "pc" -> "电脑端完整视图"
+    "grades" -> "课程成绩"
+    "pc" -> "网页版（备用）"
     "bridge" -> "外部 Agent（文件桥）"
-    else -> "学习收件箱"
+    else -> "学习"
 }

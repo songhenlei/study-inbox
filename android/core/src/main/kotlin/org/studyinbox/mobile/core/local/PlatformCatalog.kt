@@ -30,7 +30,7 @@ object PlatformCatalog {
         PlatformSpec(
             id = "yuketang",
             label = "雨课堂",
-            loginUrl = "https://www.yuketang.cn/",
+            loginUrl = "https://www.yuketang.cn/web",
             homePrefix = "https://www.yuketang.cn/v2/web/index",
             cookieNames = setOf("sessionid"),
             cookieUrls = listOf("https://www.yuketang.cn/"),
