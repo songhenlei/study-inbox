@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 电脑上的学习收件箱在局域网使用 HTTP。只把地址配到自己的电脑或演示服务。 -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
