@@ -1253,11 +1253,12 @@ class Store:
         )
         return written[0] if written else None
 
-    def upsert_many(self, items, *, protect_manual_deadline=False, expected_deadline=None):
+    def upsert_many(self, items, *, protect_manual_deadline=False, expected_deadline=None, _db=None):
         tasks = [prepare(item) for item in items]
         written: list[dict] = []
-        with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
+        with (contextlib.nullcontext(_db) if _db is not None else self.connect()) as db:
+            if _db is None:
+                db.execute('BEGIN IMMEDIATE')
             # 仅跳过「彻底删除」表中的永久屏蔽项；「已忽略」条目照常入库以便展示标题和随时恢复。
             permanently_deleted = {(r['kind'], r['ref']) for r in db.execute('SELECT kind, ref FROM deleted')}
             for task in tasks:
@@ -1284,18 +1285,24 @@ class Store:
                         task['confirmed_at'] = previous['confirmed_at']
                 db.execute('INSERT INTO tasks (' + ','.join(FIELDS) + ') VALUES (' + ','.join('?' for _ in FIELDS) + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in FIELDS if k not in ('id', 'created_at')), tuple(task[k] for k in FIELDS))
                 written.append(task)
-        if written:
+            hashed = [t for t in written if ':' not in t['id'] and t['source'] != 'manual']
+            if hashed:
+                row = db.execute("SELECT value FROM meta WHERE key='device_task_platforms'").fetchone()
+                mapping = json.loads(row['value']) if row else {}
+                mapping.update({t['id']: t['source'] for t in hashed})
+                self._device_meta(db, 'device_task_platforms', mapping)
+        if written and _db is None:
             self._bump()
         return written
 
-    def prune_completed(self) -> int:
+    def prune_completed(self, *, _db=None) -> int:
         """清理已完成的作业和通知：截止时间已过，或没有截止时间。
 
         保留考试与课程历史、截止时间仍在未来的已完成项（提前交）、
         未完成任务（含已过期未交），以及可恢复的忽略项。
         """
         cutoff = now()
-        with self.connect() as db:
+        with (contextlib.nullcontext(_db) if _db is not None else self.connect()) as db:
             cur = db.execute(
                 """DELETE FROM tasks WHERE status='done' AND type IN ('homework', 'notice')
                    AND (due_at IS NULL OR due_at < ?)
@@ -1304,11 +1311,11 @@ class Store:
                 (cutoff,),
             )
             removed = cur.rowcount
-        if removed:
+        if removed and _db is None:
             self._bump()
         return removed
 
-    def prune_expired_exams(self, retention_days: int = 7) -> int:
+    def prune_expired_exams(self, retention_days: int = 7, *, _db=None) -> int:
         """删除已结束超过 retention_days 天的考试（默认 7 天）。
 
         结束时间与前端 examLifecycle 同口径：
@@ -1331,7 +1338,7 @@ class Store:
 
         cutoff = datetime.fromisoformat(now()) - timedelta(days=retention_days)
         removed = 0
-        with self.connect() as db:
+        with (contextlib.nullcontext(_db) if _db is not None else self.connect()) as db:
             rows = db.execute("SELECT id, start_at, due_at FROM tasks WHERE type = 'exam'").fetchall()
             for row in rows:
                 start = parse_iso(row['start_at'])
@@ -1353,17 +1360,17 @@ class Store:
                     (row['id'],),
                 )
                 removed += cur.rowcount
-        if removed:
+        if removed and _db is None:
             self._bump()
         return removed
 
-    def prune_non_homework_quizzes(self, source: str | None = None) -> int:
+    def prune_non_homework_quizzes(self, source: str | None = None, *, _db=None) -> int:
         """清理学习通/雨课堂历史库中误落入 homework 的章节测验/练习条目。"""
         sources = (source,) if source in QUIZ_FILTER_SOURCES else tuple(sorted(QUIZ_FILTER_SOURCES))
         if not sources:
             return 0
         placeholders = ','.join('?' for _ in sources)
-        with self.connect() as db:
+        with (contextlib.nullcontext(_db) if _db is not None else self.connect()) as db:
             rows = db.execute(
                 f"SELECT id, title, due_at FROM tasks WHERE type = 'homework' AND source IN ({placeholders})",
                 sources,
@@ -1377,13 +1384,15 @@ class Store:
                 return 0
             db.executemany('DELETE FROM tasks WHERE id = ?', to_delete)
             removed = len(to_delete)
-        self._bump()
+        if _db is None:
+            self._bump()
         return removed
 
-    def delete_task(self, task_id: str) -> int:
+    def delete_task(self, task_id: str, *, _db=None) -> int:
         """彻底删除单条任务：删 tasks 行、移除 ignored 记录、写入 deleted 永久屏蔽键。"""
-        with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
+        with (contextlib.nullcontext(_db) if _db is not None else self.connect()) as db:
+            if _db is None:
+                db.execute('BEGIN IMMEDIATE')
             cur = db.execute('DELETE FROM tasks WHERE id = ?', (task_id,))
             db.execute("DELETE FROM ignored WHERE kind = 'task' AND ref = ?", (task_id,))
             db.execute(
@@ -1391,7 +1400,8 @@ class Store:
                 (task_id, now()),
             )
             removed = cur.rowcount
-        self._bump()
+        if _db is None:
+            self._bump()
         return removed
 
     def delete_course(self, source: str, course: str) -> dict[str, int]:
@@ -1418,24 +1428,26 @@ class Store:
         with self.connect() as db:
             return {(row['kind'], row['ref']) for row in db.execute('SELECT kind, ref FROM deleted')}
 
-    def ignore(self, kind: str, ref: str) -> bool:
+    def ignore(self, kind: str, ref: str, *, _db=None) -> bool:
         """可撤销隐藏。已彻底删除的项不能重新进入恢复列表。"""
-        with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
+        with (contextlib.nullcontext(_db) if _db is not None else self.connect()) as db:
+            if _db is None:
+                db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT 1 FROM deleted WHERE kind = ? AND ref = ?', (kind, ref)).fetchone():
                 return False
             db.execute(
                 'INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES (?, ?, ?)',
                 (kind, ref, now()),
             )
-        self._bump()
+        if _db is None:
+            self._bump()
         return True
 
-    def unignore(self, kind: str, ref: str) -> int:
-        with self.connect() as db:
+    def unignore(self, kind: str, ref: str, *, _db=None) -> int:
+        with (contextlib.nullcontext(_db) if _db is not None else self.connect()) as db:
             cur = db.execute('DELETE FROM ignored WHERE kind = ? AND ref = ?', (kind, ref))
             removed = cur.rowcount
-        if removed:
+        if removed and _db is None:
             self._bump()
         return removed
 
@@ -1580,8 +1592,8 @@ class Store:
             and ('course', f"{t['source']}|{t['course']}") not in hidden
         ]
 
-    def patch(self, task_id, updates):
-        with self.connect() as db:
+    def patch(self, task_id, updates, *, _db=None):
+        with (contextlib.nullcontext(_db) if _db is not None else self.connect()) as db:
             row = db.execute('SELECT * FROM tasks WHERE id = ?', (task_id,)).fetchone()
             if row is None:
                 return None
@@ -1599,7 +1611,8 @@ class Store:
                 'UPDATE tasks SET status=?, due_at=?, due_date_hint=?, confirmed_at=?, updated_at=? WHERE id=?',
                 (task['status'], task['due_at'], task['due_date_hint'], task['confirmed_at'], task['updated_at'], task_id),
             )
-        self._bump()
+        if _db is None:
+            self._bump()
         return task
 
     def list_deleted(self) -> list[dict]:
@@ -3008,3 +3021,88 @@ class Store:
                 'summary': real_summary,
                 'results': real_results,
             }
+
+    @staticmethod
+    def _platform_owners(db) -> dict:
+        row = db.execute("SELECT value FROM meta WHERE key='platform_owner'").fetchone()
+        try:
+            value = json.loads(row['value']) if row else {}
+        except (ValueError, TypeError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def platform_owner(self, platform: str) -> str:
+        with contextlib.closing(self.connect()) as db:
+            return 'phone' if self._platform_owners(db).get(platform) == 'phone' else 'pc'
+
+    @staticmethod
+    def _device_meta(db, key, value):
+        db.execute(
+            'INSERT INTO meta (key,value,updated_at) VALUES (?,?,?) '
+            'ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',
+            (key, json.dumps(value), now()),
+        )
+
+    def set_platform_owner(self, platform: str, owner: str) -> None:
+        with self._write_lock:
+            with contextlib.closing(self.connect()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                owners = self._platform_owners(db)
+                owners[platform] = owner
+                self._device_meta(db, 'platform_owner', owners)
+                revision = self._write_revision_in_tx(db)
+            self._version = revision
+
+    def device_sync(self, platform: str, items: list[dict], ops: list[dict], *, claim=False) -> dict:
+        # One connection/transaction for every existing merge, operation and cleanup.
+        with self._write_lock:
+            with contextlib.closing(self.connect()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                owners = self._platform_owners(db)
+                if claim:
+                    owners[platform] = 'phone'
+                    self._device_meta(db, 'platform_owner', owners)
+                row = db.execute("SELECT value FROM meta WHERE key='device_task_platforms'").fetchone()
+                mapping = json.loads(row['value']) if row else {}
+                for task in list(db.execute('SELECT id,source FROM tasks')) + items:
+                    mapping[task['id']] = task['source']
+                self.upsert_many(items, _db=db)
+                for index, op in enumerate(ops):
+                    task_id = op['id']
+                    target = db.execute('SELECT source FROM tasks WHERE id=?', (task_id,)).fetchone()
+                    belongs = (target['source'] == platform) if target else (
+                        mapping.get(task_id) == platform or task_id.startswith(platform + ':'))
+                    if not belongs:
+                        raise AgentValidationError('validation_error', 'Operation target belongs to another platform', index=index)
+                    # Replay is idempotent; a PC tombstone wins over queued phone status/ignore.
+                    dead = db.execute("SELECT 1 FROM deleted WHERE kind='task' AND ref=?", (task_id,)).fetchone()
+                    if op['op'] == 'delete':
+                        self.delete_task(task_id, _db=db)
+                    elif op['op'] == 'unignore':
+                        self.unignore('task', task_id, _db=db)
+                    elif dead:
+                        continue
+                    elif op['op'] == 'ignore':
+                        self.ignore('task', task_id, _db=db)
+                    elif self.patch(task_id, {'status': op['status']}, _db=db) is None:
+                        raise AgentValidationError('not_found', 'Status target does not exist', index=index)
+                self.prune_completed(_db=db)
+                self.prune_expired_exams(_db=db)
+                if platform in QUIZ_FILTER_SOURCES:
+                    self.prune_non_homework_quizzes(platform, _db=db)
+                # Persist provenance for hash IDs even after deletion/pruning.
+                self._device_meta(db, 'device_task_platforms', mapping)
+                revision = self._write_revision_in_tx(db)
+                result = {
+                    'ok': True, 'platform': platform,
+                    'owner': 'phone' if owners.get(platform) == 'phone' else 'pc',
+                    'revision': revision, 'server_time': datetime.now(BEIJING_TZ).isoformat(timespec='seconds'),
+                    'items': [dict(r) for r in db.execute('SELECT * FROM tasks WHERE source=? ORDER BY id', (platform,))],
+                    'owns_platform': True,
+                }
+                for table in ('ignored', 'deleted'):
+                    result[table] = sorted(r['ref'] for r in db.execute(
+                        f"SELECT ref FROM {table} WHERE kind='task'"
+                    ) if mapping.get(r['ref']) == platform or r['ref'].startswith(platform + ':'))
+            self._version = revision
+            return result

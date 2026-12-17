@@ -35,6 +35,7 @@ from core.timetable import parse_json, parse_pdf, timetable_entries
 from adapters.registry import ADAPTERS, describe as describe_adapters
 from server.agent_api import create_agent_router
 from server.agent_api_v2 import create_agent_v2_router
+from server.device_sync import create_device_router
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO_MODE = os.environ.get('STUDY_INBOX_DEMO') == '1'
@@ -563,7 +564,7 @@ def adapters_list():
         return []
     with sync_lock:
         return [
-            dict(item, sync=sync_state.get(item['platform'], {'state': 'idle'}))
+            dict(item, owner=store.platform_owner(item['platform']), sync=sync_state.get(item['platform'], {'state': 'idle'}))
             for item in describe_adapters()
         ]
 
@@ -676,6 +677,8 @@ def sync_platform(platform: str):
     cfg = ADAPTERS.get(platform)
     if cfg is None:
         raise HTTPException(404, f'unknown platform: {platform}')
+    if store.platform_owner(platform) == 'phone':
+        return {'synced': 0, 'platform': platform, 'skipped': 'phone_owned'}
     with sync_lock:
         previous = sync_state.get(platform, {})
         if previous.get('state') == 'running':
@@ -839,9 +842,18 @@ app.include_router(
         get_store=lambda: store,
         get_root=lambda: ROOT,
         notify_change=lambda reason: _notify_change(reason),
-        get_adapters=adapters_list,
+        get_adapters=lambda: [
+            {key: value for key, value in item.items() if key != 'owner'}
+            for item in adapters_list()
+        ],
     )
 )
+
+
+app.include_router(create_device_router(
+    get_store=lambda: store, get_root=lambda: ROOT,
+    notify_change=lambda reason: _notify_change(reason), task_model=TaskInput,
+))
 
 
 @app.get('/', include_in_schema=False)

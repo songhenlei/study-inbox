@@ -1,0 +1,113 @@
+﻿# 设备任务同步 v1
+
+PC 是任务共享 hub；Android 自己登录、抓取并维护本地库，通过 Python 服务推送任务和用户操作，再接收 PC 合并结果。支持 `yiban`、`yuketang`、`jw`、`mooc`、`chaoxing`。
+
+## 连接与鉴权
+
+仅面向同一局域网或 Tailscale；远端访问需启用 Python LAN 模式。Rust 正常网关代理此接口；Rust `--native` 不支持。未使用 Funnel，也未加入公网部署支持。
+
+两条写接口都复用 Agent 写鉴权：只有 peer IP、Host 和转发来源均符合现有回环判定时免 token。其他请求需要 `X-Study-Inbox-Agent-Token: <token>` 或 `Authorization: Bearer <token>`。优先读取 `STUDY_INBOX_AGENT_TOKEN`，其次读取 `.cache/agent-token`（沿用 Agent 首次生成机制）。接口不会回显 token。原有 Host、Origin、Sec-Fetch-Site 写保护继续生效；token 不绕过这些检查。Android 原生 HTTP 请求无需发送 Origin。
+
+## POST /api/device/sync
+
+请求体上限 2 MiB。必填 `device_id`（非空字符串）、`platform`、`items` 数组、`ops` 数组、`client_time`（ISO 时间）；`claim` 是可选布尔值，默认 false。不支持额外字段。
+
+```json
+{
+  "device_id": "android-example",
+  "platform": "yiban",
+  "claim": true,
+  "items": [{
+    "id": "yiban:hw:123",
+    "source": "yiban",
+    "native_id": "hw:123",
+    "type": "homework",
+    "title": "示例作业",
+    "course": "示例课程",
+    "start_at": null,
+    "due_at": "2099-12-20T23:59:00",
+    "due_date_hint": null,
+    "status": "todo",
+    "url": "https://example.invalid/task/123",
+    "url_kind": "detail",
+    "source_state": "ok",
+    "last_synced_at": "2026-12-17T09:00:00",
+    "confirmed_at": null
+  }],
+  "ops": [{"op": "status", "id": "yiban:hw:123", "status": "done"}],
+  "client_time": "2026-12-17T09:00:00+08:00"
+}
+```
+
+`items` 必须发送该平台完整当前快照，字段取自 `core.store.FIELDS`，可省略可选空字段。`source` 必须等于请求 platform，类型仅 `homework|exam|notice`；不接受 `manual` 或 `course` 任务。状态、URL 类型、来源状态及时间校验沿用 PC TaskInput；元数据时间也会校验并规范化。非 done 不得携带 confirmed_at。任务字段必须为字符串或 null；标题非空；不接受未知字段或重复 ID。
+
+ID 必须已由客户端生成并与 PC `make_id` 一致：native_id 非空时是 `source:native_id`；否则取 `json.dumps([source,title,course,type])` 的 SHA-1 前 12 个十六进制字符（空值按空字符串，沿用 Python 默认 JSON 空格与 ASCII 转义）。hash 用原始快照字段计算，先校验 ID，再规范化日期。
+
+允许的 ops 按数组顺序执行：
+
+| op | 字段 | 语义 |
+|---|---|---|
+| status | id, status | todo/done/unknown；复用 patch，done 缺少确认时间时补当前时间，非 done 清空确认时间 |
+| ignore | id | ignore('task', id)，可重复 |
+| unignore | id | unignore('task', id)，不存在也成功 |
+| delete | id | 删除任务行、清任务忽略标记、写 deleted 永久屏蔽，可重复 |
+
+操作目标必须属于请求平台，不能操作其他平台或 manual 任务。不存在的 status 目标返回 422；对已被 PC 永久删除的任务，旧 status/ignore 操作无效，删除标记优先，避免客户端重试复活任务。delete/ignore/unignore 沿用现有存储行为，允许只有平台前缀的尚无任务行 ID。hash ID 通过任务行、请求快照或持久来源映射识别归属。
+
+成功响应示例：
+
+```json
+{
+  "ok": true,
+  "platform": "yiban",
+  "owner": "phone",
+  "revision": 123,
+  "server_time": "2026-12-17T09:00:05+08:00",
+  "items": [{
+    "id": "yiban:hw:123", "source": "yiban", "native_id": "hw:123",
+    "type": "homework", "title": "示例作业", "course": "示例课程",
+    "start_at": null, "due_at": "2099-12-20T23:59:00", "due_date_hint": null,
+    "status": "done", "url": "https://example.invalid/task/123", "url_kind": "detail",
+    "source_state": "ok", "last_synced_at": "2026-12-17T09:00:00",
+    "confirmed_at": "2026-12-17T09:00:05",
+    "created_at": "2026-12-17T09:00:05", "updated_at": "2026-12-17T09:00:05"
+  }],
+  "ignored": [],
+  "deleted": [],
+  "owns_platform": true
+}
+```
+
+items 是事务内该平台最终全部任务行，包含任务级忽略项，以便手机保存完整快照并单独应用 flags。ignored/deleted 只包含该平台任务级 ID，不包含课程级或课表级标记。`owns_platform` 固定 true，实际抓取归属看 `owner`。
+
+## 平台归属
+
+`meta['platform_owner']` 是 JSON 对象，缺省 owner 为 pc。`claim:true` 原子地将本次平台置为 phone；不传或 false 均不改变既有归属。
+
+`PUT /api/platform-owner/yiban` 请求 `{"owner":"pc"}` 或 `{"owner":"phone"}`，返回 `{"platform":"yiban","owner":"pc"}`。平台名和 owner 无效返回 422；鉴权、Host/Origin 写保护同上。成功持久化 revision 并发布 tasks 变更通知。
+
+phone 归属下，`POST /api/sync/yiban` 在启动适配器前返回 HTTP 200：
+
+```json
+{"synced":0,"platform":"yiban","skipped":"phone_owned"}
+```
+
+交回 pc 后恢复现有 PC 同步流程。`GET /api/adapters` 增加每项 owner；Agent v2 adapters 保持原有字段集合。归属控制后续 PC 抓取请求，不会取消已开始运行的适配器。device/sync 本身不要求 owner 已为 phone，因此可用 claim 首次接管，也可在 owner=pc 时交换任务。
+
+## 合并、事务与冲突
+
+先校验整批请求，再以 `BEGIN IMMEDIATE` 单事务执行：claim → upsert_many → ops → prune_completed → prune_expired_exams → 当前平台 quiz 清理（学习通/雨课堂）→ 持久化来源映射和 revision → 读取响应快照 → commit。所有被复用的方法接受内部 `_db` 参数；在设备事务内不另行提交或递增 revision，其他原有调用保持行为。
+
+沿用 PC 规则：永久删除的任务/课程不再写入；保留 PC 已确认 done 及确认时间；忽略任务仍入库；已完成且无截止或已过截止的作业/通知清理（被忽略项保留）；考试按原有结束时间规则保留 7 天；章节测验/练习按原有过滤规则清理。清理沿用 PC 同步的全库 completed/exam 清理范围，quiz 限本次适用平台。
+
+手机快照通过 upsert 合并，不因缺少某条自动删 PC 行；删除必须发送 delete op。成功后手机用响应替换本地该平台任务集合并应用 ignored/deleted，再清已确认提交的 pending ops。没有增量游标，也不以 client_time 做字段时间戳竞争。
+
+冲突规则是手机先推 items+ops，PC 合并后返回最终状态，手机以返回为准。普通平台字段由快照更新；PC 已确认 done 在 upsert 时保留；显式手机 status op 在本批后执行，可以将其改回 todo；永久删除优先。网络响应丢失可重发，revision 每个成功请求递增一次，确认时间沿用已确认值。
+
+结构/数据/跨平台操作错误返回 422，SQLite 写入错误返回 503；均整批回滚任务、flags、归属、来源映射和 revision，失败不发 SSE。提交成功后只调用一次 `_notify_change('tasks')`，供既有 SSE 和响应缓存失效使用。SSE 与 HTTP 响应发送发生在数据库提交后；连接中断不会撤销已经提交的数据，客户端可重试。
+
+## v1 限制
+
+只同步 tasks（作业/考试/通知）、任务状态与任务级 ignored/deleted。课表、成绩、网课进度、学期设置、manual 任务、课程级 flags 不在协议中；手机也不接收 PC 登录 cookie。
+
+meta.device_task_platforms 保存 hash ID 来源，支持 PC 删除后回流；普通带平台前缀的 ID 可直接归属。升级前已经删除且没有任何任务行、来源记录或手机快照的历史 hash ID 无法还原平台，因此不会猜测归属。无真机/真实平台联调保证；离线测试只验证协议、存储与中间件。
