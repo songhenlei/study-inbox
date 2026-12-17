@@ -8,6 +8,34 @@ PC 是任务共享 hub；Android 自己登录、抓取并维护本地库，通�
 
 两条写接口都复用 Agent 写鉴权：只有 peer IP、Host 和转发来源均符合现有回环判定时免 token。其他请求需要 `X-Study-Inbox-Agent-Token: <token>` 或 `Authorization: Bearer <token>`。优先读取 `STUDY_INBOX_AGENT_TOKEN`，其次读取 `.cache/agent-token`（沿用 Agent 首次生成机制）。接口不会回显 token。原有 Host、Origin、Sec-Fetch-Site 写保护继续生效；token 不绕过这些检查。Android 原生 HTTP 请求无需发送 Origin。
 
+## GET /api/device/overview
+
+一次读取 PC 本机数据，响应带 `Cache-Control: no-store`。鉴权沿用上面的设备同步规则，适用于 Android 和 iOS 的原生 HTTP 客户端。缺少 token 时返回 401，token 无效时返回 403，Host 校验失败时返回 400。
+
+| 字段 | 值 |
+| --- | --- |
+| `ok` | `true` |
+| `revision` | 与 Agent v2 和设备同步共用的 SQLite 持久化版本 |
+| `generated_at` | PC 本地时间，ISO 格式，精确到秒 |
+| `term` | `GET /api/term` 响应体 |
+| `timetable` | `GET /api/timetable` 响应体，含 `note` |
+| `schedule` | `GET /api/schedule` 响应体，返回全部事件 |
+| `exams` | PC 可见任务中有 `start_at` 的考试，只包含 `id/title/course/start_at/due_at/status/url` |
+| `grades` | `GET /api/grades?include_ignored=1` 响应体，每行含布尔值 `ignored` |
+| `academic_summary` | `GET /api/academic-summary` 响应体 |
+| `innovation_credits` | `GET /api/innovation-credits` 响应体 |
+| `online_courses` | `GET /api/online-courses` 响应体 |
+
+空库沿用各接口的空值结构，`exams` 为空数组。各部分通过现有 Store 读取，并发更新期间可能读到不同时间点的数据。
+
+## 手机端忽略、日程和 ICS
+
+原生客户端可在 LAN 模式下省略 Origin 和 Sec-Fetch-Site。对 `POST/DELETE /api/ignore`、`POST /api/schedule`、`PATCH/DELETE /api/schedule/{event_id}`，无 Origin 的非回环请求需要 Agent Token。浏览器请求沿用现有 Origin 和 Sec-Fetch-Site 检查。
+
+- 忽略教务成绩时传 `kind=score`、`source=jw`、`course=<课程名>`。POST 使用 JSON 对象，DELETE 使用查询参数。任务忽略使用 `task_id`，课程忽略使用 `source` 和 `course`。
+- 日程写入成功后递增持久化版本，并发送日程变更通知。
+- `GET /api/export/schedule.ics` 仍按现有 Host 规则提供导出，客户端可以携带 Agent Token。导出需要有效的学期起始日期和上课时间设置。
+
 ## POST /api/device/sync
 
 请求体上限 2 MiB。必填 `device_id`（非空字符串）、`platform`、`items` 数组、`ops` 数组、`client_time`（ISO 时间）；`claim` 是可选布尔值，默认 false。不支持额外字段。

@@ -54,7 +54,7 @@ def env_client(tmp_path, monkeypatch):
     st = Store(db_path)
     monkeypatch.setattr(module, "store", st)
     monkeypatch.setattr(module, "DEMO_MODE", False)
-    with TestClient(module.app, base_url=ORIGIN) as client:
+    with TestClient(module.app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         yield db_path, st, client
 
 

@@ -66,7 +66,7 @@ def api(tmp_path, db, monkeypatch):
         monkeypatch.setattr(app.subprocess, 'run', run)
         return client.post('/api/sync/yuketang')
 
-    with TestClient(app.app, base_url='http://127.0.0.1:8788') as client:
+    with TestClient(app.app, base_url='http://127.0.0.1:8788', client=('127.0.0.1', 12345)) as client:
         yield client, sync
 
 

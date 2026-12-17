@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
@@ -34,7 +35,7 @@ from core.store import (
 )
 from core.timetable import _weeks, parse_json, parse_pdf, timetable_entries
 from adapters.registry import ADAPTERS, describe as describe_adapters
-from server.agent_api import create_agent_router
+from server.agent_api import _require_agent_write_auth, create_agent_router
 from server.agent_api_v2 import create_agent_v2_router
 from server.device_sync import create_device_router
 
@@ -151,6 +152,14 @@ class LocalOrLanHostMiddleware:
 app = FastAPI()
 
 
+def _is_mobile_write(method: str, path: str) -> bool:
+    return (
+        (method == 'POST' and path in {'/api/ignore', '/api/schedule'})
+        or (method == 'DELETE' and path == '/api/ignore')
+        or (method in {'PATCH', 'DELETE'} and path.startswith('/api/schedule/'))
+    )
+
+
 @app.middleware('http')
 async def require_local_browser_origin(request: Request, call_next):
     path = request.url.path
@@ -163,6 +172,11 @@ async def require_local_browser_origin(request: Request, call_next):
                 return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
         elif request.headers.get('sec-fetch-site') not in {None, 'same-origin', 'none'}:
             return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
+        elif _is_mobile_write(request.method, path.rstrip('/')):
+            try:
+                await run_in_threadpool(_require_agent_write_auth, request, ROOT)
+            except HTTPException as exc:
+                return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
     response = await call_next(request)
     if DEMO_MODE and path.startswith('/api/'):
         response.headers['X-Study-Inbox-Demo'] = '1'
@@ -343,21 +357,24 @@ def tasks(request: Request):
     return Response(content=raw, media_type='application/json', headers={'ETag': etag})
 
 
+def _grades_payload(*, include_ignored: bool):
+    hidden = store.ignored()
+    rows = store.list_scores(source='jw')
+
+    def ignored(row):
+        return ('score', f"jw|{row['course']}") in hidden
+
+    if include_ignored:
+        return [dict(row, ignored=ignored(row)) for row in rows]
+    return [row for row in rows if not ignored(row)]
+
+
 @app.get('/api/grades')
 def grades(include_ignored: str | None = None):
     editing = include_ignored == '1'
-
-    def build():
-        hidden = store.ignored()
-        rows = store.list_scores(source='jw')
-        def ignored(row):
-            return ('score', f"jw|{row['course']}") in hidden
-
-        if editing:
-            return [dict(row, ignored=ignored(row)) for row in rows]
-        return [row for row in rows if not ignored(row)]
-
-    raw, _ = _cached_json_bytes('grades', build, extra_key=editing)
+    raw, _ = _cached_json_bytes(
+        'grades', lambda: _grades_payload(include_ignored=editing), extra_key=editing,
+    )
     return Response(content=raw, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 
@@ -387,12 +404,14 @@ def _innovation_credits_payload():
     return {'source': 'jw', **snapshot}
 
 
+def _online_courses_payload():
+    courses, generated_at = store.list_online_courses()
+    return {'courses': courses, 'generated_at': generated_at}
+
+
 @app.get('/api/online-courses')
 def online_courses():
-    def _build():
-        courses, generated_at = store.list_online_courses()
-        return {'courses': courses, 'generated_at': generated_at}
-    raw, _ = _cached_json_bytes('online_courses', _build)
+    raw, _ = _cached_json_bytes('online_courses', _online_courses_payload)
     return Response(content=raw, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 
@@ -496,6 +515,34 @@ def calendar():
 @app.get('/api/term')
 def get_term():
     return JSONResponse(store.get_term_with_calendar(), headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/api/device/overview')
+def device_overview(request: Request, response: Response):
+    _require_agent_write_auth(request, ROOT)
+    response.headers['Cache-Control'] = 'no-store'
+    exam_fields = ('id', 'title', 'course', 'start_at', 'due_at', 'status', 'url')
+    try:
+        with closing(store.connect()) as db:
+            revision = store._read_db_revision(db)
+        return {
+            'ok': True,
+            'revision': revision,
+            'generated_at': datetime.now().isoformat(timespec='seconds'),
+            'term': store.get_term_with_calendar(),
+            'timetable': timetable_entries(store.list_timetable()),
+            'schedule': store.list_schedule_events(),
+            'exams': [
+                {field: task[field] for field in exam_fields}
+                for task in store.list() if task['type'] == 'exam' and task['start_at']
+            ],
+            'grades': _grades_payload(include_ignored=True),
+            'academic_summary': academic_summary(response),
+            'innovation_credits': innovation_credits(response),
+            'online_courses': _online_courses_payload(),
+        }
+    except (sqlite3.Error, json.JSONDecodeError):
+        raise HTTPException(503, '设备总览暂时无法读取，请稍后重试') from None
 
 
 @app.put('/api/term')
