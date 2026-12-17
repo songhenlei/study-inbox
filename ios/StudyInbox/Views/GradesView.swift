@@ -22,28 +22,15 @@ struct GradesView: View {
     }
 
     var body: some View {
-        List {
-            if overview.errorMessage != nil || overview.cachedAt != nil {
-                Section {
-                    OverviewStatusBanner(overview: overview)
-                }
-            }
-
+        StudyPage("课程成绩") {
+            OverviewStatusBanner(overview: overview)
             if overview.overview == nil {
-                Section {
-                    ContentUnavailableView {
-                        Label("暂无成绩缓存", systemImage: "graduationcap")
-                    } description: {
-                        Text(hasPCAddress ? "下拉刷新从电脑端获取教务汇总、二课学分和单科成绩。" : "请先在「设置」填写电脑根地址后刷新。")
-                    } actions: {
-                        if hasPCAddress {
-                            Button("立即刷新") {
-                                Task { await overview.refresh(address: address, token: token) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                    }
+                ContentUnavailableView {
+                    Label("暂无课程成绩", systemImage: "graduationcap")
+                } description: {
+                    Text(hasPCAddress ? "下拉刷新课程成绩" : "连接电脑后可查看课程成绩")
                 }
+                .studyCard()
             } else {
                 if let summary = overview.overview?.academic_summary?.summary {
                     academicSummarySection(summary)
@@ -52,21 +39,15 @@ struct GradesView: View {
                 gradesSection
             }
         }
-        .navigationTitle("成绩")
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button(editing ? "完成" : "编辑") {
-                    editing.toggle()
-                }
-                .disabled(overview.overview == nil || overview.writing)
-
-                Button {
+                Button(editing ? "完成" : "编辑") { editing.toggle() }
+                    .disabled(overview.overview == nil || overview.writing)
+                Button("刷新") {
                     Task { await overview.refresh(address: address, token: token) }
-                } label: {
-                    if overview.loading { ProgressView() } else { Image(systemName: "arrow.clockwise") }
                 }
-                .disabled(overview.loading)
+                .buttonStyle(StudyButtonStyle(primary: true))
+                .disabled(overview.loading || overview.writing)
             }
         }
         .refreshable {
@@ -90,13 +71,13 @@ struct GradesView: View {
         let earnedNum = summary.earned_credits.flatMap(Double.init)
         let requiredNum = summary.required_credits.flatMap(Double.init)
 
-        return Section("教务官方学业汇总") {
+        return StudySection("教务官方") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(summary.scope.map { $0.isEmpty ? "平均学分绩点" : "平均学分绩点（\($0)）" } ?? "平均学分绩点")
+                        Text(summary.scope.map { $0.isEmpty ? "GPA" : "GPA（\($0)）" } ?? "GPA")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StudyStyle.secondary)
                         Text(nonEmpty(summary.gpa) ?? "—")
                             .font(.system(size: 34, weight: .bold, design: .rounded))
                     }
@@ -104,7 +85,7 @@ struct GradesView: View {
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("已获 / 要求学分")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StudyStyle.secondary)
                         Text("\(earnedText) / \(requiredText)")
                             .font(.title3.weight(.semibold))
                     }
@@ -112,13 +93,7 @@ struct GradesView: View {
 
                 if let earnedNum, let requiredNum, earnedNum >= 0, requiredNum > 0 {
                     ProgressView(value: min(earnedNum, requiredNum), total: requiredNum)
-                        .tint(.accentColor)
-                }
-
-                if let fetched = nonEmpty(summary.fetched_at) {
-                    Text("来自教务学业情况查询，获取于 \(fetched.replacingOccurrences(of: "T", with: " "))")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .tint(StudyStyle.blue)
                 }
             }
             .padding(.vertical, 4)
@@ -126,8 +101,8 @@ struct GradesView: View {
     }
 
     private func innovationSection(_ payload: InnovationCreditsPayload?) -> some View {
-        Section("创新创业 / 二课学分") {
-            if let status = payload?.status, let notice = innovationStatusNotice(status, fetchedAt: payload?.fetched_at) {
+        StudySection("创新创业 · 二课学分") {
+            if !overview.isOfflineCache, let status = payload?.status, let notice = innovationStatusNotice(status) {
                 Text(notice)
                     .font(.footnote)
                     .foregroundStyle(.orange)
@@ -135,9 +110,9 @@ struct GradesView: View {
 
             let items = payload?.items ?? []
             if items.isEmpty {
-                Text("教务暂无创新创业/二课学分记录")
+                Text("暂无二课学分记录")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StudyStyle.secondary)
             } else {
                 VStack(spacing: 8) {
                     HStack {
@@ -147,7 +122,7 @@ struct GradesView: View {
                         Text("退回").frame(width: 52, alignment: .trailing)
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StudyStyle.secondary)
 
                     Divider()
 
@@ -167,36 +142,29 @@ struct GradesView: View {
                 }
                 .padding(.vertical, 2)
             }
-
-            if let fetched = nonEmpty(payload?.fetched_at) {
-                Text("获取于 \(fetched.replacingOccurrences(of: "T", with: " ")) · 仅教务认定分值")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 
+    @ViewBuilder
     private var gradesSection: some View {
-        Section {
-            if editing && !canWrite {
-                Label("离线模式或未连接电脑时无法修改忽略状态", systemImage: "wifi.slash")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-            }
-            if visibleGrades.isEmpty {
-                Text("教务暂未公布课程成绩")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(visibleGrades) { grade in
-                    gradeCard(grade)
-                }
-            }
-        } header: {
-            Text("课程成绩（\(visibleGrades.count)）")
-        } footer: {
-            if editing {
-                Text("忽略仅隐藏单科成绩卡片，不影响上方学业汇总与二课学分。")
-            }
+        let grades = visibleGrades
+        HStack(spacing: 6) {
+            Text("单科成绩")
+            Text(String(grades.count))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(StudyStyle.separator, in: Capsule())
+        }
+        .font(.footnote.weight(.semibold))
+        .foregroundStyle(StudyStyle.secondary)
+        .padding(.leading, 6)
+        if grades.isEmpty {
+            Text("暂无单科成绩")
+                .foregroundStyle(StudyStyle.secondary)
+                .studyCard()
+        }
+        ForEach(grades) { grade in
+            gradeCard(grade).studyCard()
         }
     }
 
@@ -207,6 +175,8 @@ struct GradesView: View {
                 HStack(spacing: 6) {
                     Text(grade.course)
                         .font(.headline)
+                        .foregroundStyle(StudyStyle.ink)
+                        .lineLimit(2)
                     if isIgnored {
                         Text("已忽略")
                             .font(.caption2)
@@ -218,7 +188,8 @@ struct GradesView: View {
                 }
                 Text(gradeMeta(grade))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .foregroundStyle(StudyStyle.secondary)
             }
 
             Spacer()
@@ -234,8 +205,7 @@ struct GradesView: View {
                         }
                     }
                 }
-                .buttonStyle(.bordered)
-                .tint(isIgnored ? .blue : .orange)
+                .buttonStyle(StudyButtonStyle())
                 .disabled(!canWrite)
             }
         }
@@ -268,22 +238,12 @@ struct GradesView: View {
         return trimmed
     }
 
-    private func innovationStatusNotice(_ status: String, fetchedAt: String?) -> String? {
-        let base: String?
+    private func innovationStatusNotice(_ status: String) -> String? {
         switch status {
-        case "needs_reauth":
-            base = "教务登录已失效，请重新登录后在电脑同步。"
-        case "needs_vpn":
-            base = "无法连接教务，请接入校园网或开启零信任后同步。"
-        case "error":
-            base = "暂时无法读取教务创新创业学分，请稍后重试。"
-        default:
-            base = nil
+        case "needs_reauth": return "教务登录已失效，请重新登录"
+        case "needs_vpn": return "请接入校园网或开启零信任"
+        case "error": return "二课学分暂时无法更新"
+        default: return nil
         }
-        guard let base else { return nil }
-        if nonEmpty(fetchedAt) != nil {
-            return base + " 当前显示上次成功获取的数据。"
-        }
-        return base
     }
 }

@@ -5,92 +5,53 @@ struct OnlineCoursesView: View {
     @AppStorage("pcAddress") private var address = ""
     @AppStorage("pcToken") private var token = ""
 
-    private var hasPCAddress: Bool {
-        !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var courses: [OnlineCourse] {
-        overview.overview?.online_courses?.courses ?? []
-    }
+    @ObservedObject var model: InboxModel
+    let courses: [OnlineCourse]
+    let hasLocalCourses: Bool
 
     var body: some View {
-        List {
-            if overview.errorMessage != nil || overview.cachedAt != nil {
-                Section {
-                    OverviewStatusBanner(overview: overview)
+        VStack(alignment: .leading, spacing: 12) {
+            OverviewStatusBanner(overview: overview)
+            if courses.isEmpty && !hasLocalCourses {
+                ContentUnavailableView {
+                    Label("暂无网课", systemImage: "play.rectangle")
+                } description: {
+                    Text(address.isEmpty ? "连接电脑后可查看网课进度" : "下拉刷新网课进度")
                 }
+                .studyCard()
             }
-
-            if overview.overview == nil {
-                Section {
-                    ContentUnavailableView {
-                        Label("暂无网课缓存", systemImage: "play.rectangle")
-                    } description: {
-                        Text(hasPCAddress ? "下拉刷新从电脑端获取网课进度。" : "请先在「设置」填写电脑根地址后刷新。")
-                    } actions: {
-                        if hasPCAddress {
-                            Button("立即刷新") {
-                                Task { await overview.refresh(address: address, token: token) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                    }
-                }
-            } else if courses.isEmpty {
-                Section {
-                    ContentUnavailableView {
-                        Label("暂无含视频或测验的网课", systemImage: "play.rectangle.on.rectangle")
-                    } description: {
-                        Text("电脑端暂未同步到网课进度。")
-                    }
-                }
-            } else {
-                Section("网课列表（只读 · 共 \(courses.count) 门）") {
-                    ForEach(courses) { course in
-                        courseCard(course)
-                    }
-                }
+            ForEach(courses) { course in
+                courseCard(course)
+                    .studyCard()
             }
-        }
-        .navigationTitle("网课")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    Task { await overview.refresh(address: address, token: token) }
-                } label: {
-                    if overview.loading { ProgressView() } else { Image(systemName: "arrow.clockwise") }
-                }
-                .disabled(overview.loading)
-            }
-        }
-        .refreshable {
-            await overview.refresh(address: address, token: token)
         }
         .task {
-            if hasPCAddress {
-                await overview.refresh(address: address, token: token)
-            }
+            if !address.isEmpty { await overview.refresh(address: address, token: token) }
         }
     }
 
     private func courseCard(_ course: OnlineCourse) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
+                Circle().fill(StudyStyle.courseColor(course.name))
+                    .frame(width: 7, height: 7)
+                    .padding(.top, 7)
                 Text(course.name)
                     .font(.headline)
+                    .foregroundStyle(StudyStyle.ink)
+                    .lineLimit(2)
                 Spacer()
                 Text(Platform(rawValue: course.source)?.label ?? course.source)
                     .font(.caption2.weight(.medium))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.14))
-                    .foregroundStyle(Color.accentColor)
+                    .background(StudyStyle.blue.opacity(0.14))
+                    .foregroundStyle(StudyStyle.blue)
                     .clipShape(Capsule())
             }
 
             ProgressView(value: course.progressRatio)
-                .tint(course.next == nil ? .green : .accentColor)
+                .tint(course.next == nil ? StudyStyle.green : StudyStyle.blue)
 
             HStack {
                 Text("已完成 \(course.items_done)/\(course.items_total)（\(course.progressPercent)%）")
@@ -101,7 +62,7 @@ struct OnlineCoursesView: View {
                 }
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(StudyStyle.secondary)
 
             if let next = course.next {
                 HStack(spacing: 6) {
@@ -109,8 +70,8 @@ struct OnlineCoursesView: View {
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background((next.kind == "quiz" ? Color.orange : Color.blue).opacity(0.15))
-                        .foregroundStyle(next.kind == "quiz" ? .orange : .blue)
+                        .background((next.kind == "quiz" ? StudyStyle.orange : StudyStyle.blue).opacity(0.15))
+                        .foregroundStyle(next.kind == "quiz" ? StudyStyle.orange : StudyStyle.blue)
                         .clipShape(Capsule())
                     Text(nextLabel(next))
                         .font(.footnote)
@@ -122,10 +83,16 @@ struct OnlineCoursesView: View {
                     .foregroundStyle(.green)
             }
 
-            if let rawURL = course.open_url, let url = URL(string: rawURL),
-               ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                Link("在浏览器打开课程", destination: url)
-                    .font(.footnote)
+            HStack {
+                if let rawURL = course.open_url ?? course.next?.url, let url = URL(string: rawURL),
+                   ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
+                    Link("打开网课", destination: url)
+                        .font(.subheadline.weight(.medium))
+                }
+                Spacer()
+                Button("忽略") { model.ignoreCourse(course) }
+                    .buttonStyle(StudyButtonStyle())
+                    .disabled(model.busy)
             }
 
             if let chapters = course.chapters, !chapters.isEmpty {
@@ -140,16 +107,16 @@ struct OnlineCoursesView: View {
                                     Spacer()
                                     Text("\(doneCount)/\(chapter.items.count)")
                                         .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(StudyStyle.secondary)
                                 }
                                 ForEach(chapter.items) { item in
                                     HStack(spacing: 6) {
                                         Image(systemName: item.status == "done" ? "checkmark.circle.fill" : "circle")
                                             .font(.caption2)
-                                            .foregroundStyle(item.status == "done" ? .green : .secondary)
+                                            .foregroundStyle(item.status == "done" ? StudyStyle.green : StudyStyle.secondary)
                                         Text(item.kind == "quiz" ? "[测验]" : "[视频]")
                                             .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(StudyStyle.secondary)
                                         Text([item.section_no, item.title].compactMap { $0 }.joined(separator: " "))
                                             .font(.caption)
                                             .lineLimit(2)
@@ -164,7 +131,6 @@ struct OnlineCoursesView: View {
                 .font(.footnote)
             }
         }
-        .padding(.vertical, 4)
     }
 
     private func nextLabel(_ next: OnlineNextItem) -> String {

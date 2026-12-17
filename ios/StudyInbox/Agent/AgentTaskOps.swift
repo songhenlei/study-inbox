@@ -446,7 +446,7 @@ enum AgentTaskOps {
             id: "\(index)-unignore-\(id)",
             op: "task.unignore",
             label: "恢复任务：\(target.title)",
-            detail: "移回收件箱",
+            detail: "移回学习",
             syncOverwriteRisk: false
         )
     }

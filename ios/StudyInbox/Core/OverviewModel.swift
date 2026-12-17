@@ -9,6 +9,7 @@ final class OverviewModel: ObservableObject {
     @Published private(set) var errorMessage: String?
 
     private let cache: OverviewCache?
+    private var refreshID = UUID()
 
     init(cache: OverviewCache? = OverviewCache.defaultCache()) {
         self.cache = cache
@@ -25,27 +26,66 @@ final class OverviewModel: ObservableObject {
         TermScheduleLogic.resolveTerm(overview?.term)
     }
 
-    func refresh(address: String, token: String) async {
-        guard !loading else { return }
+    func refresh(address: String, token: String, force: Bool = false) async {
+        guard !loading || force else { return }
+        // An upload may finish while a pre-import read is in flight. Only the newest read can publish.
+        let id = UUID()
+        refreshID = id
+        loading = true
+        defer { if id == refreshID { loading = false } }
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             isOfflineCache = cached != nil
-            errorMessage = cached == nil ? PCClientError.missingAddress.errorDescription : "未设置电脑地址，当前显示本地缓存"
+            errorMessage = PCClientError.missingAddress.errorDescription
             return
         }
-        loading = true
-        defer { loading = false }
         do {
             let response = try await PCClient.fetchOverview(address: trimmed, token: token)
+            guard id == refreshID else { return }
             let snapshot = CachedOverview(overview: response, cachedAt: TaskRules.clock())
             try? cache?.save(snapshot)
             cached = snapshot
             isOfflineCache = false
             errorMessage = nil
         } catch {
+            guard id == refreshID, !Task.isCancelled else { return }
             // Preserve old cache on any error (including 404 outdated server).
             isOfflineCache = cached != nil
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func importTimetablePDF(from url: URL, address: String, token: String) async throws -> Int {
+        _ = try PCClient.rootURL(from: address)
+        guard !writing else { throw PCClientError.writeInProgress }
+        writing = true
+        defer { writing = false }
+        let data = try await Self.readPDF(url)
+        let count = try await PCClient.importTimetablePDF(
+            data: data, filename: url.lastPathComponent, address: address, token: token
+        )
+        await refresh(address: address, token: token, force: true)
+        return count
+    }
+
+    // Read outside the main actor. File providers may omit size metadata or deliver short reads.
+    private nonisolated static func readPDF(_ url: URL) async throws -> Data {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            var data = Data()
+            let limit = PCClient.maxPDFBytes
+            while let chunk = try file.read(upToCount: min(256 * 1024, limit + 1 - data.count)), !chunk.isEmpty {
+                data.append(chunk)
+                guard data.count <= limit else { throw PCClientError.pdfTooLarge }
+            }
+            return data
+        } catch let error as PCClientError {
+            throw error
+        } catch {
+            throw PCClientError.unreadablePDF
         }
     }
 
@@ -56,7 +96,7 @@ final class OverviewModel: ObservableObject {
         let nextIgnored = !(grade.ignored ?? false)
         do {
             try await PCClient.setGradeIgnored(course: grade.course, ignored: nextIgnored, address: address, token: token)
-            await refresh(address: address, token: token)
+            await refresh(address: address, token: token, force: true)
             return nil
         } catch {
             return error.localizedDescription
@@ -69,7 +109,7 @@ final class OverviewModel: ObservableObject {
         defer { writing = false }
         do {
             _ = try await PCClient.createSchedule(input, address: address, token: token)
-            await refresh(address: address, token: token)
+            await refresh(address: address, token: token, force: true)
             return nil
         } catch {
             return error.localizedDescription
@@ -82,7 +122,7 @@ final class OverviewModel: ObservableObject {
         defer { writing = false }
         do {
             _ = try await PCClient.updateSchedule(id: id, input, address: address, token: token)
-            await refresh(address: address, token: token)
+            await refresh(address: address, token: token, force: true)
             return nil
         } catch {
             return error.localizedDescription
@@ -95,7 +135,7 @@ final class OverviewModel: ObservableObject {
         defer { writing = false }
         do {
             try await PCClient.deleteSchedule(id: id, address: address, token: token)
-            await refresh(address: address, token: token)
+            await refresh(address: address, token: token, force: true)
             return nil
         } catch {
             return error.localizedDescription

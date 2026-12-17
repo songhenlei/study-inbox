@@ -718,6 +718,20 @@ enum TermScheduleLogic {
         return set.sorted()
     }
 
+    // Prefer the selected week, then this week, then the first teaching week in the imported PDF.
+    static func weekAfterImport(_ rows: [TimetableRow], selected: Int, current: Int) -> Int {
+        var weeks = Set<Int>()
+        for row in rows {
+            weeks.formUnion(row.week_numbers ?? parseWeeks(row.weeks))
+            for alt in row.alternates ?? [] {
+                weeks.formUnion(alt.week_numbers ?? parseWeeks(alt.weeks ?? ""))
+            }
+        }
+        if weeks.contains(selected) { return selected }
+        if weeks.contains(current) { return current }
+        return weeks.filter { (1...53).contains($0) }.min() ?? current
+    }
+
     static func blocks(
         forWeek week: Int,
         term: ResolvedTerm,

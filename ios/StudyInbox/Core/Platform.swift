@@ -19,7 +19,7 @@ enum Platform: String, CaseIterable, Identifiable {
         let value: String
         switch self {
         case .yiban: value = "https://www.yiban.cn/login"
-        case .yuketang: value = "https://www.yuketang.cn/"
+        case .yuketang: value = "https://www.yuketang.cn/web"
         case .jw: value = "https://jwglxt.zstu.edu.cn/sso/jasiglogin"
         case .mooc: value = "https://www.icourse163.org/member/login.htm"
         case .chaoxing: value = "https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com"

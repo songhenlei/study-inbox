@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct ScheduleView: View {
     @ObservedObject var overview: OverviewModel
@@ -27,6 +28,10 @@ struct ScheduleView: View {
     @State private var selectedWeek: Int = 1
     @State private var initializedWeek = false
     @State private var activeSheet: ActiveSheet?
+    @State private var choosingPDF = false
+    @State private var confirmingImport = false
+    @State private var importing = false
+    @State private var importFocusDay: Int?
     @State private var exporting = false
     @State private var alertMessage: String?
 
@@ -64,49 +69,78 @@ struct ScheduleView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            weekHeader
-            if overview.errorMessage != nil || overview.cachedAt != nil {
-                OverviewStatusBanner(overview: overview)
-                    .padding(.horizontal)
-                    .padding(.vertical, 6)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+        VStack(spacing: 10) {
+            weekHeader.studyCard(padding: 8)
+            OverviewStatusBanner(overview: overview)
+            ScrollView {
+                contentBody
+                    .studyCard(padding: 8)
+                    .padding(.bottom, 12)
             }
-            Divider()
-            contentBody
+            .refreshable { await overview.refresh(address: address, token: token) }
         }
+        .padding(.horizontal, 12)
+        .background(StudyStyle.page)
         .navigationTitle("日程表")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
+        .toolbarBackground(StudyStyle.page, for: .navigationBar)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    activeSheet = .createSchedule
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .disabled(!hasPCAddress || overview.writing)
-
-                Button {
-                    Task { await exportICS() }
-                } label: {
-                    if exporting {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "square.and.arrow.up")
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 8) {
+                    Button(importing ? "导入中…" : "导入日程表") {
+                        guard hasPCAddress else {
+                            alertMessage = PCClientError.missingAddress.errorDescription
+                            return
+                        }
+                        confirmingImport = true
                     }
-                }
-                .disabled(!hasPCAddress || exporting)
+                    .buttonStyle(StudyButtonStyle(primary: true))
+                    .disabled(importing || overview.writing)
 
-                Button {
-                    Task { await overview.refresh(address: address, token: token) }
-                } label: {
-                    if overview.loading {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "arrow.clockwise")
+                    Button("新建日程") {
+                        guard hasPCAddress else {
+                            alertMessage = PCClientError.missingAddress.errorDescription
+                            return
+                        }
+                        activeSheet = .createSchedule
                     }
+                    .buttonStyle(StudyButtonStyle())
+                    .disabled(overview.writing)
+
+                    Menu {
+                        Button("导出日程", systemImage: "square.and.arrow.up") {
+                            Task { await exportICS() }
+                        }
+                        .disabled(!hasPCAddress || exporting || importing)
+                        Button("刷新", systemImage: "arrow.clockwise") {
+                            Task { await overview.refresh(address: address, token: token) }
+                        }
+                        .disabled(overview.loading || importing)
+                    } label: {
+                        if exporting || overview.loading {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                    }
+                    .accessibilityLabel("日程操作")
                 }
-                .disabled(overview.loading)
+            }
+        }
+        .confirmationDialog("导入日程表", isPresented: $confirmingImport, titleVisibility: .visible) {
+            Button("选择 PDF") { choosingPDF = true }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将替换上次导入的课程，保留自建日程。请选择不超过 10 MB 的教务 PDF。")
+        }
+        .fileImporter(isPresented: $choosingPDF, allowedContentTypes: [.pdf]) { (result: Result<URL, Error>) in
+            switch result {
+            case let .success(url):
+                Task { await importPDF(url) }
+            case let .failure(error):
+                if (error as? CocoaError)?.code != .userCancelled {
+                    alertMessage = PCClientError.unreadablePDF.errorDescription
+                }
             }
         }
         .task {
@@ -116,8 +150,10 @@ struct ScheduleView: View {
             }
             if hasPCAddress {
                 await overview.refresh(address: address, token: token)
-                selectedWeek = currentWeekNumber
             }
+        }
+        .onChange(of: term.startMonday) { _, _ in
+            if !importing && importFocusDay == nil { selectedWeek = currentWeekNumber }
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
@@ -180,11 +216,11 @@ struct ScheduleView: View {
             .frame(maxWidth: .infinity)
 
             if selectedWeek != currentWeekNumber {
-                Button("本周") {
+                Button("回到本周") {
                     selectedWeek = currentWeekNumber
                 }
                 .font(.caption.weight(.medium))
-                .buttonStyle(.bordered)
+                .buttonStyle(StudyButtonStyle())
             }
 
             Button {
@@ -195,49 +231,38 @@ struct ScheduleView: View {
             }
             .disabled(selectedWeek >= 53)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(uiColor: .systemBackground))
     }
 
     @ViewBuilder
     private var contentBody: some View {
-        if overview.overview == nil {
+        let weekBlocks = blocks
+        if importing {
+            ProgressView("正在导入日程表…")
+                .frame(maxWidth: .infinity, minHeight: 180)
+        } else if overview.overview == nil {
             ContentUnavailableView {
                 Label("暂无日程数据", systemImage: "calendar")
             } description: {
-                Text(hasPCAddress ? "下拉或点击右上角刷新，从电脑端获取课表与日程。" : "请先在「设置」中配置电脑根地址后刷新。")
-            } actions: {
-                if hasPCAddress {
-                    Button("立即刷新") {
-                        Task { await overview.refresh(address: address, token: token) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
+                Text(hasPCAddress ? "下拉刷新或导入教务 PDF。" : "请先在设置 → 连接电脑填写电脑地址")
             }
-        } else if blocks.isEmpty {
-            ScrollView {
-                ContentUnavailableView {
-                    Label("第 \(selectedWeek) 周暂无安排", systemImage: "calendar.badge.clock")
-                } description: {
-                    Text("本周没有课表课程、日程或固定时间考试。点击右上角 + 可添加日程。")
-                }
-                .padding(.top, 48)
-            }
-            .refreshable {
-                await overview.refresh(address: address, token: token)
+        } else if weekBlocks.isEmpty {
+            ContentUnavailableView {
+                Label("第 \(selectedWeek) 周暂无安排", systemImage: "calendar.badge.clock")
+            } description: {
+                Text("可以切换周次、导入日程表或新建日程。")
             }
         } else {
-            weekGrid
+            weekGrid(weekBlocks)
         }
     }
 
-    private var weekGrid: some View {
+    private func weekGrid(_ weekBlocks: [ScheduleBlock]) -> some View {
+        let dates = weekDates
         let totalHours = endHour - startHour
         let totalHeight = CGFloat(totalHours) * hourHeight
         let todayKey = TermScheduleLogic.dateOnlyFormatter().string(from: Date())
 
-        return ScrollView(.vertical) {
+        return ScrollViewReader { proxy in
             HStack(alignment: .top, spacing: 0) {
                 // Left time axis
                 VStack(spacing: 0) {
@@ -259,9 +284,9 @@ struct ScheduleView: View {
                     HStack(alignment: .top, spacing: 4) {
                         ForEach(0..<7, id: \.self) { index in
                             let dayNum = index + 1
-                            let date = index < weekDates.count ? weekDates[index] : Date()
+                            let date = index < dates.count ? dates[index] : Date()
                             let isToday = TermScheduleLogic.dateOnlyFormatter().string(from: date) == todayKey
-                            let dayBlocks = blocks.filter { $0.dayIndex == dayNum }
+                            let dayBlocks = weekBlocks.filter { $0.dayIndex == dayNum }
 
                             VStack(spacing: 0) {
                                 // Day header
@@ -282,7 +307,7 @@ struct ScheduleView: View {
                                     // Hour divider lines
                                     ForEach(0..<totalHours, id: \.self) { idx in
                                         Rectangle()
-                                            .fill(Color.secondary.opacity(0.14))
+                                            .fill(StudyStyle.separator)
                                             .frame(width: columnWidth, height: 0.5)
                                             .offset(y: CGFloat(idx) * hourHeight)
                                     }
@@ -295,15 +320,19 @@ struct ScheduleView: View {
                                 .frame(width: columnWidth, height: totalHeight, alignment: .topLeading)
                                 .clipped()
                             }
+                            .id("weekday-\(dayNum)")
                         }
                     }
                     .padding(.trailing, 8)
                 }
+                .onAppear {
+                    if let day = importFocusDay {
+                        proxy.scrollTo("weekday-\(day)", anchor: .leading)
+                        importFocusDay = nil
+                    }
+                }
             }
             .padding(.bottom, 16)
-        }
-        .refreshable {
-            await overview.refresh(address: address, token: token)
         }
     }
 
@@ -324,9 +353,9 @@ struct ScheduleView: View {
 
     private func blockColor(_ kind: ScheduleBlockKind) -> Color {
         switch kind {
-        case .course: return .blue
+        case .course: return StudyStyle.blue
         case .schedule: return .teal
-        case .exam: return .red
+        case .exam: return StudyStyle.red
         }
     }
 
@@ -345,7 +374,7 @@ struct ScheduleView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(block.title)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(StudyStyle.ink)
                     .lineLimit(2)
                     .truncationMode(.tail)
 
@@ -389,6 +418,34 @@ struct ScheduleView: View {
         return f.string(from: date)
     }
 
+    @MainActor
+    private func importPDF(_ url: URL) async {
+        guard !importing else { return }
+        importing = true
+        defer { importing = false }
+        do {
+            let count = try await overview.importTimetablePDF(from: url, address: address, token: token)
+            let success = "已导入 \(count) 条课程"
+            if let error = overview.errorMessage {
+                alertMessage = "\(success)。刷新失败，请下拉刷新。\n\(error)"
+                return
+            }
+            let rows = overview.overview?.timetable ?? []
+            let imported = rows.filter { $0.source == "import" }
+            if count > 0 {
+                selectedWeek = TermScheduleLogic.weekAfterImport(
+                    imported.isEmpty ? rows : imported, selected: selectedWeek, current: currentWeekNumber
+                )
+                importFocusDay = blocks.first(where: {
+                    $0.kind == .course && (imported.isEmpty || $0.courseRow?.source == "import")
+                })?.dayIndex
+            }
+            alertMessage = success
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
     private func exportICS() async {
         exporting = true
         defer { exporting = false }
@@ -401,7 +458,7 @@ struct ScheduleView: View {
     }
 }
 
-private struct ScheduleEditorSheet: View {
+struct ScheduleEditorSheet: View {
     let event: ScheduleEvent?
     let defaultDate: Date
     let isOffline: Bool
@@ -421,6 +478,7 @@ private struct ScheduleEditorSheet: View {
     init(
         event: ScheduleEvent?,
         defaultDate: Date,
+        defaultHour: Int = 9,
         isOffline: Bool,
         onSave: @escaping (ScheduleWriteInput) async -> String?,
         onDelete: (() async -> String?)?
@@ -431,7 +489,7 @@ private struct ScheduleEditorSheet: View {
         self.onSave = onSave
         self.onDelete = onDelete
 
-        let defaultStart = TermScheduleLogic.calendar.date(bySettingHour: 9, minute: 0, second: 0, of: defaultDate) ?? Date()
+        let defaultStart = TermScheduleLogic.calendar.date(bySettingHour: defaultHour, minute: 0, second: 0, of: defaultDate) ?? Date()
         let parsedStart = event.flatMap { TaskRules.due($0.start_at) }.flatMap { TaskRules.formatter().date(from: $0) }
         let parsedEnd = event.flatMap { TaskRules.due($0.end_at) }.flatMap { TaskRules.formatter().date(from: $0) }
 
@@ -457,7 +515,7 @@ private struct ScheduleEditorSheet: View {
                     DatePicker("开始时间", selection: $startDate)
                     DatePicker("结束时间", selection: $endDate)
                     TextField("地点（可选）", text: $location)
-                    TextField("备注（可选，会显示在日程块内）", text: $note, axis: .vertical)
+                    TextField("备注（可选）", text: $note, axis: .vertical)
                         .lineLimit(2...5)
                 }
 

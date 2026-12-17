@@ -11,7 +11,26 @@ final class InboxModel: ObservableObject {
     private var store: TaskStore?
     private var started = false
 
-    var databasePath: String { store?.url.lastPathComponent ?? "不可用" }
+    var databasePath: String { store?.url.path ?? "不可用" }
+
+    var lastSync: Date? {
+        state.meta["syncedAt"].flatMap { TaskRules.formatter().date(from: $0) }
+    }
+
+    func issue(for platform: Platform) -> String? {
+        guard loggedIn.contains(platform) else { return nil }
+        return state.meta["issue." + platform.id]
+    }
+
+    func syncAll(overview: OverviewModel) async {
+        guard !busy else { return }
+        _ = await sync()
+        let address = UserDefaults.standard.string(forKey: "pcAddress") ?? ""
+        if !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let token = UserDefaults.standard.string(forKey: "pcToken") ?? ""
+            await overview.refresh(address: address, token: token)
+        }
+    }
 
     init() {
         do {
@@ -28,28 +47,38 @@ final class InboxModel: ObservableObject {
         catch { message = "读取失败 · " + error.localizedDescription }
     }
 
-    func start() async {
+    func start(overview: OverviewModel) async {
         guard !started else { return }
         started = true
-        _ = await sync()
+        await syncAll(overview: overview)
     }
 
-    func recordLogin(_ platform: Platform) async {
+    func recordLogin(_ platform: Platform) async -> Bool {
         let cookies = await WebSession.cookies()
         guard SavedCookies.save(cookies, for: platform) else {
-            message = "无法保存平台登录态"
-            return
+            message = "无法保存平台登录信息"
+            return false
         }
-        if save({ $0.meta["login." + platform.id] = "yes"; $0.meta["state." + platform.id] = "已登录" }) {
+        if save({
+            $0.meta["login." + platform.id] = "yes"
+            $0.meta["state." + platform.id] = "已登录"
+            $0.meta["issue." + platform.id] = nil
+        }) {
             loggedIn.insert(platform)
+            return true
         }
+        return false
     }
 
     func clear(_ platform: Platform) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        guard save({ $0.meta["login." + platform.id] = "no"; $0.meta["state." + platform.id] = "未登录" }) else { return }
+        guard save({
+            $0.meta["login." + platform.id] = "no"
+            $0.meta["state." + platform.id] = "未登录"
+            $0.meta["issue." + platform.id] = nil
+        }) else { return }
         loggedIn.remove(platform)
         SavedCookies.clear(platform)
         await WebSession.clear(platform)
@@ -57,6 +86,18 @@ final class InboxModel: ObservableObject {
 
     func edit(_ task: StudyTask, _ operation: String, status: String? = nil) {
         _ = save { $0.edit(task, operation: DeviceOp(op: operation, id: task.id, status: status)) }
+    }
+
+    func ignoreCourse(_ course: OnlineCourse) {
+        // Store a local course entry so a hidden online course can also be restored offline.
+        let task = state.tasks[course.taskID] ?? StudyTask(
+            course.source, "course:" + course.course_id, "course", course.name,
+            course: course.name, url: course.open_url, kind: "course"
+        )
+        _ = save {
+            $0.tasks[task.id] = task
+            $0.edit(task, operation: DeviceOp(op: "ignore", id: task.id, status: nil))
+        }
     }
 
     func applyAgentPlan(_ plan: PendingTaskPlan) throws {
@@ -69,6 +110,7 @@ final class InboxModel: ObservableObject {
 
     func sync() async -> Bool {
         guard !busy, store != nil else { return false }
+        message = ""
         busy = true
         defer { busy = false }
         var cookies = await WebSession.cookies()
@@ -90,6 +132,7 @@ final class InboxModel: ObservableObject {
         for platform in Platform.allCases where loggedIn.contains(platform) {
             if Task.isCancelled { return false }
             let key = "state." + platform.id
+            let issueKey = "issue." + platform.id
             do {
                 let jar = URLSessionConfiguration.ephemeral.httpCookieStorage!
                 for cookie in cookies where platform.owns(host: cookie.domain) { jar.setCookie(cookie) }
@@ -99,7 +142,12 @@ final class InboxModel: ObservableObject {
                 let result = try await fetcher.fetch()
                 try Task.checkCancellation()
                 let status = ["本地已同步 \(result.items.count) 条", result.note].compactMap { $0 }.joined(separator: " · ")
-                guard save({ $0.ingest(result.items); $0.meta[key] = status }) else { success = false; continue }
+                guard save({
+                    $0.ingest(result.items)
+                    $0.meta[key] = status
+                    $0.meta[issueKey] = result.note == nil ? nil : "部分内容未同步，请稍后重试"
+                    $0.meta["syncedAt"] = TaskRules.clock()
+                }) else { success = false; continue }
                 if let address = UserDefaults.standard.string(forKey: "pcAddress"),
                    !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     do {
@@ -107,14 +155,26 @@ final class InboxModel: ObservableObject {
                         if !save({ $0.meta[key] = status + " · 电脑已同步" }) { success = false }
                     } catch {
                         success = false
-                        _ = save { $0.meta[key] = status + " · 电脑同步失败，待下次重试" }
+                        _ = save {
+                            $0.meta[key] = status + " · 电脑同步失败，待下次重试"
+                            $0.meta[issueKey] = "手机已更新，连接电脑失败"
+                        }
                     }
                 }
             } catch {
                 if Task.isCancelled { return false }
                 success = false
-                let code = (error as? FetchError)?.rawValue ?? "error"
-                _ = save { $0.meta[key] = code + " · 保留原有任务" }
+                let failure = (error as? FetchError) ?? .error
+                let issue: String
+                switch failure {
+                case .needs_reauth: issue = "登录已失效，请重新登录"
+                case .needs_vpn: issue = "请连接校园网或零信任"
+                case .error: issue = "同步失败，请稍后重试"
+                }
+                _ = save {
+                    $0.meta[key] = failure.rawValue + " · 保留原有任务"
+                    $0.meta[issueKey] = issue
+                }
             }
         }
         return success
