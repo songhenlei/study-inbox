@@ -48,6 +48,10 @@ start.cmd
 
 `start.cmd lan` 和 `start.cmd demo` 不经过网关，直接起 Python。见 `docs/启动-Rust网关.md`。
 
+## Agent 可编辑接口（课表 / 课程）
+
+面向本机或授权远程 LLM / CLI Agent 提供 `/api/agent/v1`（自描述 `manifest`、扁平课表行、按课程聚合、默认 `dry_run` 预演、单事务原子批量写入、乐观锁与非回环 Token 鉴权）。详细契约与 `curl` 示例见 [`docs/agent-api.md`](docs/agent-api.md)。
+
 ## 手动启动（开发用）
 
 日常使用直接双击桌面图标「Study Inbox」（快捷方式指向 `wscript.exe //B //Nologo start-app.vbs`，由它隐藏 cmd 拉起 `rust-core\bin\study-inbox-app.exe`）即可打开原生 WebView2 桌面应用窗口，自动管理本机 8789 网关与隐藏 Python worker（8790），架构与退出机制见 `docs/应用壳-WebView2.md`。`start.cmd` 仍保留作为传统网关/LAN/Demo 启动入口；下方命令仍可单独用 8788 做开发。

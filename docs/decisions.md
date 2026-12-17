@@ -42,6 +42,12 @@ D0 是 2026-12-13 立项时的决定。现在以 D1 为准，D0 正文不改。
 - 原因：当天晚些时候和 12-16 的实测是 483。代码仍会探测公网再失败，探测不等于成功。
 - 替代：删掉 `zstu_net.py`。它还被用来描述其他校园站的解析，所以保留文件，但文档不再承诺教务免 VPN。
 
+## D1-04 · 新增 Agent 专用课表/课程编辑命名空间（`/api/agent/v1`）
+
+- 决定：在 Python worker 侧新增 `/api/agent/v1`（`manifest` / `timetable` / `courses` / `timetable/apply`），提供扁平稳定 ID、默认 `dry_run` 预演、单事务原子批量写入、`expected_revision` 409 乐观并发、落盘前备份快照与「本机回环免 token、非回环强鉴权」策略，不改动现有 `/api/timetable*` 与前端编辑接口。
+- 原因：现有 `/api/timetable` 返回折叠 `alternates` 形态且仅支持单条 CRUD，不适合 LLM/CLI Agent 安全批量改课表或按课程批量维护；独立命名空间能保持向后兼容并提供自描述契约与原子回滚。
+- 替代：直接改造 `/api/timetable` 响应结构或给前端写接口加批处理 —— 会破坏现有前端/Rust 网关只读契约与既有测试。
+
 ## 模板
 
 ## D?-?? · 标题

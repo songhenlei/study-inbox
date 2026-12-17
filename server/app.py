@@ -33,6 +33,7 @@ from core.store import (
 )
 from core.timetable import parse_json, parse_pdf, timetable_entries
 from adapters.registry import ADAPTERS, describe as describe_adapters
+from server.agent_api import create_agent_router
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO_MODE = os.environ.get('STUDY_INBOX_DEMO') == '1'
@@ -806,6 +807,15 @@ def _sync_platform_data(platform, cfg):
         raise HTTPException(503, '同步写入失败，请稍后重试') from None
     return {'synced': len(items), 'platform': platform}
 
+
+
+app.include_router(
+    create_agent_router(
+        get_store=lambda: store,
+        get_root=lambda: ROOT,
+        notify_change=lambda reason: _notify_change(reason),
+    )
+)
 
 
 @app.get('/', include_in_schema=False)

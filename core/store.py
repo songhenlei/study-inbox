@@ -1,15 +1,21 @@
+import contextlib
 import hashlib
 import json
 import math
 import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from threading import RLock
 
-from core.timetable import _entry, fingerprint
+from core.timetable import _day, _entry, _field, _weeks, fingerprint
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 FIELDS = ('id', 'source', 'native_id', 'type', 'title', 'course', 'start_at', 'due_at', 'due_date_hint', 'status', 'url', 'url_kind', 'source_state', 'last_synced_at', 'confirmed_at', 'created_at', 'updated_at')
 TIMETABLE_FIELDS = ('day', 'start', 'end', 'name', 'weeks', 'room', 'teacher', 'kch', 'credit')
+TIMETABLE_WRITABLE_SET = frozenset(TIMETABLE_FIELDS)
+TIMETABLE_MATCH_SET = frozenset((*TIMETABLE_FIELDS, 'source'))
+MAX_AGENT_OPERATIONS = 500
 TIMETABLE_COLUMNS = ', '.join((*TIMETABLE_FIELDS, 'source', 'updated_at'))
 TIMETABLE_INSERT = (
     f'INSERT INTO timetable ({TIMETABLE_COLUMNS}, source_ref) '
@@ -49,6 +55,174 @@ class ManualDeadlineConflict(Exception):
         super().__init__('The saved manual deadline differs')
         self.due_at = due_at
         self.due_date_hint = due_date_hint
+
+
+class AgentRevisionConflict(Exception):
+    def __init__(self, current_revision: int, expected_revision: int):
+        super().__init__(
+            f'课表已被修改（期望 revision={expected_revision}，当前 revision={current_revision}），请重新读取后重试'
+        )
+        self.current_revision = current_revision
+        self.expected_revision = expected_revision
+
+
+class AgentValidationError(Exception):
+    def __init__(self, code: str, message: str, *, index: int | None = None, extra: dict | None = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.index = index
+        self.extra = dict(extra or {})
+
+    def to_detail(self) -> dict:
+        detail: dict = {'code': self.code, 'message': self.message}
+        if self.index is not None:
+            detail['index'] = self.index
+        detail.update(self.extra)
+        return detail
+
+
+def public_timetable_row(row: dict) -> dict:
+    try:
+        week_numbers = _weeks(row['weeks'])
+    except ValueError:
+        week_numbers = []
+    return {
+        'id': row['id'],
+        'day': row['day'],
+        'start': row['start'],
+        'end': row['end'],
+        'name': row['name'],
+        'weeks': row['weeks'],
+        'week_numbers': week_numbers,
+        'room': row['room'],
+        'teacher': row['teacher'],
+        'kch': row['kch'],
+        'credit': row['credit'],
+        'source': row['source'],
+        'updated_at': row['updated_at'],
+    }
+
+
+def _validate_positive_id(value, index: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise AgentValidationError('validation_error', 'id 必须是正整数', index=index, extra={'field': 'id'})
+    return value
+
+
+def _validate_client_ref(op: dict, index: int) -> str | None:
+    if 'client_ref' not in op or op['client_ref'] is None:
+        return None
+    ref = op['client_ref']
+    if not isinstance(ref, str) or len(ref) > 128:
+        raise AgentValidationError('invalid_request', 'client_ref 必须是长度不超过 128 的字符串', index=index)
+    return ref
+
+
+def _check_op_keys(op: dict, allowed: frozenset[str], index: int) -> None:
+    unknown = sorted(set(op.keys()) - allowed)
+    if unknown:
+        raise AgentValidationError(
+            'unknown_fields',
+            f'操作包含不支持的顶层字段：{", ".join(unknown)}',
+            index=index,
+            extra={'unknown_fields': unknown, 'allowed_fields': sorted(allowed)},
+        )
+
+
+def _check_dict_keys(data, allowed: frozenset[str], label: str, index: int, *, non_empty: bool = True) -> dict:
+    if not isinstance(data, dict):
+        raise AgentValidationError('invalid_request', f'{label} 必须是 JSON 对象', index=index)
+    if non_empty and not data:
+        code = 'empty_fields' if label == 'fields' else 'invalid_request'
+        raise AgentValidationError(code, f'{label} 不能为空', index=index)
+    unknown = sorted(set(data.keys()) - allowed)
+    if unknown:
+        raise AgentValidationError(
+            'unknown_fields',
+            f'{label} 包含不支持的字段：{", ".join(unknown)}',
+            index=index,
+            extra={'unknown_fields': unknown, 'allowed_fields': sorted(allowed)},
+        )
+    return data
+
+
+def _normalize_optional_code(value, label: str, index: int) -> str | None:
+    if value is None:
+        return None
+    if type(value) is int or (type(value) is float and math.isfinite(value)):
+        value = str(value)
+    try:
+        return _field(value, label) or None
+    except ValueError as exc:
+        raise AgentValidationError('validation_error', str(exc), index=index) from None
+
+
+def _normalize_match(match: dict, index: int) -> dict:
+    _check_dict_keys(match, TIMETABLE_MATCH_SET, 'match', index, non_empty=True)
+    norm: dict = {}
+    for key, val in match.items():
+        if key == 'day':
+            try:
+                norm['day'] = _day(val)
+            except ValueError as exc:
+                raise AgentValidationError('validation_error', str(exc), index=index, extra={'field': 'day'}) from None
+        elif key in ('start', 'end'):
+            if isinstance(val, bool) or not re.fullmatch(r'\d{1,2}', str(val)) or not 1 <= int(val) <= 12:
+                raise AgentValidationError('validation_error', f'match.{key} 必须是 1–12 的节次整数', index=index, extra={'field': key})
+            norm[key] = int(val)
+        elif key in ('name', 'weeks', 'source'):
+            try:
+                cleaned = _field(val, key)
+            except ValueError as exc:
+                raise AgentValidationError('validation_error', str(exc), index=index, extra={'field': key}) from None
+            if not cleaned:
+                raise AgentValidationError('validation_error', f'match.{key} 不能为空', index=index, extra={'field': key})
+            if key == 'name':
+                cleaned = cleaned.rstrip('★☆◇◆●○ \t')
+            norm[key] = cleaned
+        elif key in ('room', 'teacher'):
+            try:
+                norm[key] = _field(val, key)
+            except ValueError as exc:
+                raise AgentValidationError('validation_error', str(exc), index=index, extra={'field': key}) from None
+        elif key in ('kch', 'credit'):
+            norm[key] = _normalize_optional_code(val, '课程代码' if key == 'kch' else '学分', index)
+    return norm
+
+
+def _row_matches(row: dict, norm_match: dict) -> bool:
+    for key, expected in norm_match.items():
+        if key in ('kch', 'credit'):
+            if (row.get(key) or None) != expected:
+                return False
+        elif key in ('day', 'start', 'end'):
+            if int(row[key]) != expected:
+                return False
+        else:
+            if (row.get(key) or '') != expected:
+                return False
+    return True
+
+
+def _normalize_course_selector(op: dict, index: int) -> tuple[str, str | None]:
+    raw_name = op.get('name')
+    try:
+        name = _field(raw_name, '课程名').rstrip('★☆◇◆●○ \t')
+    except ValueError as exc:
+        raise AgentValidationError('validation_error', str(exc), index=index, extra={'field': 'name'}) from None
+    if not name:
+        raise AgentValidationError('validation_error', '课程名 name 不能为空', index=index, extra={'field': 'name'})
+    kch = _normalize_optional_code(op.get('kch'), '课程代码', index)
+    return name, kch
+
+
+def _normalize_validated_entry(payload: dict, index: int) -> dict:
+    try:
+        parsed = _entry(payload)
+    except ValueError as exc:
+        raise AgentValidationError('validation_error', str(exc), index=index) from None
+    return {'kch': None, 'credit': None, **parsed}
 
 
 def now():
@@ -276,6 +450,7 @@ class Store:
     def __init__(self, path):
         self.path = str(path)
         self._version = 0
+        self._write_lock = RLock()
         with self.connect() as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.execute('PRAGMA synchronous=NORMAL')
@@ -424,6 +599,379 @@ class Store:
             db.execute('DELETE FROM timetable')
             db.execute("DELETE FROM ignored WHERE kind = 'timetable'")
         self._bump()
+
+    def list_timetable_ignored(self) -> list[dict]:
+        with contextlib.closing(self.connect()) as db:
+            return [
+                dict(row)
+                for row in db.execute(
+                    "SELECT kind, ref, created_at FROM ignored WHERE kind = 'timetable' ORDER BY created_at ASC, ref ASC"
+                )
+            ]
+
+    def _run_timetable_batch(
+        self,
+        operations: list[dict],
+        *,
+        rows: list[dict],
+        db: sqlite3.Connection | None,
+    ) -> tuple[list[dict], dict]:
+        """按顺序在内存快照（db=None）或 SQLite 事务（db!=None）中执行整批课表操作。"""
+        simulate = db is None
+        stamp = now()
+        rows_by_id: dict[int, dict] = {int(r['id']): dict(r) for r in rows}
+        next_virtual_id = -1
+        results: list[dict] = []
+        summary = {'operations': len(operations), 'added': 0, 'updated': 0, 'deleted': 0, 'ignored_recorded': 0}
+
+        def ordered_rows() -> list[dict]:
+            return sorted(rows_by_id.values(), key=lambda r: (int(r['day']), int(r['start']), int(r['end']), int(r['id'])))
+
+        def do_insert(validated: dict) -> dict:
+            nonlocal next_virtual_id
+            values = {**validated, 'source': 'manual', 'updated_at': stamp, 'source_ref': None}
+            if simulate:
+                vid = next_virtual_id
+                next_virtual_id -= 1
+                stored = {**values, 'id': vid}
+                rows_by_id[vid] = stored
+                return public_timetable_row({**stored, 'id': None, 'updated_at': None})
+            assert db is not None
+            saved = dict(db.execute(
+                TIMETABLE_INSERT + f' RETURNING id, {TIMETABLE_COLUMNS}, source_ref', values
+            ).fetchone())
+            rows_by_id[int(saved['id'])] = saved
+            return public_timetable_row(saved)
+
+        def do_update(existing: dict, fields: dict, index: int) -> tuple[dict, dict]:
+            before = public_timetable_row(existing)
+            if simulate and int(existing['id']) < 0:
+                before = {**before, 'id': None, 'updated_at': None}
+            merged = {k: (fields[k] if k in fields else existing[k]) for k in TIMETABLE_FIELDS}
+            validated = _normalize_validated_entry(merged, index)
+            ref = existing.get('source_ref')
+            if existing['source'] != 'manual' and not ref:
+                ref = _timetable_ref(existing)
+            if simulate:
+                updated = {**existing, **validated, 'source_ref': ref}
+                rows_by_id[int(existing['id'])] = updated
+                after = public_timetable_row(updated)
+                if int(existing['id']) < 0:
+                    after = {**after, 'id': None, 'updated_at': None}
+                return before, after
+            assert db is not None
+            assignments = ', '.join(f'{k}=:{k}' for k in TIMETABLE_FIELDS)
+            saved = dict(db.execute(
+                f'UPDATE timetable SET {assignments}, updated_at=:updated_at, source_ref=:source_ref '
+                f'WHERE id=:id RETURNING id, {TIMETABLE_COLUMNS}, source_ref',
+                dict(validated, id=int(existing['id']), updated_at=stamp, source_ref=ref),
+            ).fetchone())
+            rows_by_id[int(saved['id'])] = saved
+            return before, public_timetable_row(saved)
+
+        def do_delete(existing: dict) -> tuple[dict, bool]:
+            before = public_timetable_row(existing)
+            if simulate and int(existing['id']) < 0:
+                before = {**before, 'id': None, 'updated_at': None}
+            ignored = existing['source'] != 'manual'
+            rows_by_id.pop(int(existing['id']), None)
+            if not simulate:
+                assert db is not None
+                row = db.execute('DELETE FROM timetable WHERE id = ? RETURNING *', (int(existing['id']),)).fetchone()
+                if row is not None and row['source'] != 'manual':
+                    db.execute(
+                        "INSERT OR IGNORE INTO ignored (kind, ref, created_at) VALUES ('timetable', ?, ?)",
+                        (row['source_ref'] or _timetable_ref(row), stamp),
+                    )
+            return before, ignored
+
+        for idx, op in enumerate(operations):
+            if not isinstance(op, dict):
+                raise AgentValidationError('invalid_request', '每条操作必须是 JSON 对象', index=idx)
+            op_name = op.get('op')
+            if not isinstance(op_name, str) or not op_name:
+                raise AgentValidationError('unknown_op', '缺少有效的 op 字段', index=idx)
+            client_ref = _validate_client_ref(op, idx)
+
+            if op_name == 'add':
+                _check_op_keys(op, frozenset({'op', 'entry', 'client_ref'}), idx)
+                entry_in = _check_dict_keys(op.get('entry'), TIMETABLE_WRITABLE_SET, 'entry', idx, non_empty=True)
+                validated = _normalize_validated_entry(entry_in, idx)
+                after = do_insert(validated)
+                summary['added'] += 1
+                results.append({
+                    'index': idx,
+                    'client_ref': client_ref,
+                    'op': 'add',
+                    'status': 'would_add' if simulate else 'added',
+                    'id': after['id'],
+                    'before': None,
+                    'after': after,
+                })
+
+            elif op_name == 'update':
+                _check_op_keys(op, frozenset({'op', 'id', 'fields', 'client_ref'}), idx)
+                entry_id = _validate_positive_id(op.get('id'), idx)
+                fields_in = _check_dict_keys(op.get('fields'), TIMETABLE_WRITABLE_SET, 'fields', idx, non_empty=True)
+                existing = rows_by_id.get(entry_id)
+                if existing is None:
+                    raise AgentValidationError('not_found', f'未找到 id={entry_id} 的课表记录', index=idx, extra={'id': entry_id})
+                before, after = do_update(existing, fields_in, idx)
+                summary['updated'] += 1
+                results.append({
+                    'index': idx,
+                    'client_ref': client_ref,
+                    'op': 'update',
+                    'status': 'would_update' if simulate else 'updated',
+                    'id': entry_id,
+                    'before': before,
+                    'after': after,
+                })
+
+            elif op_name == 'delete':
+                _check_op_keys(op, frozenset({'op', 'id', 'client_ref'}), idx)
+                entry_id = _validate_positive_id(op.get('id'), idx)
+                existing = rows_by_id.get(entry_id)
+                if existing is None:
+                    raise AgentValidationError('not_found', f'未找到 id={entry_id} 的课表记录', index=idx, extra={'id': entry_id})
+                before, ignored = do_delete(existing)
+                summary['deleted'] += 1
+                if ignored:
+                    summary['ignored_recorded'] += 1
+                results.append({
+                    'index': idx,
+                    'client_ref': client_ref,
+                    'op': 'delete',
+                    'status': 'would_delete' if simulate else 'deleted',
+                    'id': entry_id,
+                    'ignored_recorded': ignored,
+                    'before': before,
+                    'after': None,
+                })
+
+            elif op_name == 'upsert':
+                _check_op_keys(op, frozenset({'op', 'match', 'entry', 'client_ref'}), idx)
+                norm_match = _normalize_match(op.get('match'), idx)
+                entry_in = _check_dict_keys(op.get('entry'), TIMETABLE_WRITABLE_SET, 'entry', idx, non_empty=True)
+                matched = [r for r in ordered_rows() if _row_matches(r, norm_match)]
+                if len(matched) > 1:
+                    matched_ids = [int(r['id']) if int(r['id']) > 0 else None for r in matched]
+                    raise AgentValidationError(
+                        'ambiguous_match',
+                        f'upsert 匹配到 {len(matched)} 条课表记录，存在歧义，请缩小 match 条件或改用按 id 更新',
+                        index=idx,
+                        extra={'matched_count': len(matched), 'matched_ids': matched_ids},
+                    )
+                if not matched:
+                    defaults = {k: v for k, v in norm_match.items() if k in TIMETABLE_WRITABLE_SET}
+                    validated = _normalize_validated_entry({**defaults, **entry_in}, idx)
+                    after = do_insert(validated)
+                    summary['added'] += 1
+                    results.append({
+                        'index': idx,
+                        'client_ref': client_ref,
+                        'op': 'upsert',
+                        'status': 'would_add' if simulate else 'added',
+                        'id': after['id'],
+                        'before': None,
+                        'after': after,
+                    })
+                else:
+                    existing = matched[0]
+                    before, after = do_update(existing, entry_in, idx)
+                    summary['updated'] += 1
+                    results.append({
+                        'index': idx,
+                        'client_ref': client_ref,
+                        'op': 'upsert',
+                        'status': 'would_update' if simulate else 'updated',
+                        'id': after['id'],
+                        'before': before,
+                        'after': after,
+                    })
+
+            elif op_name == 'update_course':
+                _check_op_keys(op, frozenset({'op', 'name', 'kch', 'fields', 'client_ref'}), idx)
+                course_name, course_kch = _normalize_course_selector(op, idx)
+                fields_in = _check_dict_keys(op.get('fields'), TIMETABLE_WRITABLE_SET, 'fields', idx, non_empty=True)
+                matched = [
+                    r for r in ordered_rows()
+                    if r['name'] == course_name and (course_kch is None or (r.get('kch') or None) == course_kch)
+                ]
+                if not matched:
+                    suffix = f'（kch={course_kch}）' if course_kch else ''
+                    raise AgentValidationError(
+                        'not_found',
+                        f'未找到课程「{course_name}」{suffix}',
+                        index=idx,
+                        extra={'name': course_name, 'kch': course_kch},
+                    )
+                befores = []
+                afters = []
+                ids = []
+                for existing in matched:
+                    before, after = do_update(existing, fields_in, idx)
+                    befores.append(before)
+                    afters.append(after)
+                    ids.append(after['id'])
+                summary['updated'] += len(matched)
+                results.append({
+                    'index': idx,
+                    'client_ref': client_ref,
+                    'op': 'update_course',
+                    'status': 'would_update' if simulate else 'updated',
+                    'id': None,
+                    'ids': ids,
+                    'affected_count': len(matched),
+                    'before': befores,
+                    'after': afters,
+                })
+
+            elif op_name == 'delete_course':
+                _check_op_keys(op, frozenset({'op', 'name', 'kch', 'client_ref'}), idx)
+                course_name, course_kch = _normalize_course_selector(op, idx)
+                matched = [
+                    r for r in ordered_rows()
+                    if r['name'] == course_name and (course_kch is None or (r.get('kch') or None) == course_kch)
+                ]
+                if not matched:
+                    suffix = f'（kch={course_kch}）' if course_kch else ''
+                    raise AgentValidationError(
+                        'not_found',
+                        f'未找到课程「{course_name}」{suffix}',
+                        index=idx,
+                        extra={'name': course_name, 'kch': course_kch},
+                    )
+                befores = []
+                ids = []
+                ignored_count = 0
+                for existing in matched:
+                    before, ignored = do_delete(existing)
+                    befores.append(before)
+                    ids.append(before['id'])
+                    if ignored:
+                        ignored_count += 1
+                summary['deleted'] += len(matched)
+                summary['ignored_recorded'] += ignored_count
+                results.append({
+                    'index': idx,
+                    'client_ref': client_ref,
+                    'op': 'delete_course',
+                    'status': 'would_delete' if simulate else 'deleted',
+                    'id': None,
+                    'ids': ids,
+                    'affected_count': len(matched),
+                    'ignored_count': ignored_count,
+                    'before': befores,
+                    'after': None,
+                })
+
+            else:
+                raise AgentValidationError(
+                    'unknown_op',
+                    f'不支持的操作类型：{op_name}',
+                    index=idx,
+                    extra={'op': op_name},
+                )
+
+        return results, summary
+
+    def apply_timetable_operations(
+        self,
+        operations: list[dict],
+        *,
+        dry_run: bool = True,
+        expected_revision: int | None = None,
+        backup_dir: Path | None = None,
+        root_dir: Path | None = None,
+    ) -> dict:
+        if not isinstance(operations, list):
+            raise AgentValidationError('invalid_request', 'operations 必须是数组')
+        if not operations:
+            raise AgentValidationError('empty_operations', 'operations 至少需要包含 1 条操作')
+        if len(operations) > MAX_AGENT_OPERATIONS:
+            raise AgentValidationError(
+                'too_many_operations',
+                f'单次最多支持 {MAX_AGENT_OPERATIONS} 条操作',
+                extra={'max_operations': MAX_AGENT_OPERATIONS, 'count': len(operations)},
+            )
+
+        with self._write_lock:
+            current_rev = self._version
+            if expected_revision is not None and expected_revision != current_rev:
+                raise AgentRevisionConflict(current_rev, expected_revision)
+
+            with contextlib.closing(self.connect()) as db:
+                snapshot_rows = [
+                    dict(r)
+                    for r in db.execute(f'SELECT id, {TIMETABLE_COLUMNS}, source_ref FROM timetable ORDER BY day, start, end, id')
+                ]
+                ignored_rows = [
+                    dict(r)
+                    for r in db.execute(
+                        "SELECT kind, ref, created_at FROM ignored WHERE kind = 'timetable' ORDER BY created_at ASC, ref ASC"
+                    )
+                ]
+
+            # 阶段 1：先在内存快照上完整校验与预演，任何错误都不触碰库或备份文件。
+            sim_results, sim_summary = self._run_timetable_batch(operations, rows=snapshot_rows, db=None)
+            if dry_run:
+                return {
+                    'ok': True,
+                    'dry_run': True,
+                    'applied': False,
+                    'revision': current_rev,
+                    'previous_revision': current_rev,
+                    'backup_path': None,
+                    'summary': sim_summary,
+                    'results': sim_results,
+                }
+
+            # 阶段 2：落盘前保存当前课表 + ignored 快照。
+            backup_rel: str | None = None
+            if backup_dir is not None:
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                utc_now = datetime.now(timezone.utc)
+                fname = f"timetable-{utc_now.strftime('%Y%m%dT%H%M%S_%fZ')}.json"
+                backup_file = backup_dir / fname
+                backup_payload = {
+                    'captured_at': utc_now.isoformat(timespec='seconds').replace('+00:00', 'Z'),
+                    'revision': current_rev,
+                    'timetable': snapshot_rows,
+                    'ignored': ignored_rows,
+                }
+                backup_file.write_text(json.dumps(backup_payload, ensure_ascii=False, indent=2), encoding='utf-8')
+                if root_dir is not None:
+                    try:
+                        backup_rel = backup_file.resolve().relative_to(root_dir.resolve()).as_posix()
+                    except ValueError:
+                        backup_rel = backup_file.as_posix()
+                else:
+                    backup_rel = backup_file.as_posix()
+
+            # 阶段 3：单事务 BEGIN IMMEDIATE 原子提交。
+            with contextlib.closing(self.connect()) as db:
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    live_rows = [
+                        dict(r)
+                        for r in db.execute(
+                            f'SELECT id, {TIMETABLE_COLUMNS}, source_ref FROM timetable ORDER BY day, start, end, id'
+                        )
+                    ]
+                    real_results, real_summary = self._run_timetable_batch(operations, rows=live_rows, db=db)
+
+            self._bump()
+            return {
+                'ok': True,
+                'dry_run': False,
+                'applied': True,
+                'revision': self._version,
+                'previous_revision': current_rev,
+                'backup_path': backup_rel,
+                'summary': real_summary,
+                'results': real_results,
+            }
 
     def set_meta(self, key: str, value: str) -> None:
         with self.connect() as db:
