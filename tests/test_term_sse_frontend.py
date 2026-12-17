@@ -31,4 +31,5 @@ def test_frontend_term_api_and_timetable_sse_wired():
     assert 'fetchTerm()' in tt_js
     assert 'status === 404 || status === 405 || status === 501' in tt_js
     assert '!isRemoteViewer' in tt_js
-    assert 'return { open, refresh };' in tt_js
+    assert 'return { open, refresh' in tt_js
+    assert 'refreshSchedule' in tt_js
