@@ -17,7 +17,7 @@
 | 后端/接口 | `server/**`、`core/**`、`adapters/**`、`docs/agent-api*.md`、`docs/agent-assistant.md`、`docs/device-sync.md` |
 | 共享文档 | `docs/进展.md`（只追加）、`docs/并行工作.md`、`docs/decisions.md`、`docs/README.md` |
 
-状态表和规则以 [docs/并行工作.md](docs/并行工作.md) 为准，本文件只重复硬规则。当前测试：Python 377 passed, 1 skipped；Rust 61；Android core 43 + app 4；UI 检查 `check_grades_ui.cjs` / `check_schedule_ui.py` / `check_agent_chat_ui.py` 通过。iOS 原生代码在分支 `work/ios/20261217-ios-app`，未编译未合 main。
+状态表和规则以 [docs/并行工作.md](docs/并行工作.md) 为准，本文件只重复硬规则。当前测试：Python 397 passed, 1 skipped；Rust 63；Android core 43 + app 4；UI 检查 `check_grades_ui.cjs` / `check_schedule_ui.py` / `check_agent_chat_ui.py` 通过。iOS 原生代码在分支 `work/ios/20261217-ios-app`（本地 `243d634` 已加回 workflow），未编译未合 main。
 
 ## 硬规则
 
