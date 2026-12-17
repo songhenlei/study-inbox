@@ -939,7 +939,40 @@ pub fn run_pdf_worker() -> crate::Result<()> {
     Ok(())
 }
 
-fn parse_pdf(bytes: &[u8]) -> InputResult<Vec<Row>> {
+pub(crate) fn run_assistant_pdf_worker() -> crate::Result<()> {
+    use std::io::Read;
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::io::stdin().take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT {
+        return Err("PDF exceeds size limit".into());
+    }
+    serde_json::to_writer(std::io::stdout().lock(), &assistant_pdf_text(&bytes)?)?;
+    Ok(())
+}
+
+fn assistant_pdf_text(bytes: &[u8]) -> InputResult<String> {
+    pdf_magic(bytes)?;
+    let text = pdf_extract::extract_text_from_mem(bytes).map_err(|_| PDF_BAD)?;
+    if text.trim().is_empty() {
+        return Err(PDF_BAD.into());
+    }
+    // Keep one extra character so the attachment layer can report truncation.
+    Ok(text.chars().take(200_001).collect())
+}
+
+pub(crate) fn extract_assistant_text(bytes: &[u8]) -> InputResult<String> {
+    #[cfg(test)]
+    return assistant_pdf_text(bytes);
+
+    #[cfg(not(test))]
+    {
+        let raw = pdf_subprocess(bytes, "--parse-assistant-pdf")?;
+        serde_json::from_slice(&raw).map_err(|_| PDF_BAD.into())
+    }
+}
+
+fn pdf_subprocess(bytes: &[u8], mode: &str) -> InputResult<Vec<u8>> {
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
     use std::thread;
@@ -956,7 +989,7 @@ fn parse_pdf(bytes: &[u8]) -> InputResult<Vec<Row>> {
         cmd.creation_flags(0x08000000);
     }
     let mut child = cmd
-        .arg("--parse-timetable-pdf")
+        .arg(mode)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -994,6 +1027,11 @@ fn parse_pdf(bytes: &[u8]) -> InputResult<Vec<Row>> {
     if !status?.success() || !sent || raw.len() > 12 * 1024 * 1024 {
         return Err(PDF_BAD.into());
     }
+    Ok(raw)
+}
+
+fn parse_pdf(bytes: &[u8]) -> InputResult<Vec<Row>> {
+    let raw = pdf_subprocess(bytes, "--parse-timetable-pdf")?;
     let reply: Value = serde_json::from_slice(&raw).map_err(|_| PDF_BAD)?;
     if let Some(error) = reply.get("error").and_then(Value::as_str) {
         return Err(error.into());
@@ -1008,7 +1046,7 @@ fn parse_pdf(bytes: &[u8]) -> InputResult<Vec<Row>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 
@@ -1122,7 +1160,7 @@ mod tests {
 
     // Small synthetic, text-layer PDF. Every test string uses Identity-H plus
     // an explicit ToUnicode map; no real school document or font is needed.
-    fn sample_pdf(rotation: i64, page_count: usize, direct_unicode: bool) -> Vec<u8> {
+    pub(crate) fn sample_pdf(rotation: i64, page_count: usize, direct_unicode: bool) -> Vec<u8> {
         let mut doc = Document::with_version("1.5");
         let page_tree = doc.new_object_id();
         let cmap_id = doc.add_object(Stream::new(Dictionary::new(), IDENTITY_BMP_CMAP.to_vec()));

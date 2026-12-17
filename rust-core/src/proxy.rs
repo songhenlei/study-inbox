@@ -196,6 +196,51 @@ fn exchange(req: &mut Request, worker: &Worker) -> Result<Upstream> {
     Upstream::parse(stream)
 }
 
+pub(crate) fn agent_request(
+    worker: &Worker,
+    path: &str,
+    body: Option<&serde_json::Value>,
+    token: &str,
+) -> Result<(u16, serde_json::Value)> {
+    let mut stream = worker.connect()?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let peer = stream.peer_addr()?;
+    let method = if body.is_some() { "POST" } else { "GET" };
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {peer}\r\nConnection: close\r\n")?;
+    if !token.is_empty() {
+        if !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err("invalid agent token".into());
+        }
+        write!(stream, "X-Study-Inbox-Agent-Token: {token}\r\n")?;
+    }
+    if let Some(body) = body {
+        let body = body.to_string();
+        write!(stream, "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
+    } else {
+        write!(stream, "\r\n")?;
+    }
+    let upstream = Upstream::parse(stream)?;
+    let length = upstream.length()?;
+    let chunked = value(&upstream.headers, "Transfer-Encoding").is_some();
+    let mut reader: Box<dyn Read> = match length {
+        Some(n) => Box::new(upstream.body.take(n as u64)),
+        None if chunked => Box::new(Decoder::new(upstream.body)),
+        None => Box::new(upstream.body),
+    };
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    reader.by_ref().take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT || length.is_some_and(|n| n != bytes.len()) {
+        return Err("invalid agent response length".into());
+    }
+    let json = if (200..300).contains(&upstream.status.0) {
+        serde_json::from_slice(&bytes)?
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    };
+    Ok((upstream.status.0, json))
+}
+
 pub fn forward(mut req: Request, worker: &Worker) -> io::Result<()> {
     let headers = req.headers();
     if headers.iter().any(|h| h.field.equiv("Upgrade")

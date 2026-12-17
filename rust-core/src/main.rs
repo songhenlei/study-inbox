@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 mod adapter_state;
+mod assistant;
 mod courses;
 mod db_backup;
 mod events;
@@ -47,6 +48,7 @@ struct Gateway {
     db: PathBuf,
     store: Mutex<Option<Store>>,
     worker: Option<Worker>,
+    assistant: assistant::Assistant,
     native: bool,
     demo: bool,
     events: Arc<events::Events>,
@@ -101,6 +103,9 @@ fn db_path(root: &Path) -> Result<(PathBuf, bool)> {
 fn main() -> Result<()> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--parse-timetable-pdf")) {
         return pdf_import::run_pdf_worker();
+    }
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--parse-assistant-pdf")) {
+        return pdf_import::run_assistant_pdf_worker();
     }
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--prepare-provider")) {
         return local_provider::run(env::args_os().skip(2));
@@ -166,9 +171,10 @@ fn main() -> Result<()> {
         schema::init(&db)?;
     }
     let server = Arc::new(Server::from_listener(listener, None)?);
+    let assistant = assistant::Assistant::new(root.join(".cache"));
     let worker = (!native && !readonly).then(|| Worker::new(root, db.clone(), upstream, spawn, pipe));
     let app = Arc::new(Gateway {
-        web, db, store: Mutex::new(None), worker, native, demo,
+        web, db, store: Mutex::new(None), worker, assistant, native, demo,
         events: Arc::new(events::Events::default()),
     });
     if exit_on_eof {
@@ -291,6 +297,9 @@ impl Gateway {
                 || req.headers().iter().filter(|h| h.field.equiv("Origin")).count() > 1)
         {
             error(403, "请从学习事务收件箱的本机页面操作")
+        } else if path.starts_with("/api/assistant/") {
+            self.assistant.route(&mut req, path, self.worker.as_ref())
+                .with_header(field("Cache-Control", "no-store"))
         } else if local_api(req.method(), path) {
             if path == "/api/health" {
                 json(br#"{"ok":true}"#.to_vec()).with_header(field("X-Study-Inbox-Gateway", "1"))
