@@ -4,6 +4,7 @@ const timetable = (() => {
   const $ = (selector) => document.querySelector(selector);
   const url = api + "/api/timetable";
   const calendarUrl = api + "/api/calendar";
+  const termUrl = api + "/api/term";
   const view = $("#tt-view");
   const compact = matchMedia("(max-width: 760px)");
   const days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
@@ -42,30 +43,110 @@ const timetable = (() => {
     return dateKey(shiftDate(d, -(dayOfWeek(d) - 1)));
   }
 
+  function isValidIsoDate(iso) {
+    if (typeof iso !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+    const d = localDate(iso);
+    return !Number.isNaN(d.getTime()) && dateKey(d) === iso;
+  }
+
+  function isValidMonday(iso) {
+    return isValidIsoDate(iso) && dayOfWeek(localDate(iso)) === 1;
+  }
+
+  function isValidTimeStr(value) {
+    return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+  }
+
+  function isValidWeeks(value) {
+    return Number.isInteger(value) && value >= 1 && value <= maxWeek;
+  }
+
+  function isValidDuration(value) {
+    return Number.isInteger(value) && value >= 1 && value <= 180;
+  }
+
+  function validateTimesAndDuration(times, duration) {
+    if (!isValidDuration(duration)) return false;
+    if (!Array.isArray(times) || times.length !== 12 || !times.every(isValidTimeStr)) return false;
+    return times.every((time, i) => minutes(time) + duration <= (i < 11 ? minutes(times[i + 1]) : 1440));
+  }
+
+  function normalizeTermRecord(saved, { strict = false } = {}) {
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return null;
+    if (saved.manual === false) {
+      const validSchedule = validateTimesAndDuration(saved.times, saved.duration);
+      if (strict && !validSchedule) return null;
+      return {
+        manual: false,
+        start: null,
+        weeks: null,
+        times: validSchedule ? [...saved.times] : [...defaults],
+        duration: validSchedule ? saved.duration : 45
+      };
+    }
+    if (strict && saved.manual !== true) return null;
+    if (!isValidMonday(saved.start) || !validateTimesAndDuration(saved.times, saved.duration)) return null;
+    let weeks = null;
+    if (saved.weeks != null && saved.weeks !== "") {
+      if (!isValidWeeks(saved.weeks)) {
+        if (strict) return null;
+      } else {
+        weeks = saved.weeks;
+      }
+    }
+    return {
+      manual: true,
+      start: saved.start,
+      weeks,
+      times: [...saved.times],
+      duration: saved.duration
+    };
+  }
+
+  function isUnsupportedTermStatus(status) {
+    return status === 404 || status === 405 || status === 501;
+  }
+
+  function toTermPayload(record) {
+    return record.manual
+      ? { manual: true, start: record.start, weeks: record.weeks ?? null, times: [...record.times], duration: record.duration }
+      : { manual: false, start: null, weeks: null, times: [...record.times], duration: record.duration };
+  }
+
+  function parseServerCalendar(data) {
+    if (!data || typeof data !== "object" || !isValidIsoDate(data.start)) return null;
+    const weeks = isValidWeeks(data.weeks) ? data.weeks : null;
+    return {
+      start: mondayOf(data.start),
+      end: typeof data.end === "string" ? data.end : null,
+      weeks,
+      current_week: Number.isInteger(data.current_week) ? data.current_week : null
+    };
+  }
+
   function loadStoredTerm() {
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey));
-      if (!saved || typeof saved !== "object") return null;
-      const validTimes = saved.times?.length === 12 && saved.times.every(t => /^\d\d:\d\d$/.test(t));
-      const validDuration = Number.isInteger(saved.duration) && saved.duration >= 1 && saved.duration <= 180;
-      const validStart = typeof saved.start === "string" && /^\d{4}-\d{2}-\d{2}$/.test(saved.start) && dayOfWeek(localDate(saved.start)) === 1;
-      const validWeeks = Number.isInteger(saved.weeks) && saved.weeks >= 1 && saved.weeks <= maxWeek ? saved.weeks : null;
-      if (saved.manual === false) {
-        return {
-          manual: false,
-          times: validTimes ? saved.times : defaults,
-          duration: validDuration ? saved.duration : 45
-        };
-      }
-      if (validStart && validTimes && validDuration) {
-        return { manual: true, start: saved.start, weeks: validWeeks, times: saved.times, duration: saved.duration };
-      }
+      return normalizeTermRecord(saved, { strict: false });
     } catch { /* 浏览器可能禁用了本地存储 */ }
     return null;
   }
 
+  function writeLocalTermCache(record, { notifyOnError = false } = {}) {
+    const compactRecord = record.manual
+      ? { manual: true, start: record.start, weeks: record.weeks || null, times: record.times, duration: record.duration }
+      : { manual: false, times: record.times, duration: record.duration };
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(compactRecord));
+    } catch {
+      if (notifyOnError) showToast("浏览器未允许保存设置，本次使用期间仍会生效。");
+    }
+  }
+
   let serverCalendar = null;
   let calendarLoaded = false;
+  let termApiSupported = true;
+  let termMigrationAttempted = false;
   let storedTerm = loadStoredTerm();
   let term = resolveTerm();
   let week, selectedDay, entries;
@@ -102,15 +183,55 @@ const timetable = (() => {
     return { start: base.start, weeks: null, times, duration };
   }
 
-  function saveTerm(next, { manual = true } = {}) {
-    storedTerm = manual
-      ? { manual: true, start: next.start, weeks: next.weeks || null, times: next.times, duration: next.duration }
-      : { manual: false, times: next.times, duration: next.duration };
-    term = resolveTerm();
+  async function saveTerm(next, { manual = true } = {}) {
+    const candidate = manual
+      ? { manual: true, start: next.start, weeks: next.weeks ?? null, times: next.times, duration: next.duration }
+      : { manual: false, start: null, weeks: null, times: next.times, duration: next.duration };
+    const normalized = normalizeTermRecord(candidate, { strict: true });
+    if (!normalized) {
+      return { ok: false, error: "学期设置参数无效，请检查后重试。" };
+    }
+    if (!termApiSupported) {
+      storedTerm = normalized;
+      term = resolveTerm();
+      writeLocalTermCache(storedTerm, { notifyOnError: true });
+      return { ok: true, localOnly: true };
+    }
     try {
-      localStorage.setItem(storageKey, JSON.stringify(storedTerm));
+      const response = await fetch(termUrl, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(toTermPayload(normalized)),
+        keepalive: true,
+        signal: AbortSignal.timeout(10000),
+      });
+      if (isUnsupportedTermStatus(response.status)) {
+        termApiSupported = false;
+        storedTerm = normalized;
+        term = resolveTerm();
+        writeLocalTermCache(storedTerm, { notifyOnError: true });
+        return { ok: true, localOnly: true };
+      }
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        const detail = typeof result?.detail === "string"
+          ? result.detail
+          : (typeof result?.detail?.message === "string" ? result.detail.message : "");
+        return { ok: false, error: detail || "学期设置保存失败，请稍后重试。" };
+      }
+      const saved = await response.json().catch(() => null);
+      const parsed = normalizeTermRecord(saved, { strict: true }) || normalized;
+      if (saved?.calendar && typeof saved.calendar === "object") {
+        serverCalendar = parseServerCalendar(saved.calendar);
+      }
+      termApiSupported = true;
+      termMigrationAttempted = true;
+      storedTerm = parsed;
+      term = resolveTerm();
+      writeLocalTermCache(storedTerm);
+      return { ok: true, localOnly: false };
     } catch {
-      showToast("浏览器未允许保存设置，本次使用期间仍会生效。");
+      return { ok: false, error: "无法连接本地服务，学期设置未保存，请稍后重试。" };
     }
   }
 
@@ -150,19 +271,66 @@ const timetable = (() => {
   async function fetchCalendar() {
     try {
       const data = await (await request(calendarUrl)).json();
-      if (data && typeof data.start === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.start)) {
-        const weeks = Number.isInteger(data.weeks) && data.weeks >= 1 && data.weeks <= maxWeek ? data.weeks : null;
-        serverCalendar = {
-          start: mondayOf(data.start),
-          end: typeof data.end === "string" ? data.end : null,
-          weeks,
-          current_week: Number.isInteger(data.current_week) ? data.current_week : null
-        };
-      } else {
-        serverCalendar = null;
-      }
+      serverCalendar = parseServerCalendar(data);
     } catch {
       // 无校历数据时静默回退到现有手动/默认逻辑
+    }
+    term = resolveTerm();
+  }
+
+  async function fetchTerm() {
+    if (!termApiSupported) return;
+    try {
+      const response = await fetch(termUrl, { signal: AbortSignal.timeout(5000), cache: "no-store" });
+      if (isUnsupportedTermStatus(response.status)) {
+        termApiSupported = false;
+        storedTerm = loadStoredTerm();
+        term = resolveTerm();
+        return;
+      }
+      if (!response.ok) return;
+      termApiSupported = true;
+      const termDemo = response.headers.get("X-Study-Inbox-Demo") === "1";
+      const data = await response.json().catch(() => null);
+      if (!data || typeof data !== "object") return;
+      if (data.configured === true) {
+        const normalized = normalizeTermRecord(data, { strict: true });
+        if (normalized) {
+          storedTerm = normalized;
+          writeLocalTermCache(storedTerm);
+          termMigrationAttempted = true;
+        }
+      } else if (data.configured === false) {
+        const canAutoMigrate = !isRemoteViewer && !isFilePreview && !demoMode && !serverDemo && !termDemo;
+        if (canAutoMigrate && !termMigrationAttempted) {
+          termMigrationAttempted = true;
+          const localTerm = loadStoredTerm();
+          if (localTerm) {
+            try {
+              const putResp = await fetch(termUrl, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(toTermPayload(localTerm)),
+                signal: AbortSignal.timeout(5000),
+              });
+              if (isUnsupportedTermStatus(putResp.status)) {
+                termApiSupported = false;
+              } else if (putResp.ok) {
+                const saved = await putResp.json().catch(() => null);
+                const parsed = normalizeTermRecord(saved, { strict: true });
+                if (parsed) {
+                  storedTerm = parsed;
+                  writeLocalTermCache(storedTerm);
+                }
+              }
+            } catch {
+              // 静默迁移失败时保留本地缓存，不报错。
+            }
+          }
+        }
+      }
+    } catch {
+      // 服务端暂不可用时保留本地缓存，页面不报错。
     }
     term = resolveTerm();
   }
@@ -726,23 +894,27 @@ const timetable = (() => {
     }
   }
 
-  async function open({ afterImport = false, promptImport = false, afterChange = false } = {}) {
+  async function open({ afterImport = false, promptImport = false, afterChange = false, fromSse = false, termChanged = false } = {}) {
+    if (fromSse && dragState) return;
     const id = ++requestId;
     const firstLoad = !calendarLoaded;
+    const prevStart = term.start;
+    const prevWeeks = term.weeks;
+    const prevManual = isManualTerm();
     if (!entries || afterImport) {
       $(".tt-toolbar").hidden = true;
       view.replaceChildren(element("p", "正在读取课表…", "tt-loading"));
     }
     let data;
     try {
-      const [ttResp] = await Promise.all([request(url), fetchCalendar()]);
+      const [ttResp] = await Promise.all([request(url), fetchCalendar(), fetchTerm()]);
       data = await ttResp.json();
       if (!Array.isArray(data)) throw new Error("课表格式异常");
     } catch {
       if (id !== requestId) return;
       if (entries && !afterImport && !afterChange) {
         render();
-        showToast("课表刷新失败，保留上次读取的课程。", { type: "error" });
+        if (!fromSse) showToast("课表刷新失败，保留上次读取的课程。", { type: "error" });
         return;
       }
       entries = null;
@@ -751,9 +923,11 @@ const timetable = (() => {
       return;
     }
     if (id !== requestId) return;
+    term = resolveTerm();
     calendarLoaded = true;
     entries = data;
-    if (!week || afterImport || firstLoad) goToday();
+    const termShifted = prevStart !== term.start || prevWeeks !== term.weeks || prevManual !== isManualTerm();
+    if (!week || afterImport || firstLoad || (fromSse && termChanged && termShifted)) goToday();
     if (afterImport && entries.length) {
       let rows = weekRows();
       if (!rows.length) {
@@ -766,6 +940,10 @@ const timetable = (() => {
     if (promptImport && currentTab === "timetable") showImport();
   }
 
+  function refresh(options = {}) {
+    return open({ ...options, fromSse: true });
+  }
+
   function setError(form, text = "") {
     const message = form.querySelector(".tt-error");
     message.textContent = text;
@@ -773,7 +951,7 @@ const timetable = (() => {
   }
 
   function validMonday(form, date) {
-    if (dayOfWeek(localDate(date)) === 1) return true;
+    if (isValidMonday(date)) return true;
     setError(form, "请选择第一周的周一，以便准确计算教学周。");
     return false;
   }
@@ -781,6 +959,23 @@ const timetable = (() => {
   const config = $("#tt-config");
   const configForm = $("#tt-config-form");
   const useCalendarBtn = $("#tt-use-calendar");
+
+  async function withConfigBusy(fn) {
+    if (config.hasAttribute("aria-busy")) return;
+    const controls = config.querySelectorAll("input, select, button");
+    setError(configForm);
+    config.setAttribute("aria-busy", "true");
+    config.oncancel = event => event.preventDefault();
+    for (const control of controls) control.disabled = true;
+    try {
+      await fn();
+    } finally {
+      config.removeAttribute("aria-busy");
+      config.oncancel = null;
+      for (const control of controls) control.disabled = false;
+    }
+  }
+
   $("#tt-settings").onclick = () => {
     $("#tt-start-date").value = term.start;
     $("#tt-weeks").value = term.weeks || "";
@@ -801,49 +996,86 @@ const timetable = (() => {
         ? "当前使用手动学期设置。点「用校历」可恢复教务校历（" + calDesc + "）。"
         : "当前使用教务校历（" + calDesc + "）。修改保存后将改为手动设置。";
     } else {
-      note.textContent = "用于定位本周和当前节次，设置保存在本浏览器。";
+      note.textContent = termApiSupported
+        ? "用于定位本周和当前节次，设置保存在本地服务，电脑与手机共用。"
+        : "用于定位本周和当前节次，设置保存在本浏览器。";
     }
     useCalendarBtn.hidden = !serverCalendar?.start;
     setError(configForm);
     config.showModal();
   };
-  useCalendarBtn.onclick = () => {
-    if (!serverCalendar?.start) return;
-    const duration = Number($("#tt-duration").value) || term.duration;
+  useCalendarBtn.onclick = async () => {
+    if (!serverCalendar?.start || config.hasAttribute("aria-busy")) return;
+    const durationRaw = $("#tt-duration").value.trim();
+    const duration = durationRaw ? Number(durationRaw) : term.duration;
+    if (!isValidDuration(duration)) {
+      setError(configForm, "每节时长应在 1 到 180 分钟之间。");
+      return;
+    }
     const times = Array.from(document.querySelectorAll("#tt-times input"), el => el.value);
-    const keepTimes = times.length === 12 && times.every(t => /^\d\d:\d\d$/.test(t)) ? times : term.times;
-    saveTerm({ times: keepTimes, duration }, { manual: false });
-    config.close();
-    goToday();
-    render();
-    const realWeek = currentWeek(new Date());
-    const label = realWeek < 1 ? "未开学" : (term.weeks && realWeek > term.weeks ? "已结束" : "第 " + realWeek + " 周");
-    showToast("已恢复教务校历（" + label + "）", { type: "success" });
+    if (times.length !== 12 || !times.every(isValidTimeStr)) {
+      setError(configForm, "请完整填写 12 节上课时间（HH:MM）。");
+      return;
+    }
+    if (!validateTimesAndDuration(times, duration)) {
+      setError(configForm, "请按先后顺序设置时间，确保各节课没有重叠且在当天结束。");
+      return;
+    }
+    await withConfigBusy(async () => {
+      const result = await saveTerm({ times, duration }, { manual: false });
+      if (!result.ok) {
+        setError(configForm, result.error);
+        return;
+      }
+      config.close();
+      goToday();
+      render();
+      const realWeek = currentWeek(new Date());
+      const label = realWeek < 1 ? "未开学" : (term.weeks && realWeek > term.weeks ? "已结束" : "第 " + realWeek + " 周");
+      showToast("已恢复教务校历（" + label + "）", { type: "success" });
+    });
   };
-  configForm.onsubmit = (event) => {
+  configForm.onsubmit = async (event) => {
     event.preventDefault();
+    if (config.hasAttribute("aria-busy")) return;
     const start = $("#tt-start-date").value;
     if (!validMonday(configForm, start)) return;
     const weeksRaw = $("#tt-weeks").value.trim();
     let weeks = null;
     if (weeksRaw) {
       weeks = Number(weeksRaw);
-      if (!Number.isInteger(weeks) || weeks < 1 || weeks > maxWeek) {
+      if (!isValidWeeks(weeks)) {
         setError(configForm, "学期总周数应在 1 到 " + maxWeek + " 之间。");
         return;
       }
     }
     const duration = Number($("#tt-duration").value);
+    if (!isValidDuration(duration)) {
+      setError(configForm, "每节时长应在 1 到 180 分钟之间。");
+      return;
+    }
     const times = Array.from(document.querySelectorAll("#tt-times input"), el => el.value);
-    if (times.some((time, i) => minutes(time) + duration > (i < 11 ? minutes(times[i + 1]) : 1440))) {
+    if (times.length !== 12 || !times.every(isValidTimeStr)) {
+      setError(configForm, "请完整填写 12 节上课时间（HH:MM）。");
+      return;
+    }
+    if (!validateTimesAndDuration(times, duration)) {
       setError(configForm, "请按先后顺序设置时间，确保各节课没有重叠且在当天结束。");
       return;
     }
-    const changed = start !== term.start || weeks !== term.weeks;
-    saveTerm({ start, weeks, times, duration }, { manual: true });
-    config.close();
-    if (changed) goToday();
-    render();
+    const prevStart = term.start;
+    const prevWeeks = term.weeks;
+    await withConfigBusy(async () => {
+      const result = await saveTerm({ start, weeks, times, duration }, { manual: true });
+      if (!result.ok) {
+        setError(configForm, result.error);
+        return;
+      }
+      const changed = term.start !== prevStart || term.weeks !== prevWeeks;
+      config.close();
+      if (changed) goToday();
+      render();
+    });
   };
 
   const modal = $("#tt-import");
@@ -920,7 +1152,13 @@ const timetable = (() => {
         setError(form, data.detail || "导入失败，请检查格式。");
         return;
       }
-      saveTerm({ ...term, start });
+      const termResult = await saveTerm({ ...term, start }, { manual: true });
+      if (!termResult.ok) {
+        setError(form, "课表已导入（" + data.count + " 个时段），但开学日期保存失败：" + termResult.error);
+        showToast("课表已导入，但学期设置保存失败：" + termResult.error, { type: "error" });
+        void open({ afterImport: true });
+        return;
+      }
       modal.close();
       showToast("已导入 " + data.count + " 个上课时段", { type: "success" });
     } catch {
@@ -956,5 +1194,5 @@ const timetable = (() => {
     const now = new Date();
     if (dateKey(now) + currentPeriod(now) !== lastClock) render();
   }, 30000);
-  return { open };
+  return { open, refresh };
 })();

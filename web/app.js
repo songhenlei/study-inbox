@@ -2085,16 +2085,34 @@ setInterval(() => {
 // 实时事件订阅（SSE /api/events）：任一端同步或编辑后自动无感刷新本页
 let eventSource = null;
 let sseRefreshTimer = null;
+let ssePendingReasons = new Set();
 function connectEventStream() {
   if (isFilePreview || serverDemo || demoMode || typeof EventSource !== "function") return;
   if (eventSource) return;
   try {
     const es = new EventSource(api + "/api/events");
     eventSource = es;
-    es.addEventListener("update", () => {
+    es.addEventListener("update", (event) => {
+      let reason = "";
+      try {
+        const payload = JSON.parse(event?.data || "{}");
+        if (typeof payload?.reason === "string") reason = payload.reason;
+      } catch {
+        // 忽略异常负载，仍按默认逻辑刷新任务。
+      }
+      if (reason) ssePendingReasons.add(reason);
       if (sseRefreshTimer) clearTimeout(sseRefreshTimer);
       sseRefreshTimer = setTimeout(() => {
         sseRefreshTimer = null;
+        const reasons = ssePendingReasons;
+        ssePendingReasons = new Set();
+        const shouldRefreshTimetable = currentTab === "timetable"
+          && (reasons.has("timetable") || reasons.has("term"))
+          && typeof timetable !== "undefined"
+          && typeof timetable?.refresh === "function";
+        if (shouldRefreshTimetable) {
+          void timetable.refresh({ termChanged: reasons.has("term") });
+        }
         void loadTasks();
         void checkConnection(true);
       }, 150);
