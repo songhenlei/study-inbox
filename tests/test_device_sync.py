@@ -80,6 +80,52 @@ def test_status_flags_pc_return_and_deleted_shield(env):
     sync(c, body(rows, [dict(op='delete', id='yiban:3'), dict(op='status', id='yiban:2', status='todo')]))
 
 
+def test_stale_phone_done_snapshot_preserves_pc_reopen(env):
+    c, st, _ = env
+    row = task()
+    task_id = row['id']
+    assert sync(c, body([row]))['items'][0]['status'] == 'todo'
+    status_op = dict(op='status', id=task_id, status='done')
+    stale = sync(c, body([row], [status_op]))['items'][0]
+    assert stale['status'] == 'done' and stale['confirmed_at']
+
+    patched = c.patch(f'/api/tasks/{task_id}', json={'status': 'todo'})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()['status'] == 'todo' and patched.json()['confirmed_at'] is None
+
+    returned = sync(c, body([stale]))['items'][0]
+    stored = st.list_tasks_agent()[0]
+    for merged in (returned, stored):
+        assert merged['status'] == 'todo'
+        assert merged['confirmed_at'] is None
+
+
+def test_snapshot_initializes_new_status_and_ops_win_for_existing_rows(env):
+    c, _, _ = env
+    confirmed_at = '2026-12-17T08:00:00'
+    done = task(status='done', confirmed_at=confirmed_at)
+    platform_done = task('2', status='done')
+    rows = sync(c, body([done, platform_done]))['items']
+    assert [(r['status'], r['confirmed_at']) for r in rows] == [
+        ('done', confirmed_at), ('done', None),
+    ]
+
+    old_todos = [task(title='Updated title'), task('2')]
+    rows = sync(c, body(old_todos))['items']
+    assert [(r['status'], r['confirmed_at']) for r in rows] == [
+        ('done', confirmed_at), ('done', None),
+    ]
+    assert rows[0]['title'] == 'Updated title'
+
+    todo_op = dict(op='status', id=done['id'], status='todo')
+    row = sync(c, body([done], [todo_op]))['items'][0]
+    assert row['status'] == 'todo' and row['confirmed_at'] is None
+
+    done_op = dict(op='status', id=done['id'], status='done')
+    row = sync(c, body([task()], [done_op]))['items'][0]
+    assert row['status'] == 'done' and row['confirmed_at']
+
+
 def test_hash_ids_and_pc_only_rows(env):
     c, st, _ = env
     row = task(None)
