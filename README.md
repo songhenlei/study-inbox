@@ -7,7 +7,7 @@
 
 准备好 Windows、[Python 3.10 或更高版本](https://www.python.org/downloads/windows/) 和 [Microsoft Edge](https://www.microsoft.com/edge)。把压缩包完整解压到自己能写入的文件夹。首次安装需要联网，无需另装 Git、Node.js 或 Playwright 浏览器。
 
-1. 双击 `install.cmd`，等窗口提示安装完成。
+1. 双击 `install.cmd`，等窗口提示安装完成。脚本会在桌面创建快捷方式「Study Inbox」。
 2. **双击桌面图标「Study Inbox」**（快捷方式经 `wscript → start-app.vbs → 隐藏 cmd` 拉起 `rust-core\bin\study-inbox-app.exe`，避免无签名 exe 的启动安全提示；不建议在升权终端里直接运行 exe，WebView2 会报 0x80070005），即可直接打开独立的原生桌面应用窗口（基于系统 WebView2，不依赖默认浏览器，关闭窗口自动清理本应用拉起的服务）。
    - 如需命令行启动、局域网/手机访问或演示模式，仍可运行 `start.cmd` / `start.cmd lan` / `start.cmd demo`。
 3. 在「设置」中选择要连接的平台，逐个点「登录」，在弹出的独立登录窗口用自己的账号登录。
@@ -140,4 +140,4 @@ samples/      合成样例（不含真实数据）
 
 ## 测试
 
-2026-12-17 在本机 Windows 环境（Python 3.12.10）执行全量 `pytest tests -q`：`306 passed, 1 skipped`（共 307 项）。跳过的是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过；指向本地课表 PDF 时可执行）。更多记录见 `docs/进展.md`。
+2026-12-17 主会话复核全量 `pytest tests -q` 为 `356 passed, 1 skipped`（共 357 项，见 `docs/进展.md`）。同日更早一次曾记成 `306 passed, 1 skipped`。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。本次 Windows 打包没有重跑 pytest。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)。

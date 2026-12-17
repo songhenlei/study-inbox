@@ -57,7 +57,18 @@ if errorlevel 1 (
     echo For details, run .venv\Scripts\python.exe -m pip install -r server\requirements.txt
     goto failed
 )
-echo Installation complete. Run start.cmd next.
+
+rem Desktop icon used by the README. Target is wscript, not the unsigned exe.
+set "SI_ROOT=%~dp0"
+if "%SI_ROOT:~-1%"=="\" set "SI_ROOT=%SI_ROOT:~0,-1%"
+if exist "%~dp0start-app.vbs" if exist "%~dp0rust-core\bin\study-inbox-app.exe" (
+    echo Creating desktop shortcut Study Inbox...
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $root=$env:SI_ROOT.TrimEnd('\'); if (-not $root) { exit 1 }; $desk=[Environment]::GetFolderPath('Desktop'); if (-not $desk) { exit 1 }; $lnk=Join-Path $desk 'Study Inbox.lnk'; $s=(New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $s.TargetPath=Join-Path $env:SystemRoot 'System32\wscript.exe'; $vbs=Join-Path $root 'start-app.vbs'; $q=[char]34; $s.Arguments=('//B //Nologo ' + $q + $vbs + $q); $s.WorkingDirectory=$root; $s.WindowStyle=1; $s.Description='Study Inbox'; $icon=Join-Path $root 'rust-core\bin\study-inbox-app.exe'; if (Test-Path -LiteralPath $icon) { $s.IconLocation = ($icon + ',0') }; $s.Save(); Write-Host ('Desktop shortcut: ' + $lnk)"
+    if errorlevel 1 echo WARNING: Desktop shortcut was not created. You can still run start.cmd.
+) else (
+    echo WARNING: Desktop app files are missing. Shortcut was not created. Run start.cmd instead.
+)
+echo Installation complete. Run start.cmd next, or open the Study Inbox desktop icon.
 set "RESULT=0"
 goto finish
 
