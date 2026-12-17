@@ -181,7 +181,7 @@ fn confirm_cancel_conflict_and_failed_worker_consume_pending_once() {
     let temp = tempfile::tempdir().unwrap();
     let assistant = Assistant::new(temp.path().to_owned());
     let make_id = || {
-        let plan = assistant.plans.lock().unwrap().insert(draft()).unwrap();
+        let plan = assistant.plans.lock().unwrap().insert(Pending::new(draft()).unwrap());
         json!({"id":plan["id"]})
     };
     let confirm = |route: &str, body: Option<&Value>| {
@@ -208,9 +208,9 @@ fn confirm_cancel_conflict_and_failed_worker_consume_pending_once() {
 #[test]
 fn pending_evicts_oldest_and_expires_after_ten_minutes() {
     let mut plans = Plans::default();
-    let first = plans.insert(draft()).unwrap();
+    let first = plans.insert(Pending::new(draft()).unwrap());
     for _ in 0..MAX_PENDING {
-        plans.insert(draft()).unwrap();
+        plans.insert(Pending::new(draft()).unwrap());
     }
     assert_eq!(plans.0.len(), MAX_PENDING);
     assert!(plans.take(first["id"].as_str().unwrap()).is_err());
@@ -255,4 +255,248 @@ fn assistant_routes_enforce_write_protection_and_keep_health_available() {
     assert!(!response.text().unwrap().contains(KEY));
     thread.join().unwrap();
     assert!(!temp.path().join("unused.sqlite3").exists());
+}
+
+fn session_gateway(cache: &std::path::Path, requests: usize) -> (String, thread::JoinHandle<()>) {
+    let server = tiny();
+    let base = format!("http://{}/api/assistant", server.server_addr());
+    let gateway = crate::Gateway {
+        web: cache.to_owned(),
+        db: cache.join("unused.sqlite3"),
+        store: Mutex::new(None),
+        worker: None,
+        assistant: Assistant::new(cache.to_owned()),
+        native: false,
+        demo: false,
+        events: Arc::new(crate::events::Events::default()),
+    };
+    let thread = thread::spawn(move || {
+        for _ in 0..requests {
+            gateway.serve(server.recv_timeout(Duration::from_secs(5)).unwrap().unwrap()).unwrap();
+        }
+    });
+    (base, thread)
+}
+
+fn response_json(request: reqwest::blocking::RequestBuilder, status: u16) -> Value {
+    let response = request.send().unwrap();
+    assert_eq!(response.status(), status);
+    response.json().unwrap()
+}
+
+#[test]
+fn sessions_crud_orders_summaries_and_validates_titles() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("assistant-sessions.json");
+    let (base, gateway) = session_gateway(temp.path(), 19);
+    let url = format!("{base}/sessions");
+    let client = input::client(Duration::from_secs(5)).build().unwrap();
+    assert_eq!(response_json(client.get(&url), 200), json!({"sessions":[]}));
+    assert!(!path.exists());
+
+    let first = response_json(client.post(&url).json(&json!({})), 201);
+    let second = response_json(client.post(&url).json(&json!({"title":"　 "})), 201);
+    let title = "甲".repeat(100);
+    let third = response_json(client.post(&url).json(&json!({"title":format!(" {title} ")})), 201);
+    assert_eq!(first["title"], "新会话");
+    assert_eq!(second["title"], "新会话");
+    assert_eq!(third["title"], title);
+    assert_eq!(third["message_count"], 0);
+    assert!(third.get("messages").is_none());
+    assert_eq!(third["created_at"], third["updated_at"]);
+    for session in [&first, &second, &third] {
+        let id = session["id"].as_str().unwrap();
+        assert_eq!(id.len(), 32);
+        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(session["created_at"].is_u64());
+    }
+    assert_ne!(first["id"], second["id"]);
+
+    let assistant = Assistant::new(temp.path().to_owned());
+    let id = first["id"].as_str().unwrap();
+    let item = format!("{url}/{id}");
+    assistant.sessions.append(&assistant.cache, id, "以前的提问", "以前的答复").unwrap();
+    // Fix timestamps to exercise both sort keys without sleeping until the next second.
+    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (session, (created, updated)) in data["sessions"].as_array_mut().unwrap().iter_mut()
+        .zip([(10, 40), (30, 30), (20, 40)])
+    {
+        session["created_at"] = json!(created);
+        session["updated_at"] = json!(updated);
+    }
+    fs::write(&path, data.to_string()).unwrap();
+    let list = response_json(client.get(&url), 200);
+    let list = list["sessions"].as_array().unwrap();
+    assert_eq!(list.iter().map(|session| &session["id"]).collect::<Vec<_>>(),
+        [&third["id"], &first["id"], &second["id"]]);
+    assert_eq!(list[1]["message_count"], 2);
+    assert_eq!(list[1]["updated_at"], 40);
+
+    let detail = response_json(client.get(&item), 200);
+    assert_eq!(detail["messages"], data["sessions"][0]["messages"]);
+    assert!(detail.get("message_count").is_none());
+    assert_eq!(detail["id"], first["id"]);
+    let renamed = response_json(client.patch(&item).json(&json!({"title":" 更新名称 "})), 200);
+    assert_eq!(renamed["title"], "更新名称");
+    assert_eq!(renamed["created_at"], 10);
+    assert!(renamed["updated_at"].as_u64().unwrap() > 40);
+    assert_eq!(renamed["message_count"], 2);
+
+    for title in [json!(" "), json!("甲".repeat(101)), Value::Null, json!(123)] {
+        assert!(response_json(client.patch(&item).json(&json!({"title":title})), 422)["detail"].is_string());
+    }
+    response_json(client.patch(&item).json(&json!({})), 422);
+    response_json(client.post(&url).json(&json!({"title":"甲".repeat(101)})), 422);
+    response_json(client.post(&url).json(&json!({"title":123})), 422);
+    assert_eq!(response_json(client.delete(&item), 200), json!({"deleted":true}));
+    response_json(client.get(&item), 404);
+    response_json(client.patch(&item).json(&json!({"title":"更新"})), 404);
+    response_json(client.delete(&item), 404);
+    assert_eq!(response_json(client.get(&url), 200)["sessions"].as_array().unwrap().len(), 2);
+    gateway.join().unwrap();
+}
+
+#[test]
+fn session_chat_uses_last_40_saved_messages_and_persists_success_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let model = tiny();
+    let assistant = Assistant::new(temp.path().to_owned());
+    assistant.save_config(&config_at(&format!("http://{}", model.server_addr()))).unwrap();
+    let id = "0123456789abcdef0123456789abcdef";
+    let path = temp.path().join("assistant-sessions.json");
+    let history: Vec<_> = (0..42).map(|i| json!({"role":"assistant",
+        "content":if i == 41 { "甲".repeat(20_001) } else { format!("历史 {i}") }, "created_at":1})).collect();
+    fs::write(&path, json!({"sessions":[{"id":id, "title":"新会话", "created_at":1, "updated_at":1,
+        "messages":history}]}).to_string()).unwrap();
+    let (base, gateway) = session_gateway(temp.path(), 6);
+    let model_thread = thread::spawn(move || {
+        for (status, reply) in [(200, "合成答复"), (429, "上游限流"), (503, "上游失败")] {
+            let mut req = model.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            let request: Value = serde_json::from_reader(req.as_reader()).unwrap();
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 42);
+            if status == 200 {
+                assert_eq!(messages[1], json!({"role":"assistant","content":"历史 2"}));
+                assert_eq!(messages[40]["content"].as_str().unwrap().chars().count(), 20_001);
+                assert!(messages[41]["content"].as_str().unwrap().starts_with("  提问"));
+            } else {
+                assert_eq!(messages[1]["content"], "历史 4");
+                assert_eq!(messages[40], json!({"role":"assistant","content":"合成答复"}));
+            }
+            respond(req, status, json!({"choices":[{"message":{"content":reply}}]}));
+        }
+    });
+    let client = input::client(Duration::from_secs(5)).build().unwrap();
+    let url = format!("{base}/chat");
+    let message = format!("  {}  ", "提问".repeat(20));
+    let result = response_json(client.post(&url).json(&json!({"session_id":id, "message":message,
+        "history":{"ignored":true}})), 200);
+    assert_eq!(result, json!({"reply":"合成答复","pending":null,"session_id":id,"title":"提问".repeat(15)}));
+
+    let detail = response_json(client.get(format!("{base}/sessions/{id}")), 200);
+    let messages = detail["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 44);
+    let now = detail["updated_at"].as_u64().unwrap();
+    assert!(now > 1);
+    assert_eq!(messages[42], json!({"role":"user","content":message,"created_at":now}));
+    assert_eq!(messages[43], json!({"role":"assistant","content":"合成答复","created_at":now}));
+    let before = fs::read(&path).unwrap();
+    for status in [429, 502] {
+        response_json(client.post(&url).json(&json!({"session_id":id,"message":"再次提问"})), status);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    response_json(client.post(&url).json(&json!({"session_id":"missing","message":"hi"})), 404);
+    response_json(client.post(&url).json(&json!({"session_id":12,"message":"hi"})), 422);
+    model_thread.join().unwrap();
+    gateway.join().unwrap();
+}
+
+#[test]
+fn sessionless_chat_preserves_client_history_and_does_not_create_a_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let model = tiny();
+    let assistant = Assistant::new(temp.path().to_owned());
+    assistant.save_config(&config_at(&format!("http://{}", model.server_addr()))).unwrap();
+    let model_thread = thread::spawn(move || {
+        let mut req = model.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        let request: Value = serde_json::from_reader(req.as_reader()).unwrap();
+        assert_eq!(request["messages"][1], json!({"role":"user","content":"旧前端历史"}));
+        respond(req, 200, json!({"choices":[{"message":{"content":"旧前端答复"}}]}));
+    });
+    let no_worker = |_: &str, _: Option<&Value>| panic!("unexpected worker call");
+    let result = assistant.chat(&json!({"message":"新消息","history":[{"role":"user","content":"旧前端历史"}]}),
+        &no_worker, "").unwrap();
+    assert_eq!(result, json!({"reply":"旧前端答复","pending":null}));
+    assert_eq!(assistant.chat(&json!({"message":"新消息","history":{}}), &no_worker, "").unwrap_err().0, 422);
+    assert!(!temp.path().join("assistant-sessions.json").exists());
+    model_thread.join().unwrap();
+}
+
+#[test]
+fn session_routes_apply_host_origin_fetch_site_and_write_token_guards() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("agent-token"), "synthetic-session-token").unwrap();
+    let token = Assistant::new(temp.path().to_owned()).token();
+    let (base, gateway) = session_gateway(temp.path(), 8);
+    let url = format!("{base}/sessions");
+    let client = input::client(Duration::from_secs(5)).build().unwrap();
+    let new = || client.post(&url).json(&json!({}));
+    response_json(client.get(&url).header("Host", "example.invalid"), 400);
+    response_json(new().header("Origin", "https://example.invalid"), 403);
+    response_json(new().header("Sec-Fetch-Site", "cross-site"), 403);
+    response_json(new().header("X-Forwarded-For", "192.0.2.3"), 403);
+    let session = response_json(new().header("X-Forwarded-For", "192.0.2.3").bearer_auth(token), 201);
+    let item = format!("{url}/{}", session["id"].as_str().unwrap());
+    response_json(client.patch(&item).header("Origin", "https://example.invalid").json(&json!({"title":"改名"})), 403);
+    response_json(client.delete(&item).header("X-Forwarded-For", "192.0.2.3"), 403);
+    let get = response_json(client.get(&item).header("X-Forwarded-For", "192.0.2.3"), 200);
+    assert_eq!(get["title"], "新会话");
+    gateway.join().unwrap();
+}
+
+#[test]
+fn session_store_serializes_concurrent_writes_and_recovers_after_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let assistant = Assistant::new(temp.path().join(".cache"));
+    let session = assistant.sessions.create(&assistant.cache, None).unwrap();
+    let id = session["id"].as_str().unwrap();
+    let file = assistant.cache.join("assistant-sessions.json");
+    let original_snapshot = temp.path().join("original.json");
+    fs::hard_link(&file, &original_snapshot).unwrap();
+    let barrier = std::sync::Barrier::new(5);
+    thread::scope(|scope| {
+        for worker in 0..4 {
+            let assistant = &assistant;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                for turn in 0..5 {
+                    let message = format!("worker {worker}, turn {turn}");
+                    assistant.sessions.append(&assistant.cache, id, &message, &message).unwrap();
+                }
+            });
+        }
+        barrier.wait();
+        for _ in 0..20 {
+            let detail = assistant.sessions.get(&assistant.cache, id).unwrap();
+            assert_eq!(detail["messages"].as_array().unwrap().len() % 2, 0);
+        }
+    });
+    let reopened = Assistant::new(assistant.cache.clone());
+    let detail = reopened.sessions.get(&reopened.cache, id).unwrap();
+    let messages = detail["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 40);
+    let mut seen = HashSet::new();
+    for pair in messages.chunks_exact(2) {
+        assert_eq!(pair[0]["role"], "user");
+        assert_eq!(pair[1]["role"], "assistant");
+        assert_eq!(pair[0]["content"], pair[1]["content"]);
+        assert!(seen.insert(pair[0]["content"].as_str().unwrap()));
+    }
+    let original: Value = serde_json::from_slice(&fs::read(original_snapshot).unwrap()).unwrap();
+    assert_eq!(original["sessions"][0]["messages"], json!([]));
+    assert_eq!(fs::read_dir(&reopened.cache).unwrap().count(), 1);
+    fs::write(&file, "null").unwrap();
+    assert_eq!(reopened.sessions.create(&reopened.cache, None).unwrap_err().0, 500);
+    assert_eq!(fs::read_to_string(file).unwrap(), "null");
 }
