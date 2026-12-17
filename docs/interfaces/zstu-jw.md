@@ -345,3 +345,10 @@ python adapters/jw.py --cookies .cache/jw-cookies.json --out <repo-external-tmp>
    - 实测：`2026-2027学年第一学期期中考试` 批次共 1 场 `2026-11-25 第1场(14:00-16:00)`（已结束）→ `2026-2027学年第一学期期中考试 · 高等数学A1` 标为 `done`，`due_at = 2026-11-25T14:00:00`。
    - 备注：对尚含未来场次的批次（如 `期末考试` 场次延至 `2027-01-22`），本规则不提前标记未出成绩的未来期末考。
 3. **跨平台核查结论**：同步核查学习通（`高等数学` 考试页仅有 1.1–1.7 章节小测，`计算机类学科导论` 暂无考试）与雨课堂（两门课均无活动），均不含教务期中/期末考试记录。
+
+## 学生学业情况查询
+
+- 教务同步使用已有会话，只读 GET `https://jwglxt.zstu.edu.cn/jwglxt/xsxy/xsxyqk_cxXsxyqkIndex.html?gnmkdm=N105515&layout=default`。
+- 读取页面「当前所有课程」的平均学分绩点 `gpa`，以及「要求学分」`required_credits`、「获得学分」`earned_credits`、「未获得学分」`missing_credits`。数值保留教务显示的小数位，`scope` 为「当前所有课程」。
+- `GET /api/academic-summary` 返回 `source: "jw"`、`source_label: "教务官方"` 和 `summary`。摘要含 `fetched_at`（抓取成功时间）与 `updated_at`（本机入库时间），均为北京时间。首次未获取时 `summary` 为 `null`，后续读取失败保留上次成功值与原时间。
+- 课程成绩页展示教务快照，数据非实时，最终以教务系统为准。系统不自行计算汇总值。`/api/grades` 仍返回单科数组，雨课堂成绩仅作为平台参考。

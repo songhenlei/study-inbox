@@ -1,7 +1,7 @@
 // 在项目根目录运行 node tests/check_grades_ui.cjs。复用 Windows 虚拟环境里的 Playwright 和本机 Chrome。
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { chromium } = require("../.venv/Lib/site-packages/playwright/driver/package");
+const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || "../.venv/Lib/site-packages/playwright/driver/package");
 
 async function checkGrades() {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
@@ -12,12 +12,15 @@ async function checkGrades() {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.route("**/*", (route) => route.abort());
     await page.setContent(fs.readFileSync("web/index.html", "utf8"));
+    await page.addStyleTag({ path: "web/style.css" });
     await page.evaluate(() => {
-      window.scores = [{ course: "Old", score: 70 }];
+      window.scores = [{ source: "yuketang", course: "Old", score: 70 }];
+      window.summary = null;
       window.fetch = async (url) => {
         let data = [];
         if (url.endsWith("/api/adapters")) data = [{ platform: "yuketang", logged_in: true }];
         if (url.endsWith("/api/ignore")) data = { items: [] };
+        if (url.endsWith("/api/academic-summary")) data = { source: "jw", summary: window.summary };
         if (url.endsWith("/api/sync/yuketang")) {
           window.scores = [{ course: "New", score: 75 }, { course: "Next", score: 80 }, { course: "Zero", score: 0 }];
           data = { platform: "yuketang", synced: 0 };
@@ -40,10 +43,34 @@ async function checkGrades() {
 
     await page.locator('.side-item[data-tab="grades"]').click();
     await check(1, ["Old"]);
+    assert.equal(await page.locator('[aria-label="教务官方学业汇总"]').count(), 0);
+    const platformMeta = await page.locator(".grade-card .card-meta").innerText();
+    assert.match(platformMeta, /平台成绩（非教务官方，仅供参考）/);
+    assert.doesNotMatch(platformMeta, /学分|绩点/);
+
+    await page.evaluate(() => {
+      window.summary = {
+        gpa: "3.99", earned_credits: "12.5", required_credits: "120.0",
+        scope: "当前所有课程", fetched_at: "2040-01-01T00:00:00",
+      };
+      return refreshGradesCount();
+    });
+    const summaryCard = page.locator('[aria-label="教务官方学业汇总"]');
+    await summaryCard.waitFor();
+    await page.setViewportSize({ width: 320, height: 720 });
+    assert.match(await summaryCard.innerText(), /平均学分绩点 3\.99（当前所有课程）/);
+    assert.match(await summaryCard.innerText(), /已获学分 12\.5 \/ 要求 120\.0/);
+    assert.match(await summaryCard.innerText(), /获取于 2040-01-01 00:00:00/);
+    assert.equal(await summaryCard.evaluate((card) =>
+      card.scrollWidth <= card.clientWidth && card.getBoundingClientRect().right <= innerWidth
+    ), true);
+    console.log(await summaryCard.evaluate((card) => card.outerHTML));
+    await page.setViewportSize({ width: 1380, height: 900 });
     await page.locator("#sync-button").click();
     await check(2, ["New", "Next"]);
     await page.evaluate(() => { window.scores = []; return loadTasks(); });
     await check(0, []);
+    assert.equal(await summaryCard.count(), 1);
 
     // 旧请求可以更新角标，但不能覆盖已切换的作业页，也不能覆盖更新的响应。
     await page.evaluate(() => {
