@@ -33,7 +33,7 @@ const FIELDS: [&str; 17] = [
     "updated_at",
 ];
 const TT_COLS: &str =
-    "id, day, start, end, name, weeks, room, teacher, kch, credit, source, updated_at";
+    "id, day, start, end, name, weeks, room, teacher, kch, credit, note, source, updated_at";
 
 struct ApiError(u16, Value);
 impl From<rusqlite::Error> for ApiError {
@@ -390,6 +390,13 @@ fn target_parts(o: &Object) -> ApiResult<TargetParts<'_>> {
     ))
 }
 fn ignore_target(o: &Object) -> ApiResult<(&'static str, String)> {
+    if opt_str(o, "kind")? == Some("score") {
+        let course = opt_str(o, "course")?.map(str::trim).filter(|s| !s.is_empty() && !s.contains('\0'));
+        return match (opt_str(o, "source")?, course) {
+            (Some("jw"), Some(course)) => Ok(("score", format!("jw|{course}"))),
+            _ => Err(ApiError(400, json!("忽略成绩需要教务来源和课程名"))),
+        };
+    }
     match target_parts(o)? {
         (Some(id), _, _) => Ok(("task", id.to_owned())),
         (None, Some(source), Some(course)) => Ok(("course", format!("{source}|{course}"))),
@@ -400,7 +407,7 @@ fn ignore_list(db: &Connection) -> ApiResult<Value> {
     let mut stmt = db.prepare(
         "SELECT i.kind,i.ref,i.created_at,t.title,t.course FROM ignored i
          LEFT JOIN tasks t ON i.kind='task' AND t.id=i.ref
-         WHERE i.kind!='timetable' ORDER BY i.created_at DESC",
+         WHERE i.kind NOT IN ('timetable', 'score') ORDER BY i.created_at DESC",
     )?;
     let rows = stmt.query_map([], text_row)?;
     let mut items = Vec::new();
@@ -559,6 +566,14 @@ pub(crate) fn timetable_entry(input: &Object) -> Result<Object, String> {
     for (key, label) in [("kch", "课程代码"), ("credit", "学分")] {
         result.insert(key.to_owned(), json!(derived_field(input.get(key), label)?));
     }
+    let note = match input.get("note") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.chars().count() <= 1000 && !text.contains('\0') => {
+            Some(text.trim()).filter(|text| !text.is_empty())
+        }
+        _ => return Err("备注内容无效或过长".into()),
+    };
+    result.insert("note".into(), json!(note));
     Ok(result)
 }
 
@@ -602,11 +617,12 @@ fn timetable_create(db: &Transaction<'_>, input: &Object) -> ApiResult<Value> {
         entry["teacher"].as_str(),
         entry["kch"].as_str(),
         entry["credit"].as_str(),
+        entry["note"].as_str(),
         ts
     ];
     let result = db.query_row(&format!(
-        "INSERT INTO timetable(day,start,end,name,weeks,room,teacher,kch,credit,source,updated_at,source_ref)
-         VALUES (?,?,?,?,?,?,?,?,?,'manual',?,NULL) RETURNING {TT_COLS}"),vals,timetable_row)?;
+        "INSERT INTO timetable(day,start,end,name,weeks,room,teacher,kch,credit,note,source,updated_at,source_ref)
+         VALUES (?,?,?,?,?,?,?,?,?,?,'manual',?,NULL) RETURNING {TT_COLS}"),vals,timetable_row)?;
     Ok(Value::Object(result))
 }
 fn timetable_patch(db: &Transaction<'_>, id: i64, input: &Object) -> ApiResult<Value> {
@@ -615,7 +631,7 @@ fn timetable_patch(db: &Transaction<'_>, id: i64, input: &Object) -> ApiResult<V
         .optional()?
         .ok_or_else(missing_timetable)?;
     let fields = [
-        "day", "start", "end", "name", "weeks", "room", "teacher", "kch", "credit",
+        "day", "start", "end", "name", "weeks", "room", "teacher", "kch", "credit", "note",
     ];
     let merged = fields
         .into_iter()
@@ -646,13 +662,14 @@ fn timetable_patch(db: &Transaction<'_>, id: i64, input: &Object) -> ApiResult<V
         entry["teacher"].as_str(),
         entry["kch"].as_str(),
         entry["credit"].as_str(),
+        entry["note"].as_str(),
         ts,
         source_ref,
         id
     ];
     let result = db.query_row(
         &format!(
-        "UPDATE timetable SET day=?,start=?,end=?,name=?,weeks=?,room=?,teacher=?,kch=?,credit=?,
+        "UPDATE timetable SET day=?,start=?,end=?,name=?,weeks=?,room=?,teacher=?,kch=?,credit=?,note=?,
          updated_at=?,source_ref=? WHERE id=? RETURNING {TT_COLS}"),
         vals,
         timetable_row,
@@ -709,7 +726,7 @@ fn decode_path(s: &str) -> ApiResult<String> {
     }
     Ok(value.into_owned())
 }
-fn query_params(query: &str) -> Object {
+pub(crate) fn query_params(query: &str) -> Object {
     // Last supplied value wins, matching Starlette's mapping access.
     query
         .split('&')
@@ -717,7 +734,7 @@ fn query_params(query: &str) -> Object {
             let (k, v) = p.split_once('=').unwrap_or((p, ""));
             let k = k.replace('+', " ");
             let key = percent_decode_str(&k).decode_utf8_lossy();
-            if !matches!(key.as_ref(), "task_id" | "source" | "course") {
+            if !matches!(key.as_ref(), "task_id" | "source" | "course" | "kind" | "include_ignored") {
                 return None;
             }
             let v = v.replace('+', " ");
@@ -827,7 +844,7 @@ fn dispatch(
                 params![kind, key, now()],
             )?;
             let n: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM ignored WHERE kind!='timetable'",
+                "SELECT COUNT(*) FROM ignored WHERE kind NOT IN ('timetable', 'score')",
                 [],
                 |r| r.get(0),
             )?;
@@ -957,6 +974,35 @@ mod tests {
         let (status, rejected, event) = db.run(Method::Post, "/api/tasks", task());
         assert_eq!((status, event), (409, None));
         assert_eq!(rejected["detail"]["code"], "permanently_deleted");
+    }
+
+    #[test]
+    fn score_ignore_routes_hide_only_official_grades_and_can_restore() {
+        let db = Db::new();
+        let (status, _, _) = db.run(Method::Post, "/api/ignore",
+            json!({"kind":"score", "source":"mooc", "course":"A"}));
+        assert_eq!(status, 400);
+        let (status, body, _) = db.run(Method::Post, "/api/ignore",
+            json!({"kind":"score", "source":"jw", "course":"A"}));
+        assert_eq!((status, body), (200, json!({"ignored": 0})));
+        assert_eq!(db.run(Method::Get, "/api/ignore", Value::Null).1, json!({"items":[]}));
+        let (_, body, _) = db.run(Method::Delete, "/api/ignore?kind=score&source=jw&course=A", Value::Null);
+        assert_eq!(body, json!({"removed":1}));
+    }
+
+    #[test]
+    fn timetable_note_round_trips_through_native_read_and_write() {
+        let db = Db::new();
+        let (_, created, _) = db.run(Method::Post, "/api/timetable",
+            json!({"name":"合成课程", "day":1, "start":1, "end":2, "weeks":"1", "note":"  先预习  "}));
+        assert_eq!(created["note"], "先预习");
+        let id = created["id"].as_i64().unwrap();
+        let path = format!("/api/timetable/{id}");
+        assert_eq!(db.run(Method::Patch, &path, json!({"note":"字".repeat(1001)})).0, 422);
+        let (_, patched, _) = db.run(Method::Patch, &path, json!({"note":"带教材"}));
+        assert_eq!(patched["note"], "带教材");
+        let connection = Connection::open(&db.0).unwrap();
+        assert_eq!(crate::timetable::list(&connection).unwrap()[0]["note"], "带教材");
     }
 
     #[test]

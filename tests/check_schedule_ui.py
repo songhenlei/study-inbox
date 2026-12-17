@@ -26,6 +26,8 @@ def check(browser, screenshots):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     calls = []
+    export_ready = False
+    courses = [COURSE]
     events = [{"id": 7, "title": "晨间复习", "start_at": "2026-12-14T05:35:00",
                "end_at": "2026-12-14T06:20:00", "location": "图书馆", "note": ""}]
     config = {"configured": True, "base_url": "https://example.invalid/v1", "model": "mock", "key_saved": True}
@@ -46,6 +48,10 @@ def check(browser, screenshots):
         body = request.post_data_json if request.post_data else None
         method = request.method
         calls.append((method, path, body))
+        if path == "/api/export/schedule.ics":
+            if not export_ready:
+                return route.fulfill(status=409, json={"detail": "请先填写开学第一周周一"})
+            return route.fulfill(content_type="text/calendar", body="BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
         if path == "/api/events":
             return route.fulfill(content_type="text/event-stream", body=": ready\n\n")
         if path == "/api/tasks":
@@ -53,7 +59,10 @@ def check(browser, screenshots):
         if path == "/api/term":
             return route.fulfill(json=TERM)
         if path == "/api/timetable":
-            return route.fulfill(json=[COURSE])
+            if method == "POST":
+                courses.append(dict(body, id=2, week_numbers=[1]))
+                return route.fulfill(status=201, json=courses[-1])
+            return route.fulfill(json=courses)
         if path == "/api/timetable/1" and method == "PATCH":
             COURSE.update(body)
             return route.fulfill(json=COURSE)
@@ -101,12 +110,13 @@ def check(browser, screenshots):
                 return route.fulfill(status=422, json={"detail": {"message": "模拟配置错误"}})
             sid = body.get("session_id") or "sess-1"
             reply = "<b>已拟定</b>"
+            plan_id = "mock-plan-2" if body["message"] == "再试一次" else "mock-plan"
             session_messages.setdefault(sid, []).extend([
                 {"role": "user", "content": body["message"], "created_at": 1797386401},
                 {"role": "assistant", "content": reply, "created_at": 1797386402},
             ])
             return route.fulfill(json={"reply": reply, "session_id": sid, "title": "日程安排", "pending": {
-                "id": "mock-plan", "summary": "添加模拟日程", "operations": [{"op": "schedule.add"}]}})
+                "id": plan_id, "summary": "添加模拟日程", "operations": [{"op": "schedule.add"}]}})
         if path in ("/api/assistant/confirm", "/api/assistant/cancel"):
             return route.fulfill(json={"ok": True, "cancelled": path.endswith("cancel")})
         return route.fulfill(json=[])
@@ -114,8 +124,19 @@ def check(browser, screenshots):
     page.route("**/*", route_mock)
     page.goto(ORIGIN + "/web/")
     loc = page.locator
+    expect(loc("#schedule-export")).to_be_hidden()
+    expect(loc("#export-calendar")).to_have_count(0)
     loc(".side-item[data-tab=timetable]").click()
     expect(loc("#tab-title")).to_have_text("日程表")
+    export = loc("#tt-actions #schedule-export")
+    export.click()
+    expect(loc("#toast-region")).to_contain_text("请先填写开学第一周周一")
+    export_ready = True
+    with page.expect_download() as download:
+        export.click()
+    assert download.value.suggested_filename == "study-inbox-schedule.ics"
+    assert "BEGIN:VCALENDAR" in download.value.path().read_text(encoding="utf-8")
+    expect(loc(".tt-course-block .tt-block-note, .tt-schedule-block .tt-block-note")).to_have_count(0)
     expect(loc(".tt-schedule-block")).to_contain_text("05:35–06:20")
     expect(loc(".tt-hour").first).to_have_text("05:00")
     expect(loc(".tt-hour").last).to_have_text("24:00")
@@ -159,6 +180,22 @@ def check(browser, screenshots):
     gesture(loc(".tt-course-block .tt-resize-handle"), 0, 77)
     expect(loc(".tt-course-block")).to_contain_text("08:55–11:35")
     assert COURSE["end"] == 4
+    loc(".tt-course-block").click()
+    loc("#tt-edit").click()
+    expect(loc("#tt-entry-form [name=note]")).to_have_value("")
+    loc("#tt-entry-form [name=note]").fill("带教材")
+    loc("#tt-entry-form [type=submit]").click()
+    expect(loc(".tt-course-block .tt-block-labels + .tt-block-note")).to_have_text("带教材")
+    loc(".tt-course-block").click()
+    loc("#tt-edit").click()
+    expect(loc("#tt-entry-form [name=note]")).to_have_value("带教材")
+    loc("#tt-editor [data-tt-close]").click()
+    loc("#tt-add").click()
+    loc("#tt-entry-form [name=name]").fill("课外讨论")
+    loc("#tt-entry-form [name=note]").fill("提前阅读")
+    loc("#tt-entry-form [name=weeks]").fill("1")
+    loc("#tt-entry-form [type=submit]").click()
+    expect(loc(".tt-course-block").filter(has_text="课外讨论").locator(".tt-block-note")).to_have_text("提前阅读")
 
     loc("#schedule-add").click()
     loc("#schedule-form [name=title]").fill("临时安排")
@@ -167,7 +204,12 @@ def check(browser, screenshots):
     loc("#schedule-form [name=location]").fill("实验室")
     loc("#schedule-form [name=note]").fill("带资料")
     loc("#schedule-form [type=submit]").click()
-    expect(loc(".tt-schedule-block").filter(has_text="临时安排")).to_be_visible()
+    expect(loc(".tt-schedule-block").filter(has_text="临时安排").locator(".tt-block-labels + .tt-block-note")).to_have_text("带资料")
+    for width in (390, 320):
+        page.set_viewport_size({"width": width, "height": 812})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert loc("#tt-actions").evaluate("(node) => node.scrollWidth <= node.clientWidth")
+    page.set_viewport_size({"width": 1440, "height": 980})
     loc(".tt-schedule-block").filter(has_text="临时安排").click()
     expect(loc("#schedule-form [name=note]")).to_have_value("带资料")
     loc("#schedule-form [name=title]").fill("修改安排")
@@ -219,7 +261,7 @@ def check(browser, screenshots):
     chat.locator("[type=submit]").click()
     loc(".agent-preview-card").last.locator(".agent-cancel-btn").click()
     expect(loc("#agent-chat-status")).to_have_text("已取消变更。")
-    assert ("POST", "/api/assistant/cancel", {"id": "mock-plan"}) in calls
+    assert ("POST", "/api/assistant/cancel", {"id": "mock-plan-2"}) in calls
     chat.locator("[name=message]").fill("错误")
     chat.locator("[type=submit]").click()
     expect(loc("#agent-chat-status")).to_have_text("模拟配置错误")
@@ -246,7 +288,7 @@ if __name__ == "__main__":
     html = (WEB / "index.html").read_text(encoding="utf-8")
     versions = re.findall(r'\?v=([^"]+)', html)
     assert len(versions) == 4 and len(set(versions)) == 1
-    assert html.count("?v=20261217aj") == html.count("?v=") == 4
+    assert html.count("?v=20261217ak") == html.count("?v=") == 4
     assert "课表" not in "".join((WEB / filename).read_text(encoding="utf-8")
                                for filename in ["index.html", "app.js", "timetable.js"])
     from html.parser import HTMLParser
@@ -268,6 +310,8 @@ if __name__ == "__main__":
         assert selector in page_ids.ids, selector
     assert 'reasons.has("schedule")' in app and "timetable.refreshSchedule()" in app
     assert "content_base64" in app and '"POST", data: { id: plan.id }' in app
+    assert 'id="export-calendar"' not in html and "/api/export/ics" not in app
+    assert html.index('id="tt-actions"') < html.index('id="schedule-export"') < html.index('id="tt-add"')
     assert 'id="agent-config-dialog"' in html
     assert 'id="agent-session-list"' in html
     assert 'name="key" type="password"' in html

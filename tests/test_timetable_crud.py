@@ -28,7 +28,7 @@ def test_legacy_migration_preserves_ids_and_original_deletion_key(tmp_path):
         db.execute('''INSERT INTO timetable (rowid, day, start, end, name, weeks, room, teacher, updated_at)
                       VALUES (42, :day, :start, :end, :name, :weeks, :room, :teacher, 'old')''', ROW)
     saved, = Store(path).list_timetable()
-    assert saved == dict(ROW, id=42, source='import', kch=None, credit=None, updated_at='old')
+    assert saved == dict(ROW, id=42, source='import', kch=None, credit=None, note=None, updated_at='old')
     store = Store(path)
     assert store.list_timetable() == [saved]
     assert store.update_timetable_entry(42, {'room': '北楼'})['id'] == 42
@@ -187,3 +187,25 @@ def test_sync_and_import_preserve_manual_and_respect_deletions(client, tmp_path,
     assert client.post('/api/sync/jw').status_code == 200
     assert client.post(URL + '/import', json=[imported]).json() == {'count': 1}
     assert {row['source'] for row in client.get(URL).json()} == {'jw', 'import'}
+
+def test_course_notes_validate_and_survive_replacement(client):
+    from server.app import store
+
+    created = client.post(URL, json=dict(ROW, note='  带教材  ')).json()
+    path = f'{URL}/{created["id"]}'
+    assert created['note'] == '带教材'
+    assert client.patch(path, json={'note': '字' * 1001}).status_code == 422
+    assert client.post(URL, json=dict(ROW, note=1)).status_code == 422
+    assert client.patch(path, json={'note': '字' * 1000}).json()['note'] == '字' * 1000
+    assert client.patch(path, json={'note': '  '}).json()['note'] is None
+
+    store.replace_timetable([ROW], source='jw')
+    imported, = [row for row in client.get(URL).json() if row['source'] == 'jw']
+    assert client.patch(f'{URL}/{imported["id"]}', json={'note': '保留', 'room': '临时换教室'}).status_code == 200
+    store.replace_timetable([ROW], source='jw')
+    imported, = [row for row in client.get(URL).json() if row['source'] == 'jw']
+    assert imported['note'] == '保留'
+    store.replace_timetable([dict(ROW, kch='different')], source='import')
+    imported, = [row for row in client.get(URL).json() if row['source'] == 'import']
+    assert imported['note'] == '保留'
+    assert len(client.get(URL).json()) == 2

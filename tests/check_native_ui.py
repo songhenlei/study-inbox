@@ -47,8 +47,8 @@ def add_allowed_routes(context, origin):
     return blocked
 
 
-def run(browser, api, download_dir):
-    with browser.new_context(accept_downloads=True, service_workers="block", timezone_id="America/Los_Angeles") as context:
+def run(browser, api):
+    with browser.new_context(service_workers="block", timezone_id="America/Los_Angeles") as context:
         origin = f"http://127.0.0.1:{api.port}"
         blocked = add_allowed_routes(context, origin)
         page = context.new_page()
@@ -109,16 +109,11 @@ def run(browser, api, download_dir):
         task = next(task for task in api.json("GET", "/api/tasks") if task["title"] == task_name)
         assert task["due_at"] == f"{date_only}T23:10:00", task
 
-        with page.expect_download() as download_info:
-            page.get_by_role("button", name="导出日历", exact=True).click()
-        download = download_info.value
-        assert download.suggested_filename == "study-inbox.ics", download.suggested_filename
-        saved = download_dir / download.suggested_filename
-        download.save_as(saved)
-        ics = saved.read_bytes()
-        assert ics.startswith(b"BEGIN:VCALENDAR\r\n")
-        assert f"DTSTART;TZID=Asia/Shanghai:{tomorrow:%Y%m%d}T231000\r\n".encode() in ics
-        assert task_name.encode() in ics
+        expect(page.get_by_role("button", name="导出日历", exact=True)).to_have_count(0)
+        page.locator(".side-item[data-tab=timetable]").click()
+        page.locator("#schedule-export").click()
+        expect(page.locator("#toast-region")).to_contain_text("导出日程需要连接本地 Python 服务")
+        page.locator(".side-item[data-tab=homework]").click()
         # The UI must preview without writing and only import after confirmation.
         page.locator(".header-actions [data-import]").click()
         dialog.get_by_text("从本地 JSON 批量导入", exact=True).click()
@@ -186,13 +181,13 @@ def main():
         )
         try:
             with launch(binary, stage, scratch, scratch / "existing-profile.sqlite3", "--demo") as api:
-                run(browser, api, scratch)
+                run(browser, api)
             with launch(binary, stage, scratch, scratch / "portal-profile.sqlite3", "--native") as api:
                 check_portals(browser, api)
         finally:
             browser.close()
     print("PASS Chromium: synthetic banner, paste date-only, reject then confirm deadline change, "
-          "one task, ICS download, batch preview/apply, public portal links, no persistent demo cache or nonlocal requests")
+          "one task, native schedule export feedback, batch preview/apply, public portal links, no persistent demo cache or nonlocal requests")
 
 
 if __name__ == "__main__":

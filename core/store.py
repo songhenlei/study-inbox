@@ -15,9 +15,9 @@ from core.timetable import _day, _entry, _field, _weeks, fingerprint, parse_json
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 FIELDS = ('id', 'source', 'native_id', 'type', 'title', 'course', 'start_at', 'due_at', 'due_date_hint', 'status', 'url', 'url_kind', 'source_state', 'last_synced_at', 'confirmed_at', 'created_at', 'updated_at')
-TIMETABLE_FIELDS = ('day', 'start', 'end', 'name', 'weeks', 'room', 'teacher', 'kch', 'credit')
+TIMETABLE_FIELDS = ('day', 'start', 'end', 'name', 'weeks', 'room', 'teacher', 'kch', 'credit', 'note')
 TIMETABLE_WRITABLE_SET = frozenset(TIMETABLE_FIELDS)
-TIMETABLE_MATCH_SET = frozenset((*TIMETABLE_FIELDS, 'source'))
+TIMETABLE_MATCH_SET = (TIMETABLE_WRITABLE_SET - {'note'}) | {'source'}
 MAX_AGENT_OPERATIONS = 500
 META_STORE_REVISION = 'store_revision'
 META_TERM_SETTINGS = 'term_settings'
@@ -39,7 +39,7 @@ DELETED_KINDS = frozenset({'task', 'course'})
 TIMETABLE_COLUMNS = ', '.join((*TIMETABLE_FIELDS, 'source', 'updated_at'))
 TIMETABLE_INSERT = (
     f'INSERT INTO timetable ({TIMETABLE_COLUMNS}, source_ref) '
-    'VALUES (:day, :start, :end, :name, :weeks, :room, :teacher, :kch, :credit, :source, :updated_at, :source_ref)'
+    'VALUES (:day, :start, :end, :name, :weeks, :room, :teacher, :kch, :credit, :note, :source, :updated_at, :source_ref)'
 )
 SCHEDULE_SOURCES = frozenset({'manual', 'agent'})
 SCHEDULE_WRITABLE = frozenset({'title', 'start_at', 'end_at', 'location', 'note'})
@@ -63,6 +63,20 @@ SCHEDULE_UPDATE = (
 def _timetable_ref(row):
     return fingerprint(row['day'], row['start'], row['end'], row['name'], row['weeks'],
                        row['room'], row['teacher'], row['kch'])
+
+
+def _timetable_slot(row):
+    return (int(row['day']), int(row['start']), int(row['end']), row['name'],
+            row['weeks'] or '', row['room'] or '', row['teacher'] or '')
+
+
+def _timetable_notes(rows):
+    by_ref, by_slot = {}, {}
+    for row in rows:
+        if row['note']:
+            by_ref[row['source_ref'] or _timetable_ref(row)] = row['note']
+            by_slot[_timetable_slot(row)] = row['note']
+    return by_ref, by_slot
 
 
 def normalize_due(value):
@@ -343,6 +357,7 @@ def public_timetable_row(row: dict) -> dict:
         'teacher': row['teacher'],
         'kch': row['kch'],
         'credit': row['credit'],
+        'note': row.get('note'),
         'source': row['source'],
         'updated_at': row['updated_at'],
     }
@@ -466,7 +481,7 @@ def _normalize_validated_entry(payload: dict, index: int) -> dict:
         parsed = _entry(payload)
     except ValueError as exc:
         raise AgentValidationError('validation_error', str(exc), index=index) from None
-    return {'kch': None, 'credit': None, **parsed}
+    return {'kch': None, 'credit': None, 'note': None, **parsed}
 
 
 def now():
@@ -732,12 +747,12 @@ class Store:
                 start INTEGER NOT NULL, end INTEGER NOT NULL,
                 name TEXT NOT NULL, weeks TEXT NOT NULL, room TEXT NOT NULL,
                 teacher TEXT NOT NULL, updated_at TEXT NOT NULL,
-                kch TEXT, credit TEXT, source TEXT NOT NULL DEFAULT 'import', source_ref TEXT,
+                kch TEXT, credit TEXT, note TEXT, source TEXT NOT NULL DEFAULT 'import', source_ref TEXT,
                 CHECK(1 <= start AND start <= end AND end <= 12)
             )'''
             db.execute(timetable_schema)
             tt_cols = {r['name'] for r in db.execute('PRAGMA table_info(timetable)')}
-            for col, definition in (('kch', 'TEXT'), ('credit', 'TEXT'),
+            for col, definition in (('kch', 'TEXT'), ('credit', 'TEXT'), ('note', 'TEXT'),
                                     ('source', "TEXT NOT NULL DEFAULT 'import'"), ('source_ref', 'TEXT')):
                 if col not in tt_cols:
                     db.execute(f'ALTER TABLE timetable ADD COLUMN {col} {definition}')
@@ -837,7 +852,7 @@ class Store:
             )]
 
     def add_timetable_entry(self, row: dict) -> dict:
-        values = {'kch': None, 'credit': None, **_entry(row),
+        values = {'kch': None, 'credit': None, 'note': None, **_entry(row),
                   'source': 'manual', 'updated_at': now(), 'source_ref': None}
         with self.connect() as db:
             res = dict(db.execute(
@@ -883,27 +898,23 @@ class Store:
         stamp = now()
         accepted = []
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
             deleted = {r['ref'] for r in db.execute("SELECT ref FROM ignored WHERE kind = 'timetable'")}
+            existing = db.execute("SELECT * FROM timetable WHERE source <> 'manual' ORDER BY id").fetchall()
+            notes_by_ref, notes_by_slot = _timetable_notes(existing)
             for row in rows:
-                values = {'room': '', 'teacher': '', 'kch': None, 'credit': None, **row,
+                values = {'room': '', 'teacher': '', 'kch': None, 'credit': None, 'note': None, **row,
                           'source': source, 'updated_at': stamp}
-                values['source_ref'] = _timetable_ref(values)
-                if values['source_ref'] not in deleted:
+                ref = values['source_ref'] = _timetable_ref(values)
+                if ref not in deleted:
+                    preserved = notes_by_ref.get(ref) or notes_by_slot.get(_timetable_slot(values))
+                    values['note'] = preserved or _field(values.get('note'), '备注', limit=1000) or None
                     accepted.append(values)
             db.execute('DELETE FROM timetable WHERE source = ?', (source,))
-            # 同一门课可能既来自教务同步又来自 PDF/粘贴导入：自动来源之间按
-            # (星期,起止节,课名,周次,教室,教师) 去重（忽略课程代码/学分的差异），
-            # 手工添加（source='manual'）永远保留。
-            def loose(row):
-                return (int(row['day']), int(row['start']), int(row['end']), row['name'],
-                        row['weeks'] or '', row['room'] or '', row['teacher'] or '')
-            incoming = {loose(v) for v in accepted}
-            if incoming:
-                for existing in db.execute(
-                        "SELECT id, day, start, end, name, weeks, room, teacher FROM timetable "
-                        "WHERE source <> 'manual'").fetchall():
-                    if loose(existing) in incoming:
-                        db.execute('DELETE FROM timetable WHERE id = ?', (existing['id'],))
+            # PDF/粘贴和教务可能重叠，跨来源去重时也带上备注。
+            incoming = {_timetable_slot(v) for v in accepted}
+            db.executemany('DELETE FROM timetable WHERE id = ?',
+                           ((r['id'],) for r in existing if r['source'] != source and _timetable_slot(r) in incoming))
             db.executemany(TIMETABLE_INSERT, accepted)
         self._bump()
         return accepted
@@ -2702,15 +2713,12 @@ class Store:
                             continue
                         accepted.append((validated, sref))
 
-                    def _loose(r):
-                        return (int(r['day']), int(r['start']), int(r['end']), r['name'],
-                                r['weeks'] or '', r['room'] or '', r['teacher'] or '')
-
-                    incoming_loose = {_loose(v) for v, _ in accepted}
+                    incoming_loose = {_timetable_slot(v) for v, _ in accepted}
                     to_remove = [
                         r for r in list(tt_by_id.values())
-                        if r['source'] == 'import' or (r['source'] != 'manual' and _loose(r) in incoming_loose)
+                        if r['source'] == 'import' or (r['source'] != 'manual' and _timetable_slot(r) in incoming_loose)
                     ]
+                    notes_by_ref, notes_by_slot = _timetable_notes(to_remove)
                     for r in to_remove:
                         tt_by_id.pop(int(r['id']), None)
                         deleted_old += 1
@@ -2718,6 +2726,8 @@ class Store:
                             assert db is not None
                             db.execute('DELETE FROM timetable WHERE id = ?', (int(r['id']),))
                     for validated, sref in accepted:
+                        validated['note'] = (notes_by_ref.get(sref) or notes_by_slot.get(_timetable_slot(validated))
+                                             or validated['note'])
                         saved = tt_insert(validated, source='import', source_ref=sref)
                         afters.append(saved)
                         ids.append(saved['id'])

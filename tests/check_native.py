@@ -80,7 +80,10 @@ def read_event(stream):
 def free_port():
     with socket.socket() as check:
         check.bind(("127.0.0.1", 0))
-        return check.getsockname()[1]
+        port = check.getsockname()[1]
+        if port not in {8789, 8790, 8792}:
+            return port
+    return free_port()
 
 
 @contextmanager
@@ -285,6 +288,24 @@ def upload_pdf(api, data, *, status=200):
     )
 
 
+def check_score_ignore(api, db):
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("INSERT INTO course_scores (source,course,score,updated_at) VALUES ('jw','合成|课程','92','stamp')")
+    route = "/api/grades"
+    include = route + "?include_ignored=1"
+    original, = api.json("GET", route)
+    assert "ignored" not in original
+    assert api.json("GET", include) == [dict(original, ignored=False)]
+    params = {"kind": "score", "source": "jw", "course": original["course"]}
+    assert api.json("POST", "/api/ignore", body=params) == {"ignored": 0}
+    assert api.json("GET", route) == []
+    assert api.json("GET", include) == [dict(original, ignored=True)]
+    assert api.json("GET", "/api/ignore") == {"items": []}
+    assert api.json("DELETE", "/api/ignore?" + urlencode(params)) == {"removed": 1}
+    assert api.json("GET", route) == [original]
+    assert api.json("GET", include) == [dict(original, ignored=False)]
+
+
 def check_timetable(api, with_import):
     path = "/api/timetable"
     row = dict(day=2, start=3, end=4, name="合成节次", weeks="1-6周(双)", room="A302", teacher="样例")
@@ -434,6 +455,7 @@ def main():
             assert len(normal.json("GET", "/api/platform-links")) == 5
             check_batch(normal)
             deleted = check_core(normal)
+            check_score_ignore(normal, db)
             check_timetable(normal, not args.skip_timetable_import)
             make_sentinel(normal, "normal-only-sentinel")
             check_demo(binary, root, scratch, db, normal)
@@ -447,7 +469,7 @@ def main():
         check_old_db_backup(binary, root, scratch)
     coverage = "timetable CRUD" if args.skip_timetable_import else "timetable CRUD+JSON/text/PDF import"
     print(f"PASS native binary on loopback: health, web, reads, ETag, SSE, paste, batch preview/apply, "
-          f"deadline conflict, ICS, task edits, delete/ignore, {coverage}, demo isolation, old DB backup/migration and restart")
+          f"deadline conflict, ICS, task edits, delete/ignore, score ignore/cache, {coverage}, demo isolation, old DB backup/migration and restart")
 
 
 if __name__ == "__main__":

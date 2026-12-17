@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
@@ -142,6 +142,17 @@ fn score_text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
 }
 
 fn grades(db: &Connection) -> Result<Value> {
+    grade_rows(db, false)
+}
+
+pub fn grades_with_ignored(db: &Connection) -> Result<Value> {
+    grade_rows(db, true)
+}
+
+fn grade_rows(db: &Connection, include_ignored: bool) -> Result<Value> {
+    let mut statement = db.prepare("SELECT ref FROM ignored WHERE kind='score'")?;
+    let hidden = statement.query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
     let mut scores = rows(db, "
         SELECT source, course, score, max_score, class_avg, attendance, gpa, gpa_credit, credit, updated_at
         FROM course_scores WHERE source = 'jw' ORDER BY course, source")?;
@@ -153,9 +164,16 @@ fn grades(db: &Connection) -> Result<Value> {
         let Some(score) = score_text(&row["score"], "score") else {
             return false;
         };
+        let ignored = hidden.contains(&format!("jw|{course}"));
+        if ignored && !include_ignored {
+            return false;
+        }
         let score = Value::from(score);
         row["course"] = Value::from(course);
         row["score"] = score;
+        if include_ignored {
+            row["ignored"] = json!(ignored);
+        }
         for key in ["max_score", "class_avg", "attendance", "gpa", "gpa_credit", "credit"] {
             row[key] = json!(score_text(&row[key], key));
         }
@@ -218,14 +236,19 @@ mod tests {
     #[test]
     fn grades_only_returns_official_jw_scores() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE course_scores (source TEXT NOT NULL, course TEXT NOT NULL, score TEXT, max_score TEXT, class_avg TEXT, attendance TEXT, gpa TEXT, gpa_credit TEXT, credit TEXT, updated_at TEXT);").unwrap();
-        db.execute("INSERT INTO course_scores(source,course,score) VALUES ('jw','高等数学','92')", []).unwrap();
+        db.execute_batch("CREATE TABLE course_scores (source TEXT NOT NULL, course TEXT NOT NULL, score TEXT, max_score TEXT, class_avg TEXT, attendance TEXT, gpa TEXT, gpa_credit TEXT, credit TEXT, updated_at TEXT); CREATE TABLE ignored(kind TEXT, ref TEXT);").unwrap();
+        db.execute("INSERT INTO course_scores(source,course,score) VALUES ('jw',' 高等数学 ','92')", []).unwrap();
         db.execute("INSERT INTO course_scores(source,course,score) VALUES ('yuketang','近现代史纲要','98')", []).unwrap();
         let out = grades(&db).unwrap();
         let scores = out.as_array().unwrap();
         assert_eq!(scores.len(), 1);
         assert_eq!(scores[0]["source"], "jw");
         assert_eq!(scores[0]["course"], "高等数学");
+        assert!(scores[0].get("ignored").is_none());
+        assert_eq!(grades_with_ignored(&db).unwrap()[0]["ignored"], false);
+        db.execute("INSERT INTO ignored VALUES('score','jw|高等数学')", []).unwrap();
+        assert_eq!(grades(&db).unwrap(), json!([]));
+        assert_eq!(grades_with_ignored(&db).unwrap()[0]["ignored"], true);
     }
 
     #[test]

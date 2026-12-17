@@ -250,3 +250,23 @@ def test_yuketang_unreadable_course_list_requires_reauth(monkeypatch, tmp_path, 
     assert yuketang.main() == 0
     result = json.loads(capsys.readouterr().out)
     assert result['scores'] == [] and result['scores_complete'] is True
+
+def test_score_ignore_is_private_to_grades_edit_mode(api, db):
+    client, _ = api
+    db.replace_scores('jw', [{'course': 'A|课程', 'score': 90}, {'course': 'B', 'score': 80}])
+    assert client.post('/api/ignore', json={'source': 'jw', 'course': 'B'}).status_code == 200
+    assert client.post('/api/ignore', json={'task_id': 'demo-task'}).status_code == 200
+    assert len(client.get('/api/grades').json()) == 2
+    params = {'kind': 'score', 'source': 'jw', 'course': 'A|课程'}
+    assert client.post('/api/ignore', json=dict(params, source='mooc')).status_code == 400
+    assert client.post('/api/ignore', json=params).json() == {'ignored': 2}
+    assert ('score', 'jw|A|课程') in db.ignored()
+    rows = client.get('/api/grades', params={'include_ignored': '1'}).json()
+    assert {row['course']: row['ignored'] for row in rows} == {'A|课程': True, 'B': False}
+    visible, = client.get('/api/grades').json()
+    assert visible['course'] == 'B' and 'ignored' not in visible
+    assert {row['kind'] for row in client.get('/api/ignore').json()['items']} == {'course', 'task'}
+    assert len(client.get('/api/agent/v2/grades').json()['grades']) == 2
+    assert client.delete('/api/ignore', params=params).json() == {'removed': 1}
+    assert len(client.get('/api/grades').json()) == 2
+    assert not any(row['ignored'] for row in client.get('/api/grades?include_ignored=1').json())

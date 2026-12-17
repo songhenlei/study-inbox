@@ -69,10 +69,10 @@ def _day(value) -> int:
     raise ValueError('请在课程前标明星期（如周一），或选择未标星期的上课日')
 
 
-def _field(value, label: str) -> str:
+def _field(value, label: str, *, limit: int = 256) -> str:
     if value is None:
         return ''
-    if not isinstance(value, str) or len(value) > 256 or re.search(r'[\x00\ud800-\udfff]', value):
+    if not isinstance(value, str) or len(value) > limit or re.search(r'[\x00\ud800-\udfff]', value):
         raise ValueError(f'{label}内容无效或过长')
     return value.strip()
 
@@ -97,6 +97,8 @@ def _entry(row: dict) -> dict:
             if type(value) is int or (type(value) is float and math.isfinite(value)):
                 value = str(value)
             entry[key] = _field(value, label) or None
+    if 'note' in row:
+        entry['note'] = _field(row['note'], '备注', limit=1000) or None
     return entry
 
 
@@ -201,6 +203,8 @@ def timetable_entries(rows: list[dict]) -> list[dict]:
             result[key] = dict(row, week_numbers=numbers)
         else:
             alt = dict(weeks=row['weeks'], teacher=row['teacher'], week_numbers=numbers)
+            if 'note' in row:
+                alt['note'] = row['note']
             result[key].setdefault('alternates', []).append(alt)
             # 保留旧的 alternates 格式，分周操作按相同下标找到对应的数据库记录。
             if 'id' in row:

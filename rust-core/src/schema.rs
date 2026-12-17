@@ -14,7 +14,7 @@ const TIMETABLE: &str = "CREATE TABLE IF NOT EXISTS timetable (
     start INTEGER NOT NULL, end INTEGER NOT NULL,
     name TEXT NOT NULL, weeks TEXT NOT NULL, room TEXT NOT NULL,
     teacher TEXT NOT NULL, updated_at TEXT NOT NULL,
-    kch TEXT, credit TEXT, source TEXT NOT NULL DEFAULT 'import', source_ref TEXT,
+    kch TEXT, credit TEXT, note TEXT, source TEXT NOT NULL DEFAULT 'import', source_ref TEXT,
     CHECK(1 <= start AND start <= end AND end <= 12)
 )";
 
@@ -99,6 +99,7 @@ pub(crate) fn init(db: &Path) -> Result<()> {
         &[
             ("kch", "TEXT"),
             ("credit", "TEXT"),
+            ("note", "TEXT"),
             ("source", "TEXT NOT NULL DEFAULT 'import'"),
             ("source_ref", "TEXT"),
         ],
@@ -111,9 +112,9 @@ pub(crate) fn init(db: &Path) -> Result<()> {
         tx.execute_batch(
             "
             INSERT INTO timetable(id, day, start, end, name, weeks, room, teacher,
-                                  kch, credit, source, updated_at, source_ref)
+                                  kch, credit, note, source, updated_at, source_ref)
             SELECT rowid, day, start, end, name, weeks, room, teacher,
-                   kch, credit, source, updated_at, source_ref FROM timetable_without_id;
+                   kch, credit, note, source, updated_at, source_ref FROM timetable_without_id;
             DROP TABLE timetable_without_id;
         ",
         )?;
@@ -259,7 +260,7 @@ mod tests {
             ),
             (
                 "timetable",
-                "id day start end name weeks room teacher updated_at kch credit source source_ref",
+                "id day start end name weeks room teacher updated_at kch credit note source source_ref",
             ),
             ("ignored", "kind ref created_at"),
             ("deleted", "kind ref created_at"),
