@@ -135,4 +135,4 @@ samples/      合成样例（不含真实数据）
 
 ## 测试
 
-2026-12-16 在本仓库的 Linux 环境（Python 3.12.3）执行 `pytest -q`：`280 passed, 1 failed, 1 skipped`，合计 282 项。失败的是 `tests/test_launch.py` 里一条假定 Windows 会调用 `cmd /c start` 的用例，当前进程是 Linux。跳过的是指向仓库外 PDF 的 `test_sample_pdf`。交接记录里的「282 passed」是当时那台 Windows 本机的结果，这次没有复现成全绿。说明见 `docs/进展.md`。
+2026-12-17 在本机 Windows 环境（Python 3.12.10）执行全量 `pytest tests -q`：`306 passed, 1 skipped`（共 307 项）。跳过的是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过；指向本地课表 PDF 时可执行）。更多记录见 `docs/进展.md`。

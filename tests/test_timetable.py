@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from core.store import Store
 from core.timetable import _column, parse_json, parse_text, timetable_entries, weeks_contain
 
 
-SAMPLE = Path(r'%USERPROFILE%\.dsh\attachments\v1\files\bc\bcf06e03c5f9e9c18316ea60ebf049c42880909f5cb3235230cfd5ff3ff42e1a\<author-name>(2026-2027-1)课表 (2).pdf')
+SAMPLE = Path(os.environ['STUDY_INBOX_SAMPLE_PDF']) if os.environ.get('STUDY_INBOX_SAMPLE_PDF') else None
 CELL = '大学生生涯规划◇ (1-2节)5-8周/校区:下沙校区/场地:2-S535/教师:陆老师,楼老师/教学班:示例'
 
 
@@ -160,8 +161,9 @@ def test_failed_insert_rolls_back_delete(tmp_path):
     assert db.list_timetable() == saved
 
 
-@pytest.mark.skipif(not SAMPLE.is_file(), reason='本机没有样例课表 PDF')
+@pytest.mark.skipif(not (SAMPLE and SAMPLE.is_file()), reason='未设置 STUDY_INBOX_SAMPLE_PDF 或文件不存在')
 def test_sample_pdf(client):
+    assert SAMPLE is not None
     result = client.post('/api/timetable/import',
                          files={'file': (SAMPLE.name, SAMPLE.read_bytes(), 'application/pdf')})
     assert result.status_code == 200, result.text

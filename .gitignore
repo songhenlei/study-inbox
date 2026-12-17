@@ -40,7 +40,7 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
-# 同步临时产物
+# 鍚屾涓存椂浜х墿
 study-inbox-*.json
 
 
