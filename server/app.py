@@ -374,6 +374,10 @@ def academic_summary(response: Response):
 @app.get('/api/innovation-credits')
 def innovation_credits(response: Response):
     response.headers['Cache-Control'] = 'no-store'
+    return _innovation_credits_payload()
+
+
+def _innovation_credits_payload():
     snapshot = store.list_innovation()
     state = sync_state.get('jw', {}).get('state')
     if state in ('needs_reauth', 'needs_vpn', 'error'):
@@ -614,6 +618,10 @@ def _ics_fold(line: str) -> str:
 
 @app.get('/api/export/schedule.ics')
 def export_schedule():
+    return _build_schedule_ics(store)
+
+
+def _build_schedule_ics(store: Store) -> Response:
     term = store.get_term_with_calendar()
     start = term['start'] if term['manual'] else term['calendar']['start'] or term['start']
     if not start:
@@ -1075,6 +1083,8 @@ app.include_router(
         get_store=lambda: store,
         get_root=lambda: ROOT,
         notify_change=lambda reason: _notify_change(reason),
+        get_innovation_credits=_innovation_credits_payload,
+        export_schedule_ics=lambda: _build_schedule_ics(store),
         get_adapters=lambda: [
             {key: value for key, value in item.items() if key != 'owner'}
             for item in adapters_list()

@@ -121,6 +121,21 @@ def test_v2_manifest_and_read_endpoints_never_leak_secrets(env):
     ):
         assert expected_op in op_names
 
+    schemas = {op['op']: op['schema'] for op in man['operations']}
+    for op in ('ignore.add', 'ignore.remove'):
+        assert schemas[op]['kind?'].split('|') == ['task', 'course', 'timetable', 'score']
+    assert man['endpoints']['ignore']['query']['kind'].endswith('task|course|timetable|score')
+    for key, route, status in (
+        ('innovation_credits', '/innovation-credits', 200),
+        ('schedule_ics', '/schedule.ics', 200),
+    ):
+        endpoint = man['endpoints'][key]
+        assert endpoint['path'] == man['base_path'] + route
+        assert endpoint['method'] == 'GET'
+        assert endpoint['writable'] is False
+        assert client.get(endpoint['path']).status_code == status
+        assert client.post(endpoint['path'], json={}).status_code == 405
+
     # state
     r_state = client.get('/api/agent/v2/state')
     assert r_state.status_code == 200
@@ -760,7 +775,7 @@ def test_atomic_rollback_503_auth_and_readonly_boundaries(env, monkeypatch):
         assert local_client.post('/api/agent/v2/apply', json=payload).status_code == 200
 
     # 3) 只读资源无写操作
-    for ro_op in ('grades.update', 'grades.add', 'online_courses.update', 'adapters.login', 'sync.run'):
+    for ro_op in ('grades.update', 'grades.add', 'innovation_credits.update', 'online_courses.update', 'adapters.login', 'sync.run'):
         r_ro = client.post('/api/agent/v2/apply', headers=headers, json={'dry_run': True, 'operations': [{'op': ro_op}]})
         assert r_ro.status_code == 422
         assert r_ro.json()['detail']['code'] == 'unknown_op'
@@ -775,6 +790,129 @@ def test_atomic_rollback_503_auth_and_readonly_boundaries(env, monkeypatch):
     r_503 = client.post('/api/agent/v2/apply', headers=headers, json=payload)
     assert r_503.status_code == 503
     assert r_503.json()['detail']['code'] == 'db_error'
+
+
+def test_v2_score_ignore_round_trip_and_write_protection(env):
+    client, st = env['client'], env['store']
+    st.replace_scores('jw', [
+        {'course': '示例课程', 'score': '92'},
+        {'course': '另一门课', 'score': '80'},
+    ])
+    st.replace_scores('yuketang', [{'course': '网课', 'score': '80'}])
+    original = st.list_scores()
+    revision = st.version
+    path = '/api/agent/v2/apply'
+    add = {'op': 'ignore.add', 'kind': 'score', 'source': 'jw', 'course': ' 示例课程 '}
+    payload = {'dry_run': False, 'operations': [add]}
+    assert client.post(path, json=payload).status_code == 401
+    assert client.post(path, headers={TOKEN_HEADER: 'bad'}, json=payload).status_code == 403
+    assert client.post(path, headers={**env['headers'], 'Origin': 'https://example.invalid'},
+                       json=payload).status_code == 403
+    preview = client.post(path, headers=env['headers'], json={'operations': [add]})
+    assert preview.status_code == 200
+    assert preview.json()['results'][0]['ref'] == 'jw|示例课程'
+    assert st.ignored() == set()
+    assert st.version == revision
+
+    result = client.post(path, headers=env['headers'], json=payload)
+    assert result.status_code == 200
+    assert result.json()['revision'] == revision + 1
+    assert result.json()['summary']['affected_resources'] == ['ignore']
+    ignored = client.get('/api/agent/v2/ignore?kind=score').json()
+    assert ignored['ignored_count'] == 1
+    assert ignored['deleted_count'] == 0
+    row, = ignored['ignored']
+    assert row == {'kind': 'score', 'ref': 'jw|示例课程', 'created_at': row['created_at']}
+    assert row['created_at']
+    assert client.get('/api/agent/v2/ignore?kind=course').json()['ignored'] == []
+
+    grades_path = '/api/agent/v2/grades'
+    grades = client.get(grades_path).json()
+    assert grades['count'] == 2
+    assert {r['course']: r['ignored'] for r in grades['grades']} == {'示例课程': True, '另一门课': False}
+    filtered = client.get(grades_path, params={'include_ignored': '0'}).json()
+    assert filtered['count'] == 1
+    assert filtered['grades'][0]['course'] == '另一门课'
+    assert client.get('/api/grades?include_ignored=1').json() == grades['grades']
+
+    remove = {'op': 'ignore.remove', 'kind': 'score', 'ref': 'jw|示例课程'}
+    assert client.post(path, headers=env['headers'],
+                       json={'dry_run': False, 'operations': [remove]}).status_code == 200
+    assert client.get('/api/agent/v2/ignore?kind=score').json()['ignored'] == []
+    assert all(row['ignored'] is False for row in client.get(grades_path).json()['grades'])
+    assert st.list_scores() == original
+
+
+@pytest.mark.parametrize('op', ['ignore.add', 'ignore.remove'])
+def test_v2_score_ignore_rejects_invalid_refs(env, op):
+    for target in ({'source': 'yuketang', 'course': '示例课程'},
+                   {'source': 'jw ', 'course': '示例课程'},
+                   {'ref': 'yuketang|示例课程'}, {'ref': 'jw| '},
+                   {'ref': 'jw|错\x00误'}):
+        result = env['client'].post('/api/agent/v2/apply', headers=env['headers'], json={
+            'dry_run': False, 'operations': [{'op': op, 'kind': 'score', **target}],
+        })
+        assert result.status_code == 422
+        assert result.json()['detail']['code'] == 'validation_error'
+    assert env['store'].ignored() == set()
+
+
+def test_v2_innovation_credits_matches_pc_snapshot(env, monkeypatch):
+    client, st = env['client'], env['store']
+    path = '/api/agent/v2/innovation-credits'
+    monkeypatch.setattr(env['srv'], 'sync_state', {})
+    assert client.get(path).json() == {
+        'revision': st.version, 'source': 'jw', 'items': [], 'fetched_at': None, 'status': 'idle',
+    }
+    item = {'category': '示例类别', 'required': '2', 'earned': '1', 'returned': '0'}
+    stamp = '2026-12-17T12:00:00'
+    st.replace_innovation('jw', [item], complete=True, fetched_at=stamp)
+    monkeypatch.setitem(env['srv'].sync_state, 'jw', {'state': 'needs_vpn'})
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.headers['cache-control'] == 'no-store'
+    assert response.json() == {
+        'revision': st.version, 'source': 'jw', 'items': [item], 'fetched_at': stamp, 'status': 'needs_vpn',
+    }
+    assert response.json() == {**client.get('/api/innovation-credits').json(), 'revision': st.version}
+
+
+def test_v2_schedule_ics_matches_pc_export_and_errors(env, monkeypatch):
+    client, st = env['client'], env['store']
+    path = '/api/agent/v2/schedule.ics'
+    pc_path = '/api/export/schedule.ics'
+    assert client.get(path, headers={'Host': 'example.invalid'}).status_code == 400
+    response = client.get(path)
+    assert response.status_code == 409
+    assert response.json() == client.get(pc_path).json() == {'detail': '请先在学期设置里填写开学第一周周一'}
+
+    st.set_term_settings({'manual': True, 'start': '2026-09-07', 'weeks': 16})
+    st.replace_timetable([SAMPLE_JW_TT], source='jw')
+    st.create_schedule_event({'title': '示例日程', 'note': '带资料',
+                              'start_at': '2026-09-09T08:30:00', 'end_at': '2026-09-09T09:15:00'})
+    st.upsert({'id': 'fixed', 'source': 'jw', 'type': 'exam', 'title': '示例考试',
+               'start_at': '2026-09-10T09:00:00'})
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.headers['content-type'] == 'text/calendar; charset=utf-8'
+    assert response.headers['content-disposition'] == 'attachment; filename="study-inbox-schedule.ics"'
+    assert response.headers['cache-control'] == 'no-store'
+    assert response.text.startswith('BEGIN:VCALENDAR\r\n')
+    assert response.text.endswith('END:VCALENDAR\r\n')
+    for line in ('SUMMARY:线性代数', 'SUMMARY:示例日程', 'SUMMARY:示例考试', 'DESCRIPTION:带资料'):
+        assert line in response.text.splitlines()
+    assert [line for line in response.text.splitlines() if not line.startswith('DTSTAMP:')] == [
+        line for line in client.get(pc_path).text.splitlines() if not line.startswith('DTSTAMP:')
+    ]
+
+    monkeypatch.setattr(st, 'get_term_with_calendar', lambda: {
+        'manual': True, 'start': '2026-09-07', 'times': [], 'duration': 45,
+    })
+    response = client.get(path)
+    assert response.status_code == 409
+    assert response.json() == client.get(pc_path).json() == {
+        'detail': '请先在学期设置里填写有效的上课时间和节次时长',
+    }
 
 
 def _free_port() -> int:

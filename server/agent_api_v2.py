@@ -15,7 +15,7 @@ import sqlite3
 from pathlib import Path
 from typing import Callable
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
@@ -49,8 +49,8 @@ def build_v2_manifest() -> dict:
         'version': AGENT_V2_VERSION,
         'base_path': AGENT_V2_BASE_PATH,
         'description': (
-            'Study Inbox Agent v2 全量可编辑接口：覆盖课表、课程、日程事件、作业/考试/通知任务、忽略列表（含课表指纹）、'
-            '永久屏蔽与学期/节次设置；成绩、网课章节进度、平台登录与同步严格只读。'
+            'Study Inbox Agent v2 全量可编辑接口：覆盖课表、课程、日程事件、作业/考试/通知任务、忽略列表（含课表指纹和成绩显隐偏好）、'
+            '永久屏蔽与学期/节次设置；成绩、创新创业/二课学分、网课章节进度、平台登录与同步严格只读。'
         ),
         'auth': {
             'read': {
@@ -94,7 +94,8 @@ def build_v2_manifest() -> dict:
             'schedule': 'HTTP /api/schedule 写入 source=manual；schedule.add 写入 source=agent。日程不参与平台同步，时间重叠不禁止。',
         },
         'readonly_resources': [
-            {'resource': 'grades (course_scores)', 'endpoint': f'{AGENT_V2_BASE_PATH}/grades', 'reason': '官方客观成绩记录，禁止 Agent 写入'},
+            {'resource': 'grades (course_scores)', 'endpoint': f'{AGENT_V2_BASE_PATH}/grades', 'reason': '官方客观成绩记录，禁止 Agent 写入；kind=score 仅修改显隐偏好'},
+            {'resource': 'innovation_credits', 'endpoint': f'{AGENT_V2_BASE_PATH}/innovation-credits', 'reason': '教务创新创业/二课学分同步快照，禁止 Agent 写入'},
             {'resource': 'online_courses progress', 'endpoint': f'{AGENT_V2_BASE_PATH}/online-courses', 'reason': '平台网课章节与完成进度，守住不代刷底线；仅可通过 ignore/deleted 控制整门课显隐'},
             {'resource': 'adapters / cookies / login / open / sync', 'endpoint': f'{AGENT_V2_BASE_PATH}/adapters', 'reason': '仅暴露登录布尔与同步状态，绝不暴露 cookie/token 或触发外部浏览器/同步'},
         ],
@@ -123,6 +124,13 @@ def build_v2_manifest() -> dict:
                 'writable': False,
                 'response': {'revision': 'int', 'count': 'int', 'events': '日程事件数组（按 start_at、id 排序）'},
             },
+            'schedule_ics': {
+                'method': 'GET',
+                'path': f'{AGENT_V2_BASE_PATH}/schedule.ics',
+                'writable': False,
+                'description': '导出整学期排课、日程事件与固定时间考试。缺学期或节次配置时返回 409，detail 为中文字符串。',
+                'response': {'content_type': 'text/calendar; charset=utf-8', 'filename': 'study-inbox-schedule.ics'},
+            },
             'courses': {
                 'method': 'GET',
                 'path': f'{AGENT_V2_BASE_PATH}/courses',
@@ -141,8 +149,8 @@ def build_v2_manifest() -> dict:
                 'method': 'GET',
                 'path': f'{AGENT_V2_BASE_PATH}/ignore',
                 'writable': False,
-                'query': {'kind': '可选过滤：task|course|timetable'},
-                'response': {'revision': 'int', 'ignored_count': 'int', 'deleted_count': 'int', 'ignored': '已忽略列表（含 task/course/timetable 指纹）', 'deleted': '永久屏蔽列表（task/course）'},
+                'query': {'kind': '可选过滤：task|course|timetable|score'},
+                'response': {'revision': 'int', 'ignored_count': 'int', 'deleted_count': 'int', 'ignored': '已忽略列表（成绩的 ref 为 jw|课程名）', 'deleted': '永久屏蔽列表（task/course）'},
             },
             'settings': {
                 'method': 'GET',
@@ -151,7 +159,21 @@ def build_v2_manifest() -> dict:
                 'response': {'revision': 'int', 'calendar': '教务同步校历', 'term': '学期与 12 节作息设置'},
             },
             'online_courses': {'method': 'GET', 'path': f'{AGENT_V2_BASE_PATH}/online-courses', 'writable': False, 'description': '严格只读：返回未隐藏网课列表与章节进度。'},
-            'grades': {'method': 'GET', 'path': f'{AGENT_V2_BASE_PATH}/grades', 'writable': False, 'description': '严格只读：返回教务官方课程成绩列表。'},
+            'grades': {
+                'method': 'GET',
+                'path': f'{AGENT_V2_BASE_PATH}/grades',
+                'writable': False,
+                'description': '严格只读：返回教务官方课程成绩。',
+                'query': {'include_ignored': 'bool，默认 true；为 false 时过滤已忽略成绩'},
+                'response': {'revision': 'int', 'count': 'int，当前返回行数', 'grades': '教务成绩数组（每行含 ignored 布尔标记）'},
+            },
+            'innovation_credits': {
+                'method': 'GET',
+                'path': f'{AGENT_V2_BASE_PATH}/innovation-credits',
+                'writable': False,
+                'description': '严格只读：返回教务创新创业/二课学分，与 /api/innovation-credits 同结构并附带 revision。',
+                'response': {'revision': 'int', 'source': 'jw', 'items': '学分项目数组（category、required、earned、returned）', 'fetched_at': 'string | null', 'status': '同步状态'},
+            },
             'adapters': {'method': 'GET', 'path': f'{AGENT_V2_BASE_PATH}/adapters', 'writable': False, 'description': '严格只读：返回各平台登录布尔与同步状态（绝不返回 cookie/token）。'},
             'tasks_parse': {
                 'method': 'POST',
@@ -247,8 +269,8 @@ def build_v2_manifest() -> dict:
             {'op': 'task.delete', 'schema': {'op': 'task.delete', 'id': 'string', 'client_ref?': 'string'}, 'description': '彻底删除单条任务（删 tasks 行 + 清 ignored + 写 deleted(kind=task) 永久屏蔽）。'},
             {'op': 'task.ignore', 'schema': {'op': 'task.ignore', 'id': 'string', 'client_ref?': 'string'}, 'description': '快捷忽略单条任务（写 ignored(kind=task)）。'},
             {'op': 'task.unignore', 'schema': {'op': 'task.unignore', 'id': 'string', 'client_ref?': 'string'}, 'description': '快捷取消忽略单条任务。'},
-            {'op': 'ignore.add', 'schema': {'op': 'ignore.add', 'kind?': 'task|course|timetable', 'ref?': 'string', 'task_id?': 'string', 'source?': 'string', 'course?': 'string', 'client_ref?': 'string'}, 'description': '通用忽略：支持 task / course / timetable 指纹。'},
-            {'op': 'ignore.remove', 'schema': {'op': 'ignore.remove', 'kind?': 'task|course|timetable', 'ref?': 'string', 'task_id?': 'string', 'source?': 'string', 'course?': 'string', 'client_ref?': 'string'}, 'description': '通用取消忽略：支持恢复 task / course / timetable 指纹。'},
+            {'op': 'ignore.add', 'schema': {'op': 'ignore.add', 'kind?': 'task|course|timetable|score', 'ref?': 'string', 'task_id?': 'string', 'source?': 'string', 'course?': 'string', 'client_ref?': 'string'}, 'description': '通用忽略：支持 task、course、timetable 指纹、score。成绩仅接受 source=jw 与 course，或 ref=jw|课程名。'},
+            {'op': 'ignore.remove', 'schema': {'op': 'ignore.remove', 'kind?': 'task|course|timetable|score', 'ref?': 'string', 'task_id?': 'string', 'source?': 'string', 'course?': 'string', 'client_ref?': 'string'}, 'description': '通用取消忽略：支持恢复 task、course、timetable 指纹、score。成绩仅接受 source=jw 与 course，或 ref=jw|课程名。'},
             {'op': 'deleted.add_course', 'schema': {'op': 'deleted.add_course', 'source': 'string', 'course': 'string', 'confirm': True, 'client_ref?': 'string'}, 'description': '高危：彻底删除整门课的 tasks 与 online_courses，清 ignored 并写 deleted(kind=course)（必须传 confirm: true）。'},
             {'op': 'deleted.remove', 'schema': {'op': 'deleted.remove', 'kind?': 'task|course', 'ref?': 'string', 'task_id?': 'string', 'source?': 'string', 'course?': 'string', 'client_ref?': 'string'}, 'description': '解除 deleted 永久屏蔽（下次平台同步时对应记录可能重新出现）。'},
             {'op': 'settings.update_term', 'schema': {'op': 'settings.update_term', 'term': '{manual?, start?, weeks?, times?, duration?}', 'client_ref?': 'string'}, 'description': '更新学期与 12 节上课时间（写 meta.term_settings，不动 jw 校历）。'},
@@ -302,6 +324,8 @@ def create_agent_v2_router(
     get_root: Callable[[], Path],
     notify_change: Callable[[str], int],
     get_adapters: Callable[[], list[dict]],
+    get_innovation_credits: Callable[[], dict],
+    export_schedule_ics: Callable[[], Response],
 ) -> APIRouter:
     router = APIRouter(prefix=AGENT_V2_BASE_PATH, tags=['agent-v2'])
 
@@ -350,6 +374,12 @@ def create_agent_v2_router(
             {'revision': revision, 'count': len(events), 'events': events},
             headers={'Cache-Control': 'no-store'},
         )
+
+    @router.get('/schedule.ics')
+    def v2_schedule_ics():
+        response = export_schedule_ics()
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @router.get('/courses')
     def v2_courses(name: str | None = None, kch: str | None = None):
@@ -440,12 +470,26 @@ def create_agent_v2_router(
         )
 
     @router.get('/grades')
-    def v2_grades():
+    def v2_grades(include_ignored: bool = True):
         st = get_store()
         revision = getattr(st, 'version', 0)
-        grades = st.list_scores(source='jw')
+        hidden = st.ignored()
+        grades = [
+            dict(row, ignored=('score', f"jw|{row['course']}") in hidden)
+            for row in st.list_scores(source='jw')
+        ]
+        if not include_ignored:
+            grades = [row for row in grades if not row['ignored']]
         return JSONResponse(
             {'revision': revision, 'count': len(grades), 'grades': grades},
+            headers={'Cache-Control': 'no-store'},
+        )
+
+    @router.get('/innovation-credits')
+    def v2_innovation_credits():
+        revision = get_store().version
+        return JSONResponse(
+            {**get_innovation_credits(), 'revision': revision},
             headers={'Cache-Control': 'no-store'},
         )
 

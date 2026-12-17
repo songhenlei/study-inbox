@@ -45,6 +45,10 @@ Agent 接口由 PC 端 Rust 网关处理。兼容模式下，网关经启动参�
 
 `web/` 的 Agent 页是 DSH 风格的两栏聊天界面：左栏会话列表（新建、切换、内联重命名、删除确认），右栏消息流 + 底部输入区（自动增高 textarea、Enter 发送 / Shift+Enter 换行 / 输入法组合中不误发、附件 chip）。助手消息用纯 DOM 构建的安全 Markdown 渲染（不写 `innerHTML`，外链仅 http/https）。模型配置只此一份全局设置，在页面头部齿轮弹窗里改 base URL / model / key，key 不回显。`POST /api/assistant/chat` 发送时带 `session_id`、不再传 `history`。切换会话会清掉未确认的预览卡（pending 只在内存）；确认/取消后刷新日程表与任务列表。窄屏（≤760px）侧栏收成抽屉。
 
+## 外部 Agent v2 接口
+
+外部软件可直接调用 `/api/agent/v2` 读取教务成绩与创新创业/二课学分、通过成绩显隐偏好操作隐藏或恢复单科成绩，以及下载 `schedule.ics`。路径、请求示例和鉴权见 [Agent v2 契约](agent-api-v2.md)。
+
 ## 工具与确认
 
 - `get_state`、`get_timetable`、`get_schedule`、`get_tasks` 读取固定的 worker Agent v2 端点，`get_tasks` 可按 `type` 筛选。
