@@ -60,6 +60,12 @@ D0 是 2026-12-13 立项时的决定。现在以 D1 为准，D0 正文不改。
 - 原因：官方 App 的登录态不能复用（Android 沙箱）；用户要手机不依赖电脑登录和数据，同时 iOS 网页仍看电脑状态。A 方案（PR #2 纯 PC 客户端）登录仍只在电脑，不满足这一点，只保留作 Compose UI/工程底座。
 - 替代：A（保留纯 PC 客户端）更简单但不满足手机独立；或手机/电脑各自抓同一平台 → 数据会分叉，不采用。详见 [android-local-sync.md](android-local-sync.md)。
 
+## D1-07 · 日程事件独立成表，并由 Agent v2 原子维护
+
+- 决定：新增 `schedule_events`（本地 naive 起止时间）与 Worker `GET/POST /api/schedule`、`PATCH/DELETE /api/schedule/{id}`；`/api/agent/v2` 增加只读 `GET /schedule` 与 `schedule.add/update/delete`（默认 `dry_run`、单事务、`source=agent`）。不改课表表，不改 v1。
+- 原因：日程是时钟轴上的一次性事件，和按周重复的课表行、收件箱任务不是同一模型。Agent 需要先预览再确认，并与现有 revision / 备份 / 鉴权共用一条写入通道。
+- 替代：把日程塞进 `tasks` 或 `timetable`。那样会和作业同步、周课表语义缠在一起，也会碰到现有前端和 Rust 只读契约。
+
 ## 模板
 
 ## D?-?? · 标题

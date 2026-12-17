@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Annotated, Literal
 from urllib.parse import urlparse
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -26,6 +26,7 @@ from core.store import (
     FIELDS,
     QUIZ_FILTER_SOURCES,
     ManualDeadlineConflict,
+    ScheduleValidationError,
     Store,
     is_chapter_quiz_or_exercise,
     normalize_date_hint,
@@ -400,6 +401,60 @@ def delete_timetable_entry(entry_id: int):
     if not store.delete_timetable_entry(entry_id):
         raise HTTPException(404, '未找到这条课程记录')
     _notify_change('timetable')
+    return {'deleted': True}
+
+
+@app.get('/api/schedule')
+def list_schedule(
+    response: Response,
+    date_from: Annotated[str | None, Query(alias='from')] = None,
+    date_to: Annotated[str | None, Query(alias='to')] = None,
+):
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        return store.list_schedule_events(date_from=date_from, date_to=date_to)
+    except ScheduleValidationError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@app.post('/api/schedule', status_code=201)
+def create_schedule(payload: dict, response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        saved = store.create_schedule_event(payload, source='manual')
+    except ScheduleValidationError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except sqlite3.Error:
+        raise HTTPException(503, '日程保存失败，请稍后重试') from None
+    _notify_change('schedule')
+    return saved
+
+
+@app.patch('/api/schedule/{event_id}')
+def update_schedule(event_id: int, payload: dict, response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        saved = store.update_schedule_event(event_id, payload)
+    except ScheduleValidationError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except sqlite3.Error:
+        raise HTTPException(503, '日程保存失败，请稍后重试') from None
+    if saved is None:
+        raise HTTPException(404, '未找到这条日程')
+    _notify_change('schedule')
+    return saved
+
+
+@app.delete('/api/schedule/{event_id}')
+def delete_schedule(event_id: int, response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        deleted = store.delete_schedule_event(event_id)
+    except sqlite3.Error:
+        raise HTTPException(503, '日程保存失败，请稍后重试') from None
+    if not deleted:
+        raise HTTPException(404, '未找到这条日程')
+    _notify_change('schedule')
     return {'deleted': True}
 
 

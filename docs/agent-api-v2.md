@@ -3,7 +3,7 @@
 面向本机或授权远程 LLM / CLI Agent 的全量数据查询与原子批处理编辑接口。**原有 [`/api/agent/v1`](agent-api.md) 保持完全不变。**
 
 核心特性：
-- **全量覆盖可编辑面**：课表、课程、作业/考试/通知任务、忽略列表（含 `timetable` 指纹）、永久屏蔽表、学期/12 节作息设置。
+- **全量覆盖可编辑面**：课表、课程、日程事件、作业/考试/通知任务、忽略列表（含 `timetable` 指纹）、永久屏蔽表、学期/12 节作息设置。
 - **严格只读红线**：课程成绩（`course_scores`）、网课章节进度（`online_courses`）、平台登录态/Cookie、`/api/open`、`/api/sync/*` 均无写操作。
 - **持久化 `revision`**：`store.version` 持久化保存在 SQLite `meta['store_revision']`，worker 重启不归零；v1 与 v2 共用同一版本号与 `expected_revision`（冲突返回 `409`）。
 - **默认预演 + 跨资源单事务原子提交**：`POST /api/agent/v2/apply` 默认 `dry_run: true`；先全量内存校验预演，正式提交前自动写入快照 `.cache/tmp/agent-backups/v2-<UTC>.json`，在单事务 `BEGIN IMMEDIATE` 内原子提交并只递增一次 `revision`，成功后按受影响资源广播 SSE（`/api/events`）。
@@ -20,6 +20,7 @@
 | `GET` | `/api/agent/v2/manifest` | 机器可读全量契约（端点、字段、操作、只读边界、错误码、示例；不泄露 Token） | 只读 |
 | `GET` | `/api/agent/v2/state` | 全局 `revision` + 各表计数 + `calendar`/`term` 概览 | 只读 |
 | `GET` | `/api/agent/v2/timetable` | 扁平课表行 + `revision`（支持 `name/kch/source/day/include_ignored`） | 只读 |
+| `GET` | `/api/agent/v2/schedule` | `{revision, count, events}`，事件按 `start_at, id` 排序 | 只读 |
 | `GET` | `/api/agent/v2/courses` | 按 `(name, kch)` 聚合课程 + `revision`（支持 `name/kch`） | 只读 |
 | `GET` | `/api/agent/v2/tasks` | 扁平任务行 + `revision`（支持 `type/source/status/course/include_ignored`，每行带 `ignored` 布尔） | 只读 |
 | `GET` | `/api/agent/v2/ignore` | 返回 `{revision, ignored_count, deleted_count, ignored, deleted}`（支持 `kind=task\|course\|timetable`） | 只读 |
@@ -36,6 +37,12 @@
 |---|---|---|
 | `GET` | `/api/term` | 返回 `{configured, manual, start, weeks, times, duration, calendar}`（存在 `meta['term_settings']`，不动 `calendar_start/end/weeks`） |
 | `PUT` | `/api/term` | 按与 `web/timetable.js` 相同规则校验后写入 `meta['term_settings']`，推进持久化 `revision` 并 `_notify_change('term')` |
+| `GET` | `/api/schedule` | 日程数组，按 `start_at, id`。可选 `?from=YYYY-MM-DD&to=YYYY-MM-DD`，只返回与 `[from 00:00, to 次日 00:00)` 相交的事件 |
+| `POST` | `/api/schedule` | 201，body `{title, start_at, end_at, location?, note?}`，`source=manual` |
+| `PATCH` | `/api/schedule/{id}` | 局部更新；不存在 404，校验失败 422 |
+| `DELETE` | `/api/schedule/{id}` | `{"deleted": true}` |
+
+写接口沿用本机 Host/Origin 保护。成功后 `_notify_change('schedule')` 并递增持久化 `revision`。校验失败的 `detail` 是字符串，与 `/api/timetable` 相同。`location` / `note` 缺省、`null` 和空白统一存 `null`。时间重叠不禁止。
 
 ---
 
@@ -99,6 +106,18 @@
 | `settings.update_term` | `term: {manual?, start?, weeks?, times?, duration?}` | 校验后写入 `meta['term_settings']`，未传的 `times/duration` 沿用已有值或默认值；不动 `jw` 校历 |
 | `settings.use_calendar` | 无 | 将 `term.manual` 置为 `false`（清空 `start/weeks`，保留 `times` 与 `duration`） |
 
+### 5. 日程（`schedule.*`）
+
+字段直接写在操作对象上（不套 `entry` / `fields`）。`start_at` / `end_at` 经 `normalize_due` 收成北京时间 `YYYY-MM-DDTHH:MM:SS`。`end_at` 必须晚于 `start_at`，时长不超过 31 天（恰好 31 天可以）。`title` trim 后 1–200 字；`location` / `note` 最多 1000 字，空白视为 `null`。不改 `source`。时间重叠不拒绝。
+
+| 操作 `op` | 关键参数 | 说明 |
+|---|---|---|
+| `schedule.add` | `title`, `start_at`, `end_at`, `location?`, `note?` | 新增 `source="agent"` 日程 |
+| `schedule.update` | `id`, 以及任一可写字段 | 按 `id` 局部更新；没有可写字段返回 `422 empty_fields`；不存在返回 `422 not_found` |
+| `schedule.delete` | `id` | 按 `id` 删除；不存在返回 `422 not_found` |
+
+`GET /api/agent/v2/state` 带 `schedule_count`，并在 `counts.schedule` 放同一数字，不返回全量事件。正式提交前的备份快照包含 `schedule_events`。成功后 SSE reason 为 `schedule`，整批只把 `revision` 加 1。
+
 ---
 
 ## 错误码
@@ -113,9 +132,9 @@
 | `413` | `payload_too_large` | 请求体超过 2 MB（或 `/tasks/parse` 超过 256 KB） |
 | `422` | `invalid_request` / `empty_operations` / `too_many_operations` | 请求体或操作数组结构/数量不合法 |
 | `422` | `unknown_op` / `unknown_fields` / `empty_fields` | 操作名或字段名非法/不可写 |
-| `422` | `validation_error` | 字段值校验失败（日期、周次、互斥、学期规则、URL 等） |
+| `422` | `validation_error` | 字段值校验失败（日期、周次、互斥、学期规则、URL、日程起止时间等） |
 | `422` | `confirmation_required` | 高危操作（`timetable.clear` / `deleted.add_course`）缺少 `confirm: true` |
-| `422` | `not_found` | 目标 ID、课程、忽略项或永久屏蔽项不存在 |
+| `422` | `not_found` | 目标 ID、课程、忽略项、永久屏蔽项或日程不存在 |
 | `422` | `ambiguous_match` | `upsert` 匹配多条记录（含 `matched_ids`） |
 | `422` | `already_exists` | `task.add` 目标 ID 已存在 |
 | `422` | `permanently_deleted` | 目标在 `deleted` 永久屏蔽列表中 |
