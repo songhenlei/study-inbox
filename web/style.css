@@ -1505,36 +1505,64 @@ body.tab-course .view-switch {
 }
 
 .grade-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 20px;
+  display: block;
+  padding: 18px 20px;
   margin-bottom: 12px;
-}
-.grade-summary-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
   overflow-wrap: anywhere;
 }
 .grade-summary-label {
+  margin: 0 0 14px;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--label);
 }
+.grade-summary-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.grade-summary-metric {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--secondary);
+}
 .grade-summary-meta {
+  margin-top: 14px;
   font-size: 13px;
   color: var(--secondary);
 }
 .grade-summary-value {
-  font-size: 30px;
+  font-size: 42px;
+  line-height: 1;
   font-weight: 700;
   color: var(--blue);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
-  flex-shrink: 0;
+}
+.grade-summary-credits {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  font-size: 21px;
+  color: var(--label);
+  font-variant-numeric: tabular-nums;
+}
+.grade-summary-progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--blue);
+}
+.grade-card .card-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 420px) {
+  .grade-summary { padding: 14px; }
+  .grade-summary-value { font-size: 36px; }
 }
 .grade-score {
   font-size: 26px;

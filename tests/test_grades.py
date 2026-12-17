@@ -70,23 +70,27 @@ def api(tmp_path, db, monkeypatch):
         yield client, sync
 
 
-def test_grades_api_without_tasks(api, db):
-    client, sync = api
+def test_grade_endpoints_only_return_jw(api, db):
+    client, _ = api
     assert client.get('/api/grades').json() == []
-    row = dict(course='高数', score=91.5, class_avg=72, token='private', cookies=['private'])
-    response = sync({'tasks': [], 'scores': [row]})
-    assert response.status_code == 200
-    assert response.json() == {'platform': 'yuketang', 'synced': 0}
-    assert db.list() == []
+    db.replace_scores('yuketang', [{'course': '平台课', 'score': 75}])
+    db.replace_scores('jw', [{'course': '教务课', 'score': 91.5, 'token': 'private'}])
+
     grades = client.get('/api/grades')
     assert grades.status_code == 200
     assert grades.headers['cache-control'] == 'no-store'
     grade, = grades.json()
-    assert grade.pop('updated_at')
-    assert grade == dict(source='yuketang', course='高数', score='91.5',
-                         max_score=None, class_avg='72', attendance=None,
-                         gpa=None, gpa_credit=None, credit=None)
-    assert 'private' not in response.text + grades.text
+    assert grade['updated_at']
+    assert {key: val for key, val in grade.items() if key != 'updated_at'} == dict(
+        source='jw', course='教务课', score='91.5', max_score=None,
+        class_avg=None, attendance=None, gpa=None, gpa_credit=None, credit=None,
+    )
+    assert 'private' not in grades.text
+    agent = client.get('/api/agent/v2/grades')
+    assert agent.status_code == 200
+    assert agent.json()['count'] == 1
+    assert agent.json()['grades'] == [grade]
+    assert len(db.list_scores()) == 2
 
 
 def test_grades_do_not_echo_legacy_metadata(api, db):
@@ -94,7 +98,7 @@ def test_grades_do_not_echo_legacy_metadata(api, db):
     with db.connect() as conn:
         conn.execute(
             'INSERT INTO course_scores (source, course, score, class_avg, attendance) VALUES (?,?,?,?,?)',
-            ('yuketang', 'A', '82', 'token=private', 'cookie=private'),
+            ('jw', 'A', '82', 'token=private', 'cookie=private'),
         )
     response = client.get('/api/grades')
     grade, = response.json()
@@ -131,9 +135,10 @@ def test_bad_scores_do_not_break_tasks_or_erase_other_grades(api, db):
     ]
     assert sync({'tasks': [TASK], 'scores': scores}).json() == {'synced': 1, 'platform': 'yuketang'}
     assert [t['title'] for t in db.list()] == ['Quiz']
-    grades = client.get('/api/grades')
-    assert [(r['course'], r['score']) for r in grades.json()] == [('A', '78'), ('B', '92')]
-    assert 'private' not in grades.text
+    grades = db.list_scores(source='yuketang')
+    assert [(r['course'], r['score']) for r in grades] == [('A', '78'), ('B', '92')]
+    assert 'private' not in json.dumps(grades)
+    assert client.get('/api/grades').json() == []
 
 
 @pytest.mark.parametrize('payload', [
@@ -170,83 +175,78 @@ def test_invalid_tasks_and_adapter_errors_do_not_publish_grades_or_secrets(api, 
     assert db.list_scores() == []
 
 
-def test_yuketang_fetches_courses_once_and_isolates_timeouts(monkeypatch):
+@pytest.mark.parametrize('inject_session', [False, True])
+def test_yuketang_sync_skips_grade_requests_and_preserves_learning_data(monkeypatch, api, db, inject_session):
     rows = [
-        {'classroom_id': 1, 'name': 'No sku'},
-        {'classroom_id': 2, 'name': 'Class A', 'course': {'name': 'Math'}},
+        {'classroom_id': 1, 'name': 'No Mooc'},
+        {'classroom_id': 2, 'name': 'With Mooc'},
         {'classroom_id': 3, 'name': 'Timeout'},
-        {'classroom_id': 4, 'name': 'Malformed'},
-        {'classroom_id': 5, 'course': {'name': 'Math'}},
     ]
     calls = []
 
     def get(self, url, **kwargs):
         calls.append(url)
-        headers = kwargs.get('headers') or {}
+        headers = kwargs['headers']
         cid = headers.get('classroom-id')
         if 'courses/list?identity=2' in url:
             data = {'list': rows}
         elif 'upcoming-exam' in url:
-            data = {'upcomingExam': []}
+            data = {'upcomingExam': [{'id': 10, 'title': 'Exam'}]}
         elif 'sku_list' in url:
             if cid == '3':
                 raise yuketang.requests.Timeout('private')
             data = {'data_list': [] if cid == '1' else [None, {}, {'sku_id': 50}]}
-        elif 'score_detail' in url:
-            assert cid in {'2', '4', '5'} and headers['sku-id'] == '50'
-            data = ['malformed'] if cid == '4' else {'user_final_score': int(cid) + 80}
+        elif '/todo_list/' in url:
+            assert cid == '2' and headers['sku-id'] == '50'
+            data = {'result': [{'name': 'Todo', 'type': 4, 'leaf_type_id': '12'}]}
+        elif '/logs/learn/' in url:
+            data = {'activities': [{'id': 13, 'title': 'Notice', 'type': 9, 'hasRead': False}]}
+        elif '/course/chapter' in url:
+            assert cid == '2' and headers['sku-id'] == '50'
+            data = {'course_chapter': [{'section_leaf_list': [
+                {'id': 11, 'name': 'Video', 'leaf_type': 0},
+            ]}]}
+        elif '/course/schedule' in url:
+            assert cid == '2' and headers['sku-id'] == '50'
+            data = {'leaf_schedules': {'11': 1}}
         else:
-            assert 'score_statistic' in url and cid in {'2', '5'}
-            if cid == '5':
-                raise yuketang.requests.Timeout('private')
-            data = {'data': {'average_score': '70.5', 'max_score': 100, 'token': 'private'}}
+            pytest.fail(f'unexpected request: {url}')
         return SimpleNamespace(status_code=200, json=lambda: {'data': data})
 
     monkeypatch.setattr(yuketang.requests.Session, 'get', get)
-    result = yuketang.sync([{'name': 'session', 'value': 'private'}])
+    with yuketang.requests.Session() as session:
+        result = yuketang.sync(
+            [{'name': 'sessionid', 'value': 'mock'}],
+            activity_session=session if inject_session else None,
+        )
     assert sum('courses/list' in url for url in calls) == 1
-    assert len(result['tasks']) == 5
-    assert result['scores_complete'] is False
-    first, last = result['scores']
-    assert first['course'] != last['course'] and all('Math' in r['course'] for r in (first, last))
-    assert (first['score'], first['max_score'], first['class_avg']) == ('82', '100', '70.5')
-    assert last['score'] == '85' and last['class_avg'] is last['attendance'] is None
+    assert all('score_detail' not in url and 'score_statistic' not in url for url in calls)
+    assert {(task['type'], task['title']) for task in result['tasks']} == {
+        ('course', 'No Mooc'), ('course', 'With Mooc'), ('course', 'Timeout'),
+        ('exam', 'Exam'), ('homework', 'Todo'), ('notice', 'Notice'),
+    }
+    course, = result['online_courses']
+    assert (course['name'], course['items_total'], course['items_done']) == ('With Mooc', 1, 1)
+    assert result['online_courses_complete'] is False
+    assert result['scores'] == [] and result['scores_complete'] is True
     assert 'private' not in json.dumps(result)
 
-
-def test_course_scores_skip_nonpositive_and_nonfinite(monkeypatch):
-    values = [0, -1, 'NaN', 'Infinity', True, '89.50']
-    rows = [{'classroom_id': i + 1, 'name': str(i)} for i in range(len(values))]
-    monkeypatch.setattr(yuketang, 'courses', lambda jar: rows)
-
-    def fetch(jar, path, cid, sku=None):
-        if 'sku_list' in path:
-            return {'data': {'data_list': [{'sku_id': 42}]}}
-        if 'score_detail' in path:
-            return {'data': {'user_final_score': values[int(cid) - 1]}}
-        assert cid == '6'
-        return None
-
-    monkeypatch.setattr(yuketang, '_get_c', fetch)
-    assert [r['score'] for r in yuketang.course_scores({})] == ['89.50']
-
-
-def test_yuketang_budget_exhausted_preserves_tasks(monkeypatch):
-    monkeypatch.setattr(yuketang, 'courses', lambda jar: [{'classroom_id': 1, 'name': 'A'}])
-    monkeypatch.setattr(yuketang, 'upcoming_exams', lambda jar: [])
-    monkeypatch.setattr(yuketang, 'SCORE_BUDGET', 0)
-    monkeypatch.setattr(yuketang, '_get_c', lambda *args: pytest.fail('budget exhausted'))
-    result = yuketang.sync([])
-    assert len(result['tasks']) == 1
-    assert result['scores'] == [] and result['scores_complete'] is False
-
-
-def test_yuketang_failed_course_list_is_not_an_empty_snapshot(monkeypatch, api, db):
     _, sync = api
-    db.replace_scores('yuketang', [{'course': 'A', 'score': 72}])
+    db.replace_scores('yuketang', [{'course': 'Old', 'score': 72}])
+    db.replace_scores('jw', [{'course': 'Official', 'score': 93}])
+    assert sync(result).status_code == 200
+    assert [r['source'] for r in db.list_scores()] == ['jw']
+
+
+def test_yuketang_unreadable_course_list_requires_reauth(monkeypatch, tmp_path, capsys):
+    cookie_path = tmp_path / 'cookies.json'
+    cookie_path.write_text(json.dumps([{'name': 'sessionid', 'value': 'mock'}]))
+    monkeypatch.setattr(yuketang.sys, 'argv', ['yuketang.py', '--cookies', str(cookie_path)])
     monkeypatch.setattr(yuketang, '_get', lambda jar, path: None)
-    assert sync(yuketang.sync([])).status_code == 200
-    assert [r['course'] for r in db.list_scores()] == ['A']
+    assert yuketang.main() == 2
+    assert 'NEEDS_REAUTH' in capsys.readouterr().err
+
     monkeypatch.setattr(yuketang, '_get', lambda jar, path: {'data': {'list': []}})
-    assert sync(yuketang.sync([])).status_code == 200
-    assert db.list_scores() == []
+    assert yuketang.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result['scores'] == [] and result['scores_complete'] is True

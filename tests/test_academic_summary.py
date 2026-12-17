@@ -156,10 +156,10 @@ def test_academic_summary_api_sync_and_fallback(monkeypatch, tmp_path):
 def test_academic_summary_frontend_contract():
     app = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     for text in ("/api/academic-summary", "教务官方学业汇总", "平均学分绩点", "已获学分",
-                 "本页不自行计算", "获取于", "平台成绩（非教务官方，仅供参考）"):
+                 "要求学分", "获取于", "grade-summary-progress"):
         assert text in app
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     versions = re.findall(r"\?v=([^\"]+)", html)
     assert len(versions) == 4
     assert len(set(versions)) == 1
-    assert versions[0] != "202612170930"
+    assert versions[0] != "20261217ag"

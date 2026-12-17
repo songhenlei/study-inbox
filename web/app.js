@@ -1383,67 +1383,58 @@ function formatMetric(value, decimals = 1) {
   return Number.isInteger(num) ? num.toFixed(decimals) : String(Number(num.toFixed(2)));
 }
 
-function renderGradesPanel() {
-  const nodes = [];
-  if (academicSummary) {
-    const summary = element("section", "", "card grade-summary");
-    summary.setAttribute("aria-label", "教务官方学业汇总");
-    const body = element("div", "", "grade-summary-body");
-    const { gpa, earned_credits, required_credits, scope, fetched_at } = academicSummary;
-    body.append(
-      element("span", "教务官方", "grade-summary-label"),
-      element("span", `平均学分绩点 ${gpa}（${scope}）`),
-      element("span", `已获学分 ${earned_credits} / 要求 ${required_credits}`),
-      element("span", `来自教务学业情况查询，本页不自行计算。获取于 ${fetched_at.replace("T", " ")}`, "grade-summary-meta")
-    );
-    summary.append(body);
-    nodes.push(summary);
+function renderAcademicSummary() {
+  const { gpa, earned_credits, required_credits, scope, fetched_at } = academicSummary;
+  const summary = element("section", "", "card grade-summary");
+  summary.setAttribute("aria-label", "教务官方学业汇总");
+  const metrics = element("div", "", "grade-summary-metrics");
+  const average = element("div", "", "grade-summary-metric");
+  average.append(
+    element("span", scope ? `平均学分绩点（${scope}）` : "平均学分绩点"),
+    element("strong", gpa == null || gpa === "" ? "—" : String(gpa), "grade-summary-value")
+  );
+  const credits = element("div", "", "grade-summary-metric");
+  const creditValues = element("div", "", "grade-summary-credits");
+  const earned = earned_credits === "" ? null : earned_credits;
+  const required = required_credits === "" ? null : required_credits;
+  creditValues.append(
+    element("strong", String(earned ?? "—")),
+    element("span", "/"),
+    element("strong", String(required ?? "—"))
+  );
+  credits.append(element("span", "已获学分 / 要求学分"), creditValues);
+  if (earned != null && Number.isFinite(Number(earned)) && Number(earned) >= 0
+      && Number.isFinite(Number(required)) && Number(required) > 0) {
+    const progress = element("progress", "", "grade-summary-progress");
+    progress.setAttribute("aria-label", "已获学分进度");
+    progress.max = Number(required);
+    progress.value = Math.min(Number(earned), progress.max);
+    credits.append(progress);
   }
+  metrics.append(average, credits);
+  const provenance = typeof fetched_at === "string" && fetched_at
+    ? `来自教务学业情况查询，获取于 ${fetched_at.replace("T", " ")}`
+    : "来自教务学业情况查询";
+  summary.append(
+    element("h2", "教务官方", "grade-summary-label"),
+    metrics,
+    element("div", provenance, "grade-summary-meta")
+  );
+  return summary;
+}
+
+function renderGradesPanel() {
+  const nodes = academicSummary ? [renderAcademicSummary()] : [];
   if (!gradesCache.length) {
-    const hasConnected = connected().length > 0;
-    const panel = statePanel(
-      "还没有课程成绩",
-      hasConnected
-        ? "成绩由已连接的平台同步。平台公布后，点「全部同步」就会出现在这里。"
-        : "成绩由平台同步。先连接一个平台，公布之后会自动出现在这里。",
-      "empty"
-    );
-    const actions = element("div", "", "state-actions");
-    const button = element("button", hasConnected ? (syncing ? "同步中…" : "全部同步") : "连接平台", "primary");
-    button.type = "button";
-    if (hasConnected) {
-      button.dataset.syncAll = "";
-      button.disabled = syncing;
-      if (syncing) button.setAttribute("aria-busy", "true");
-    } else {
-      button.dataset.connect = "";
-    }
-    actions.append(button);
-    panel.append(actions);
-    inbox.replaceChildren(...nodes, panel);
+    inbox.replaceChildren(...nodes, statePanel("教务暂未公布课程成绩", "", "empty"));
     return;
   }
-  const sourceNote = element("section", "", "card grade-summary");
-  sourceNote.setAttribute("aria-label", "成绩与绩点来源说明");
-  const sourceNoteBody = element("div", "", "grade-summary-body");
-  sourceNoteBody.append(
-    element("span", "成绩以教务官网为准", "grade-summary-label"),
-    element(
-      "span",
-      academicSummary
-        ? "学分 / 绩点 / 学分绩点为教务返回的单科官方值，排名请以学校教务系统为准。"
-        : "学分 / 绩点 / 学分绩点只显示教务返回的单科官方值；本页不自行计算累计绩点或总学分，累计绩点、排名请以学校教务系统为准。",
-      "grade-summary-meta"
-    )
-  );
-  sourceNote.append(sourceNoteBody);
-  nodes.push(sourceNote);
   const list = element("div", "", "card-list");
   for (const g of gradesCache) {
     const card = element("article", "", "card grade-card");
     const body = element("div", "", "card-body");
     const head = element("div", "", "card-top");
-    head.append(element("span", sources[g.source] || g.source, "source-name"));
+    head.append(element("span", "教务官方", "source-name"));
     const title = element("h3", g.course);
     const meta = element("div", "", "card-meta");
     const max = Number(g.max_score);
@@ -1454,12 +1445,6 @@ function renderGradesPanel() {
     if (hasGpa) meta.append(element("span", `绩点 ${formatMetric(g.gpa, 1)}`));
     if (hasGpaCredit) meta.append(element("span", `学分绩点 ${formatMetric(g.gpa_credit, 1)}`));
     if (hasCredit) meta.append(element("span", `学分 ${formatMetric(g.credit, 1)}`));
-    if (g.source !== "jw") meta.append(element("span", "平台成绩（非教务官方，仅供参考）"));
-    if (g.class_avg) {
-      meta.append(element("span", `班级平均 ${g.class_avg}`));
-    } else if (!hasGpa) {
-      meta.append(element("span", "班级平均 —"));
-    }
     body.append(head, title, meta);
     const score = element("div", "", "grade-score");
     score.textContent = Number(g.score).toFixed(1);
@@ -1496,7 +1481,7 @@ async function refreshGradesCount() {
     return;
   }
   if (requestId !== gradesRequest || !Array.isArray(rows)) return;
-  gradesCache = rows.filter((g) => Number(g?.score) > 0);
+  gradesCache = rows.filter((g) => g?.source === "jw" && Number(g.score) > 0);
   setTabCount("grades", gradesCache.length);
   if (currentTab === "grades") renderGradesPanel();
 }
