@@ -23,6 +23,7 @@ Agent 接口由 PC 端 Rust 网关处理。兼容模式下，网关经启动参�
 - 未传 `session_id` 时，`history` 可传至多 40 条 `{role, content}`。只接受 `user` 和 `assistant`，每条最多 20,000 字符。
 - 网关尝试读取当前 `message` 中前 3 个 HTTP(S) 链接。每个链接含 DNS 在内最多 10 秒、最多 1 MiB，接受 HTML、纯文本、JSON，HTML 粗略去标签，每项最多保留 20,000 字符。失败原因随上下文传给模型，可改为粘贴正文。链接请求使用直接连接，检查解析结果并固定连接地址，拒绝本地及非公网地址、重定向和带凭据的 URL。链接请求不携带 Cookie、模型 Key 或 worker Token。
 - 模型提供商可收到消息、历史、提取的附件文本、链接文本和模型请求读取的学习数据。模型调用使用 Bearer Key，每次超时 60 秒，最多执行 6 轮工具调用，之后请求一次纯文本答复。每轮最多 16 个工具调用。
+- 模型名以 `deepseek` 开头（忽略大小写），或配置地址的主机名为 `api.deepseek.com` 时，模型请求发送 `reasoning_effort: "low"`，以缩短生成预览时的推理时间。DeepSeek 返回的工具调用推理内容会随同轮工具结果回传给模型。其他提供商的请求省略该参数。
 
 ## 会话
 
@@ -47,8 +48,9 @@ Agent 接口由 PC 端 Rust 网关处理。兼容模式下，网关经启动参�
 
 ## 工具与确认
 
-- `get_state`、`get_timetable`、`get_schedule`、`get_tasks` 读取固定的 worker Agent v2 端点，`get_tasks` 可按 `type` 筛选。
-- `propose_timetable_ops`、`propose_schedule_ops` 仅接受各自资源的白名单操作，提交给 worker 时固定为 `dry_run: true`。一次对话返回最后一个成功预演，格式为 `{id, summary, operations}`。没有成功预演时 `pending` 为 `null`。
+- `get_state`、`get_timetable`、`get_schedule`、`get_tasks` 读取固定的 worker Agent v2 端点，`get_tasks` 可按 `type` 筛选，传 `include_ignored: true` 可查找待取消忽略的任务。
+- `propose_timetable_ops`、`propose_schedule_ops`、`propose_task_ops` 仅接受各自资源的白名单操作，提交给 worker 时固定为 `dry_run: true`。一次对话返回最后一个成功预演，格式为 `{id, summary, operations}`。没有成功预演时 `pending` 为 `null`。
+- `propose_task_ops` 支持 `task.add`（`entry` 必填 `title`、`type`）、`task.update`（`id` 和 `fields`）、`task.delete`（永久删除）、`task.ignore` 和 `task.unignore`（后三者使用 `id`）。添加时未指定类型，由助手按内容判断为作业、考试或通知，无法判断时按作业处理。可写字段、校验和同步覆盖规则见 [Agent API v2 的任务操作](agent-api-v2.md#2-任务task)。worker 返回的结构化校验错误会随工具结果传给模型。
 - 工具没有 shell、任意文件访问、任意 URL 或通用 API 能力。确认接口只接受网关生成的预览 ID，使用原操作与预演版本提交 `dry_run: false`，由 worker 检查版本并执行事务。
 - 预览仅存在网关内存中，10 分钟过期，最多 20 条，满额淘汰最早的一条。取消直接删除。确认在请求 worker 前消耗 ID，包括冲突、校验失败及网络失败。遇到失败请先刷新数据，再生成新预览。重启网关会清空预览。
 
