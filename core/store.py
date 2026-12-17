@@ -586,6 +586,16 @@ class Store:
             for col in ('gpa', 'gpa_credit', 'credit'):
                 if col not in score_cols:
                     db.execute(f'ALTER TABLE course_scores ADD COLUMN {col} TEXT')
+            db.execute('''CREATE TABLE IF NOT EXISTS academic_summaries (
+                source TEXT PRIMARY KEY,
+                gpa TEXT NOT NULL,
+                earned_credits TEXT NOT NULL,
+                required_credits TEXT NOT NULL,
+                missing_credits TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )''')
             timetable_schema = '''CREATE TABLE IF NOT EXISTS timetable (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 day INTEGER NOT NULL CHECK(day BETWEEN 1 AND 7),
@@ -1495,6 +1505,41 @@ class Store:
                 valid,
             )
         self._bump()
+
+    def save_academic_summary(self, source: str, summary: dict | None) -> None:
+        """保留最近一次成功获取的官方快照。"""
+        if not isinstance(summary, dict) or summary.get('scope') != '当前所有课程':
+            return
+        fields = ('gpa', 'earned_credits', 'required_credits', 'missing_credits')
+        values = [summary.get(field) for field in fields]
+        if any(not isinstance(value, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', value) for value in values):
+            return
+        fetched_at = summary.get('fetched_at')
+        if not isinstance(fetched_at, str):
+            return
+        try:
+            fetched_at = datetime.fromisoformat(fetched_at)
+        except ValueError:
+            return
+        if fetched_at.tzinfo is not None:
+            fetched_at = fetched_at.astimezone(BEIJING_TZ).replace(tzinfo=None)
+        with self.connect() as db:
+            db.execute(
+                '''INSERT INTO academic_summaries
+                   (source, gpa, earned_credits, required_credits, missing_credits, scope, fetched_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(source) DO UPDATE SET
+                       gpa = excluded.gpa, earned_credits = excluded.earned_credits,
+                       required_credits = excluded.required_credits, missing_credits = excluded.missing_credits,
+                       scope = excluded.scope, fetched_at = excluded.fetched_at, updated_at = excluded.updated_at
+                   WHERE excluded.fetched_at >= academic_summaries.fetched_at''',
+                (source, *values, summary['scope'], fetched_at.isoformat(timespec='seconds'), now()),
+            )
+
+    def get_academic_summary(self, source: str) -> dict | None:
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM academic_summaries WHERE source = ?', (source,)).fetchone()
+        return dict(row) if row is not None else None
 
     def list_scores(self) -> list[dict]:
         with self.connect() as db:

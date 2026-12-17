@@ -1374,6 +1374,7 @@ function triggerInboxFadeIn() {
 }
 
 let gradesCache = [];
+let academicSummary = null;
 let gradesRequest = 0;
 
 function formatMetric(value, decimals = 1) {
@@ -1383,6 +1384,21 @@ function formatMetric(value, decimals = 1) {
 }
 
 function renderGradesPanel() {
+  const nodes = [];
+  if (academicSummary) {
+    const summary = element("section", "", "card grade-summary");
+    summary.setAttribute("aria-label", "教务官方学业汇总");
+    const body = element("div", "", "grade-summary-body");
+    const { gpa, earned_credits, required_credits, scope, fetched_at } = academicSummary;
+    body.append(
+      element("span", "教务官方", "grade-summary-label"),
+      element("span", `平均学分绩点 ${gpa}（${scope}）`),
+      element("span", `已获学分 ${earned_credits} / 要求 ${required_credits}`),
+      element("span", `来自教务学业情况查询，本页不自行计算。获取于 ${fetched_at.replace("T", " ")}`, "grade-summary-meta")
+    );
+    summary.append(body);
+    nodes.push(summary);
+  }
   if (!gradesCache.length) {
     const hasConnected = connected().length > 0;
     const panel = statePanel(
@@ -1404,10 +1420,9 @@ function renderGradesPanel() {
     }
     actions.append(button);
     panel.append(actions);
-    inbox.replaceChildren(panel);
+    inbox.replaceChildren(...nodes, panel);
     return;
   }
-  const nodes = [];
   const sourceNote = element("section", "", "card grade-summary");
   sourceNote.setAttribute("aria-label", "成绩与绩点来源说明");
   const sourceNoteBody = element("div", "", "grade-summary-body");
@@ -1415,7 +1430,9 @@ function renderGradesPanel() {
     element("span", "成绩以教务官网为准", "grade-summary-label"),
     element(
       "span",
-      "学分 / 绩点 / 学分绩点只显示教务返回的单科官方值；本页不自行计算累计绩点或总学分，累计绩点、排名请以学校教务系统为准。",
+      academicSummary
+        ? "学分 / 绩点 / 学分绩点为教务返回的单科官方值，排名请以学校教务系统为准。"
+        : "学分 / 绩点 / 学分绩点只显示教务返回的单科官方值；本页不自行计算累计绩点或总学分，累计绩点、排名请以学校教务系统为准。",
       "grade-summary-meta"
     )
   );
@@ -1455,8 +1472,20 @@ function renderGradesPanel() {
   inbox.replaceChildren(...nodes);
 }
 
+async function refreshAcademicSummary(requestId) {
+  try {
+    const data = await (await request(api + "/api/academic-summary")).json();
+    if (requestId !== gradesRequest || data?.source !== "jw") return;
+    academicSummary = data.summary ?? null;
+    if (currentTab === "grades") renderGradesPanel();
+  } catch {
+    // 汇总接口不可用时，继续展示成绩和上次取得的汇总。
+  }
+}
+
 async function refreshGradesCount() {
   const requestId = ++gradesRequest;
+  if (currentTab === "grades") refreshAcademicSummary(requestId);
   let rows;
   try {
     rows = await (await request(api + "/api/grades")).json();

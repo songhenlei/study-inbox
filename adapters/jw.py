@@ -27,6 +27,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from html import unescape
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ EXAM_NOTICE_URL = f"{JW_BASE}/jwglxt/kwgl/kscx_cxXsksxxIndex.html?gnmkdm=N358105
 EXAM_BATCH_API_URL = f"{JW_BASE}/jwglxt/ksglcommon/common_cxKsmcByXnxq.html?gnmkdm=N358105"
 EXAM_SESSIONS_API_URL = f"{JW_BASE}/jwglxt/kwgl/kscx_cxKssjByKsmc.html?gnmkdm=N358105"
 SCORE_API_URL = f"{JW_BASE}/jwglxt/cjcx/cjcx_cxXsgrcj.html?doType=query&gnmkdm=N305005"
+ACADEMIC_SUMMARY_URL = f"{JW_BASE}/jwglxt/xsxy/xsxyqk_cxXsxyqkIndex.html?gnmkdm=N105515&layout=default"
 CALENDAR_API_URL = "https://s.zstu.edu.cn/portal-api/homepage/schoolCalendar/get"
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141.0 Safari/537.36"
@@ -818,6 +820,53 @@ def _pull_with_term_fallback(
     return kb_json, exam_json, score_json, calendar, raw_exams, raw_scores, batch_sessions
 
 
+def parse_academic_summary(html: str) -> dict[str, str] | None:
+    """读取全课程 GPA 和累计学分，保留教务原始小数位。"""
+    content = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    # 教务把本地化的学分标签拼入 JS 字符串，标签原文写在调用旁的注释中。
+    content = re.sub(
+        r"""['"]\s*\+\s*\$\.i18n\.[a-zA-Z]+\([^()\r\n]*\)\s*/\*\s*"""
+        r"""(要求学分|获得学分|未获得学分)\s*\*/\s*\+\s*['"]""",
+        r" \1",
+        content,
+    )
+    # 部分标签位于内嵌的 HTML 字符串中，保留脚本里的文本。
+    content = re.sub(r"<[^>]+>", " ", unescape(content))
+    number = r"([0-9]+(?:\.[0-9]+)?)(?![\d.])"
+    gpa = re.search(r"平均学分绩点\s*(?:[（(]\s*GPA\s*[）)]\s*)?[:：]\s*" + number, content)
+    credits = re.search(
+        r"要求学分\s*[:：]\s*" + number
+        + r"\s+获得学分\s*[:：]\s*" + number
+        + r"\s+未获得学分\s*[:：]\s*" + number,
+        content,
+    )
+    if gpa is None or credits is None or not re.search(r"当前\s*所有\s*课程", content):
+        return None
+    return {
+        "gpa": gpa[1],
+        "required_credits": credits[1],
+        "earned_credits": credits[2],
+        "missing_credits": credits[3],
+        "scope": "当前所有课程",
+    }
+
+
+def fetch_academic_summary(session: requests.Session, *, timeout: float = 10.0) -> dict[str, str] | None:
+    """单次只读请求，汇总缺失时仍可同步单科成绩。"""
+    try:
+        response = session.get(
+            ACADEMIC_SUMMARY_URL, headers={"User-Agent": UA}, timeout=timeout, allow_redirects=False
+        )
+        if response.status_code != 200 or _is_login_redirect(response.url, response.text):
+            return None
+        summary = parse_academic_summary(response.text)
+    except requests.RequestException:
+        return None
+    if summary is not None:
+        summary["fetched_at"] = _now_iso()
+    return summary
+
+
 def fetch_all(
     cookies_path: Path,
     *,
@@ -826,7 +875,7 @@ def fetch_all(
     session: requests.Session | None = None,
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    """只读拉取课表、考试、成绩与校历，返回标准字典。"""
+    """只读拉取课表、考试、成绩、校历与官方学业汇总。"""
     own = session is None
     if own:
         sys_ip = _system_jw_ip()
@@ -872,6 +921,7 @@ def fetch_all(
                 if isinstance(raw_exams, list) and raw_exams
                 else {}
             )
+        academic_summary = fetch_academic_summary(sess, timeout=min(timeout, 10.0))
     except (requests.Timeout, requests.ConnectionError) as exc:
         raise NeedsVpnError(
             "NEEDS_VPN: 连接教务系统超时或网络不可达，请确认已连接校园网或开启 aTrust 零信任后重试"
@@ -893,6 +943,7 @@ def fetch_all(
     result: dict[str, Any] = {
         "tasks": tasks,
         "scores": scores,
+        "academic_summary": academic_summary,
         "timetable": timetable,
     }
     if calendar is not None:

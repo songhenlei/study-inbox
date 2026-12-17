@@ -1517,6 +1517,7 @@ body.tab-course .view-switch {
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .grade-summary-label {
   font-size: 16px;

@@ -348,6 +348,16 @@ def grades():
     return Response(content=raw, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 
+@app.get('/api/academic-summary')
+def academic_summary(response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    return {
+        'source': 'jw',
+        'source_label': '教务官方',
+        'summary': store.get_academic_summary('jw'),
+    }
+
+
 @app.get('/api/online-courses')
 def online_courses():
     def _build():
@@ -759,7 +769,10 @@ def _sync_platform_data(platform, cfg):
         online_courses_complete = True
         timetable_rows = None
         calendar_data = None
+        academic_summary_data = None
         if isinstance(rows, dict):
+            if platform == 'jw':
+                academic_summary_data = rows.get('academic_summary')
             scores = rows.get('scores')
             scores_complete = rows.get('scores_complete', True) is True
             raw_online = rows.get('online_courses')
@@ -822,6 +835,8 @@ def _sync_platform_data(platform, cfg):
             store.replace_timetable(timetable_rows, source=platform)
         if calendar_data:
             store.set_calendar(calendar_data)
+        if academic_summary_data is not None:
+            store.save_academic_summary(platform, academic_summary_data)
     except ValueError:
         raise HTTPException(502, '适配器输出无效') from None
     except sqlite3.Error:
