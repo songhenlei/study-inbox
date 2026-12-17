@@ -217,9 +217,9 @@ enum JwParser {
     }
 
     static func exams(_ rows: [Row], scores: [Row], batches: [String: [String]] = [:], now: String) -> [StudyTask] {
-        let grades = scores.filter {
-            field($0, "cjsfzf") != "是" && ["cj", "bfzcj"].contains { key in
-                guard let score = field($0, key).flatMap(Double.init) else { return false }
+        let grades = scores.filter { row in
+            field(row, "cjsfzf") != "是" && ["cj", "bfzcj"].contains { key in
+                guard let score = field(row, key).flatMap(Double.init) else { return false }
                 return score.isFinite && score > 0
             }
         }
