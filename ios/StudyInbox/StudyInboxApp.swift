@@ -4,6 +4,8 @@ import SwiftUI
 @MainActor
 struct StudyInboxApp: App {
     @StateObject private var model: InboxModel
+    @StateObject private var overview = OverviewModel()
+    @StateObject private var agent = AgentModel()
     @Environment(\.scenePhase) private var phase
 
     init() {
@@ -14,8 +16,15 @@ struct StudyInboxApp: App {
 
     var body: some Scene {
         WindowGroup {
-            InboxTabs(model: model)
-                .task { await model.start() }
+            InboxTabs(model: model, overview: overview, agent: agent)
+                .task {
+                    await model.start()
+                    let address = UserDefaults.standard.string(forKey: "pcAddress") ?? ""
+                    let token = UserDefaults.standard.string(forKey: "pcToken") ?? ""
+                    if !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        await overview.refresh(address: address, token: token)
+                    }
+                }
                 .onChange(of: phase) { _, next in
                     if next == .active { model.reload() }
                     if next == .background { RefreshScheduler.schedule() }
@@ -26,11 +35,14 @@ struct StudyInboxApp: App {
 
 private struct InboxTabs: View {
     @ObservedObject var model: InboxModel
+    @ObservedObject var overview: OverviewModel
+    @ObservedObject var agent: AgentModel
     @AppStorage("pcAddress") private var address = ""
     @AppStorage("pcToken") private var token = ""
     @State private var login: Platform?
     @State private var clear: Platform?
     @State private var deleting: StudyTask?
+    @State private var showingAgentSettings = false
     @State private var source = ""
     @State private var type = ""
     @State private var unfinished = true
@@ -39,12 +51,23 @@ private struct InboxTabs: View {
         TabView {
             NavigationStack { taskList(ignored: false).navigationTitle("收件箱") }
                 .tabItem { Label("收件箱", systemImage: "tray") }
+            NavigationStack {
+                MoreView(inbox: model, overview: overview, agent: agent)
+                    .navigationTitle("更多")
+            }
+            .tabItem { Label("更多", systemImage: "ellipsis.circle") }
             NavigationStack { platforms.navigationTitle("平台") }
                 .tabItem { Label("平台", systemImage: "square.grid.2x2") }
             NavigationStack { taskList(ignored: true).navigationTitle("已忽略") }
                 .tabItem { Label("已忽略", systemImage: "archivebox") }
-            NavigationStack { settings.navigationTitle("设置") }
-                .tabItem { Label("设置", systemImage: "gearshape") }
+            NavigationStack {
+                settings
+                    .navigationTitle("设置")
+                    .sheet(isPresented: $showingAgentSettings) {
+                        AgentSettingsSheet(agent: agent)
+                    }
+            }
+            .tabItem { Label("设置", systemImage: "gearshape") }
         }
         .sheet(item: $login) { platform in
             LoginView(platform: platform) { await model.recordLogin(platform) }
@@ -99,6 +122,29 @@ private struct InboxTabs: View {
                     .textInputAutocapitalization(.never)
                 Text("地址留空时仅保存到本机。").font(.footnote)
             }
+            Section("内置 Agent（手机直连模型）") {
+                LabeledContent("状态", value: agent.config.isConfigured ? "已配置（\(agent.config.model)）" : "未配置")
+                Button("配置模型与 API Key") {
+                    showingAgentSettings = true
+                }
+            }
+            Section("电脑总览缓存") {
+                if let cachedAt = overview.cachedAt {
+                    LabeledContent("上次获取", value: cachedAt.replacingOccurrences(of: "T", with: " "))
+                }
+                if let rev = overview.overview?.revision {
+                    LabeledContent("总览版本", value: String(rev))
+                }
+                Button {
+                    Task { await overview.refresh(address: address, token: token) }
+                } label: {
+                    HStack {
+                        Text("刷新日程/成绩/网课总览")
+                        if overview.loading { ProgressView() }
+                    }
+                }
+                .disabled(overview.loading || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
             Section("本地数据库") {
                 LabeledContent("数据库", value: model.databasePath)
                 LabeledContent("任务数", value: String(model.state.tasks.count))
@@ -135,6 +181,7 @@ private struct InboxTabs: View {
                     Picker("平台", selection: $source) {
                         Text("全部").tag("")
                         ForEach(Platform.allCases) { Text($0.label).tag($0.id) }
+                        Text("手动").tag("manual")
                     }
                     Picker("类型", selection: $type) {
                         Text("全部").tag("")
@@ -150,7 +197,7 @@ private struct InboxTabs: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(task.title)
-                        Text([Platform(rawValue: task.source)?.label, typeLabel(task.type), task.course, task.due_at]
+                        Text([sourceLabel(task.source), typeLabel(task.type), task.course, task.due_at]
                             .compactMap { $0 }.joined(separator: " · "))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -172,7 +219,7 @@ private struct InboxTabs: View {
         return List {
             Section {
                 Text(task.title).font(.headline)
-                LabeledContent("平台", value: Platform(rawValue: task.source)?.label ?? task.source)
+                LabeledContent("平台", value: sourceLabel(task.source))
                 LabeledContent("类型", value: typeLabel(task.type))
                 LabeledContent("状态", value: ["todo": "待处理", "done": "已完成", "unknown": "未知"][task.status] ?? task.status)
                 if let course = task.course { LabeledContent("课程", value: course) }
@@ -196,5 +243,10 @@ private struct InboxTabs: View {
 
     private func typeLabel(_ type: String) -> String {
         ["homework": "作业", "exam": "考试", "notice": "通知", "course": "课程"][type] ?? type
+    }
+
+    private func sourceLabel(_ source: String) -> String {
+        if source == "manual" { return "手动" }
+        return Platform(rawValue: source)?.label ?? source
     }
 }

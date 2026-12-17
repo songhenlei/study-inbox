@@ -44,7 +44,7 @@ struct TaskState {
             if enqueue { pending.removeAll { $0.1.wire.id == task.id } }
         default: return
         }
-        if enqueue && task.shared {
+        if enqueue && task.shared && Platform(rawValue: task.source) != nil {
             pending.append((UUID().uuidString, StoredOp(platform: task.source, wire: operation)))
         }
     }

@@ -59,6 +59,14 @@ final class InboxModel: ObservableObject {
         _ = save { $0.edit(task, operation: DeviceOp(op: operation, id: task.id, status: status)) }
     }
 
+    func applyAgentPlan(_ plan: PendingTaskPlan) throws {
+        guard let store else {
+            throw DatabaseError(errorDescription: "本地数据库不可用")
+        }
+        let next = try AgentTaskOps.commit(plan: plan, store: store, currentState: state)
+        state = next
+    }
+
     func sync() async -> Bool {
         guard !busy, store != nil else { return false }
         busy = true
