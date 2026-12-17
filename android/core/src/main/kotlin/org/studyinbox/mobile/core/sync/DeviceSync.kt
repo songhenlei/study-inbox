@@ -15,6 +15,7 @@ import org.studyinbox.mobile.core.ServerAddress
 import org.studyinbox.mobile.core.StudyTask
 import org.studyinbox.mobile.core.TransportException
 import org.studyinbox.mobile.core.apiJson
+import org.studyinbox.mobile.core.local.PcTaskTypes
 import org.studyinbox.mobile.core.local.PendingOp
 import java.time.Instant
 import java.time.ZoneOffset
@@ -144,14 +145,18 @@ class DeviceSyncClient(
         items: List<StudyTask>,
         ops: List<PendingOp>,
         millis: Long,
-    ): DeviceSyncRequest = DeviceSyncRequest(
-        deviceId = deviceId,
-        platform = platform,
-        claim = true,
-        items = items,
-        ops = ops.map { DeviceOp(op = it.op, id = it.taskId, status = it.status) },
-        clientTime = DeviceSyncClock.offset(millis),
-    )
+    ): DeviceSyncRequest {
+        val sending = items.filter { it.type in PcTaskTypes.v1 }
+        val stayHome = items.asSequence().filter { it.type !in PcTaskTypes.v1 }.map { it.id }.toSet()
+        return DeviceSyncRequest(
+            deviceId = deviceId,
+            platform = platform,
+            claim = true,
+            items = sending,
+            ops = ops.filter { it.taskId !in stayHome }.map { DeviceOp(op = it.op, id = it.taskId, status = it.status) },
+            clientTime = DeviceSyncClock.offset(millis),
+        )
+    }
 
     private fun validate(request: DeviceSyncRequest) {
         if (request.platform.isBlank()) throw ApiException(ApiErrorKind.CONFIG, "平台代码无效")

@@ -101,6 +101,36 @@ class ApiParserTest {
     }
 
     @Test
+    fun readsNestedDetailMessage() {
+        assertEquals(
+            "v1 仅支持作业、考试、通知",
+            ApiParser.messageForStatus(422, """{"detail":{"code":"validation_error","message":"v1 仅支持作业、考试、通知"}}"""),
+        )
+        assertEquals(
+            "请求体必须是合法 JSON",
+            ApiParser.messageForStatus(422, """{"detail":{"message":"请求体必须是合法 JSON"}}"""),
+        )
+        assertEquals(
+            "服务返回 HTTP 422",
+            ApiParser.messageForStatus(422, """{"detail":{"code":"validation_error"}}"""),
+        )
+        assertEquals(
+            "服务返回 HTTP 422",
+            ApiParser.messageForStatus(422, """{"detail":{"message":"  "}}"""),
+        )
+        assertEquals(
+            "服务返回 HTTP 422",
+            ApiParser.messageForStatus(422, """{"detail":{"message":{"nested":true}}}"""),
+        )
+        assertEquals(
+            "服务返回 HTTP 422",
+            ApiParser.messageForStatus(422, "{"),
+        )
+        val long = "测".repeat(200)
+        assertEquals(180, ApiParser.messageForStatus(422, """{"detail":{"message":"$long"}}""").length)
+    }
+
+    @Test
     fun readsFastApiStringAndObjectDetails() {
         assertEquals(
             "学习通 登录已失效，请重新登录",

@@ -18,6 +18,7 @@ import org.studyinbox.mobile.core.adapters.YibanParser
 import org.studyinbox.mobile.core.adapters.YuketangParser
 import org.studyinbox.mobile.core.local.LocalTaskBook
 import org.studyinbox.mobile.core.local.MemoryPersistence
+import org.studyinbox.mobile.core.local.PendingOp
 import org.studyinbox.mobile.core.local.PlatformCatalog
 import org.studyinbox.mobile.core.local.TaskIdentity
 import org.studyinbox.mobile.core.local.TaskRules
@@ -186,6 +187,32 @@ class LocalSyncTest {
     }
 
     @Test
+    fun yibanLoggedInFromRealCookiesAndClearsThem() {
+        val spec = PlatformCatalog.get("yiban")!!
+        assertEquals(
+            setOf("yiban_user_token", "user_token", "sessionid", "yiban_id", "user_id"),
+            spec.cookieNames,
+        )
+        assertEquals(listOf("https://www.yiban.cn/", "https://www.yooc.me/"), spec.cookieUrls)
+        val header = spec.cookieNames.joinToString("; ") { "$it=present" }
+        assertTrue(PlatformCatalog.loggedIn("yiban", header))
+        assertTrue(PlatformCatalog.sessionReady("yiban", "https://www.yooc.me/login", "yiban_user_token=present"))
+        assertTrue(PlatformCatalog.sessionReady("yiban", "https://www.yooc.me/login", "user_token=present"))
+        assertFalse(PlatformCatalog.loggedIn("yiban", "yiban_uid=1; YBUID=1"))
+        assertFalse(PlatformCatalog.loggedIn("yiban", "csrftoken=1; https_waf_cookie=1; Hm_lvt_x=1"))
+        assertFalse(PlatformCatalog.sessionReady("yiban", "https://www.yooc.me/login", "yiban_uid=1; YBUID=1"))
+        assertFalse(PlatformCatalog.loggedIn("yiban", header, cleared = true))
+        val clearedHeader = header.split(';').map { it.trim() }.filter { part ->
+            spec.cookieNames.none { name -> part.startsWith("$name=") }
+        }.joinToString("; ")
+        assertFalse(PlatformCatalog.loggedIn("yiban", clearedHeader))
+        val yibanExpiry = PlatformCatalog.expireCookieHeaders("https://www.yiban.cn/", "yiban_user_token")
+        assertTrue(yibanExpiry.any { it.startsWith("yiban_user_token=;") && "Max-Age=0" in it && "Domain=.yiban.cn" in it })
+        val yoocExpiry = PlatformCatalog.expireCookieHeaders("https://www.yooc.me/", "sessionid")
+        assertTrue(yoocExpiry.any { it.startsWith("sessionid=;") && "Domain=.yooc.me" in it })
+    }
+
+    @Test
     fun deviceSyncRequestAndReplace() {
         val transport = RecordingTransport { request ->
             assertEquals("POST", request.method)
@@ -300,6 +327,67 @@ class LocalSyncTest {
         assertEquals(1, book.pendingOps("yiban").size)
         assertTrue(model.state.value.sync?.lines?.single()?.contains("电脑未同步") == true)
         assertTrue(model.state.value.connection is Connection.LocalOnly || model.state.value.tasks.isNotEmpty())
+    }
+
+    @Test
+    fun deviceSyncDropsCourseAndKeepsItsLocalOp() = runBlocking {
+        val book = LocalTaskBook(MemoryPersistence())
+        val courseId = "yuketang:course:12"
+        val homeworkId = "yuketang:todo:12:88"
+        val examId = "yuketang:exam:1"
+        val noticeId = "yuketang:notice:1"
+        book.ignore("task", courseId, now)
+        book.enqueue(PendingOp(platform = "yuketang", op = "status", taskId = courseId, status = "done", createdAt = now))
+        book.enqueue(PendingOp(platform = "yuketang", op = "status", taskId = homeworkId, status = "done", createdAt = now))
+        book.enqueue(PendingOp(platform = "yuketang", op = "ignore", taskId = examId, createdAt = now))
+        book.enqueue(PendingOp(platform = "yuketang", op = "delete", taskId = noticeId, createdAt = now))
+        book.enqueue(PendingOp(platform = "yuketang", op = "delete", taskId = "yuketang:gone:1", createdAt = now))
+        val transport = RecordingTransport { request ->
+            val root = Json.parseToJsonElement(request.body!!).jsonObject
+            val sent = root["items"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(setOf("homework", "exam", "notice"), sent.map { it["type"]!!.jsonPrimitive.content }.toSet())
+            assertTrue(sent.none { it["id"]!!.jsonPrimitive.content == courseId })
+            val opIds = root["ops"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }.toSet()
+            assertEquals(setOf(homeworkId, examId, noticeId, "yuketang:gone:1"), opIds)
+            HttpResponse(
+                200,
+                """{"ok":true,"platform":"yuketang","owner":"phone","revision":4,"items":[
+                  {"id":"$homeworkId","source":"yuketang","native_id":"todo:12:88","type":"homework","title":"电脑作业","course":"英语","status":"todo","url_kind":"detail","source_state":"ok"},
+                  {"id":"$examId","source":"yuketang","native_id":"exam:1","type":"exam","title":"电脑考试","course":"英语","status":"todo","url_kind":"notice","source_state":"ok"},
+                  {"id":"$noticeId","source":"yuketang","native_id":"notice:1","type":"notice","title":"电脑通知","course":"英语","status":"unknown","url_kind":"notice","source_state":"ok"}
+                ],"ignored":[],"deleted":["$courseId"],"owns_platform":true}""",
+            )
+        }
+        val model = PhoneInboxModel(
+            book = book,
+            sessions = FakeSessions("yuketang"),
+            fetcher = FakeFetcher(
+                FetchResult.Tasks(
+                    listOf(
+                        sample(source = "yuketang", nativeId = "course:12", title = "英语课", status = "unknown", type = "course", dueAt = null),
+                        sample(source = "yuketang", nativeId = "todo:12:88", title = "本地作业", status = "todo"),
+                        sample(source = "yuketang", nativeId = "exam:1", title = "本地考试", status = "todo", type = "exam"),
+                        sample(source = "yuketang", nativeId = "notice:1", title = "本地通知", status = "unknown", type = "notice", dueAt = null),
+                    ),
+                ),
+            ),
+            transport = transport,
+            pcUrl = { "http://127.0.0.1:8787" },
+            pcToken = { "secret" },
+            deviceId = "android-test",
+            clockMillis = { millis },
+        )
+        model.syncPlatform("yuketang")
+        val left = book.platformTasks("yuketang").associateBy { it.id }
+        assertEquals(setOf(courseId, homeworkId, examId, noticeId), left.keys)
+        assertEquals("英语课", left[courseId]!!.title)
+        assertEquals("course", left[courseId]!!.type)
+        assertEquals("电脑作业", left[homeworkId]!!.title)
+        assertEquals("电脑考试", left[examId]!!.title)
+        assertEquals("电脑通知", left[noticeId]!!.title)
+        assertEquals(courseId, book.ignoredEntries().single().ref)
+        assertEquals(listOf(courseId), book.pendingOps("yuketang").map { it.taskId })
+        assertTrue(model.state.value.sync?.lines?.single()?.contains("已同步到电脑") == true)
     }
 
     @Test

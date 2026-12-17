@@ -112,10 +112,17 @@ object ApiParser {
         if (element !is JsonObject) return null
         return when (val detail = element["detail"]) {
             is JsonPrimitive -> detail.contentOrNull
-            is JsonObject -> when (detail["code"]?.let { (it as? JsonPrimitive)?.contentOrNull }) {
-                "permanently_deleted" -> "这条记录已被彻底删除，无法恢复"
-                "manual_deadline_conflict" -> "截止时间与你在电脑上改过的时间冲突"
-                else -> null
+            is JsonObject -> {
+                val message = (detail["message"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                if (message != null) {
+                    message
+                } else {
+                    when ((detail["code"] as? JsonPrimitive)?.contentOrNull) {
+                        "permanently_deleted" -> "这条记录已被彻底删除，无法恢复"
+                        "manual_deadline_conflict" -> "截止时间与你在电脑上改过的时间冲突"
+                        else -> null
+                    }
+                }
             }
             is JsonArray -> "请求格式不正确"
             else -> null

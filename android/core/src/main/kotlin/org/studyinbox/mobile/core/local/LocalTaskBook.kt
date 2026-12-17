@@ -30,6 +30,11 @@ class TaskTables(
     )
 }
 
+/** 电脑 `POST /api/device/sync` v1 接受的任务类型。雨课堂 `course` 不在其中。 */
+object PcTaskTypes {
+    val v1: Set<String> = setOf("homework", "exam", "notice")
+}
+
 interface TaskPersistence {
     fun load(): TaskTables
     fun save(tables: TaskTables)
@@ -147,13 +152,23 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
         }
     }
 
+    /**
+     * 清掉已经推到电脑的操作。
+     * 仍留在本地的非 v1 任务（雨课堂 `course`）的操作不能清，电脑不接收它们。
+     */
     fun clearOps(platform: String) {
-        edit { tables -> tables.ops.removeAll { it.platform == platform } }
+        edit { tables ->
+            val keep = tables.tasks
+                .filter { it.source == platform && it.type !in PcTaskTypes.v1 }
+                .map { it.id }
+                .toSet()
+            tables.ops.removeAll { it.platform == platform && it.taskId !in keep }
+        }
     }
 
     /**
-     * 用电脑合并后的平台快照替换本地该平台任务，并套用返回的忽略/删除集合。
-     * 这一步以电脑返回为准，不再套用本地 done 保护。
+     * 用电脑合并后的作业、考试、通知替换本地这三类记录，并套用返回的忽略/删除。
+     * 以电脑返回为准，不再套用本地 done 保护。`course` 等 v1 不接收的行留在手机上。
      */
     fun replacePlatform(
         source: String,
@@ -163,22 +178,35 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
         now: String,
     ) {
         edit { tables ->
-            val oldIds = tables.tasks.filter { it.source == source }.map { it.id }.toSet()
-            tables.tasks.removeAll { it.source == source }
-            tables.ignored.removeAll { it.kind == "task" && (it.ref in oldIds || it.ref.startsWith("$source:")) }
-            tables.deleted.removeAll { it.kind == "task" && (it.ref in oldIds || it.ref.startsWith("$source:")) }
+            val keepIds = tables.tasks
+                .filter { it.source == source && it.type !in PcTaskTypes.v1 }
+                .map { it.id }
+                .toSet()
+            val replacedIds = tables.tasks
+                .filter { it.source == source && it.id !in keepIds }
+                .map { it.id }
+                .toSet()
+            tables.tasks.removeAll { it.source == source && it.id !in keepIds }
+            tables.ignored.removeAll { row ->
+                row.kind == "task" && row.ref !in keepIds && (row.ref in replacedIds || row.ref.startsWith("$source:"))
+            }
+            tables.deleted.removeAll { row ->
+                row.kind == "task" && row.ref !in keepIds && (row.ref in replacedIds || row.ref.startsWith("$source:"))
+            }
             val deleted = deletedIds.toSet()
             for (raw in items) {
-                if (raw.source != source || raw.id.isBlank()) continue
-                if (raw.id in deleted) continue
+                if (raw.source != source || raw.id.isBlank() || raw.type !in PcTaskTypes.v1) continue
+                if (raw.id in keepIds || raw.id in deleted) continue
                 tables.tasks += TaskRules.prepare(raw, now).copy(id = raw.id)
             }
             for (id in ignoredIds.distinct()) {
+                if (id in keepIds) continue
                 if (tables.ignored.none { it.kind == "task" && it.ref == id }) {
                     tables.ignored += FlagRow("task", id, now)
                 }
             }
             for (id in deletedIds.distinct()) {
+                if (id in keepIds) continue
                 tables.tasks.removeAll { it.id == id }
                 tables.ignored.removeAll { it.kind == "task" && it.ref == id }
                 if (tables.deleted.none { it.kind == "task" && it.ref == id }) {

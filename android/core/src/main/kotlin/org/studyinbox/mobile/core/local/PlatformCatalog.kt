@@ -1,5 +1,7 @@
 package org.studyinbox.mobile.core.local
 
+import java.net.URI
+
 /** 五个平台的登录入口和会话判据，与 `adapters/login.py` 对齐。 */
 data class PlatformSpec(
     val id: String,
@@ -21,7 +23,7 @@ object PlatformCatalog {
             label = "易班优课",
             loginUrl = "https://www.yiban.cn/login",
             homePrefix = "https://www.yiban.cn/",
-            cookieNames = setOf("yiban_uid", "YBUID"),
+            cookieNames = setOf("yiban_user_token", "user_token", "sessionid", "yiban_id", "user_id"),
             cookieUrls = listOf("https://www.yiban.cn/", "https://www.yooc.me/"),
             extraUrls = listOf("https://www.yooc.me/dashboard/mygroup"),
         ),
@@ -65,6 +67,24 @@ object PlatformCatalog {
     )
 
     fun get(id: String): PlatformSpec? = ALL.firstOrNull { it.id == id }
+
+    /** 清过登录就是未登录，否则看会话 cookie。教务不走这里，它只认本地到达首页的标记。 */
+    fun loggedIn(platform: String, cookieHeader: String, cleared: Boolean = false): Boolean {
+        if (cleared) return false
+        val spec = get(platform) ?: return false
+        return cookieHeaderHas(cookieHeader, spec.cookieNames)
+    }
+
+    /** 让 CookieManager 既能清掉 host-only，也能清掉 Domain=.example.com 这种登录 cookie。 */
+    fun expireCookieHeaders(url: String, name: String): List<String> {
+        val base = "$name=; Max-Age=0; Path=/"
+        val host = runCatching { URI(url).host }.getOrNull()?.trim().orEmpty()
+        if (host.isEmpty()) return listOf(base)
+        val domains = linkedSetOf(host, ".$host")
+        val parent = host.substringAfter('.', "")
+        if (parent.contains('.')) domains += ".$parent"
+        return listOf(base) + domains.map { "$base; Domain=$it" }
+    }
 
     fun sessionReady(platform: String, url: String, cookieHeader: String): Boolean {
         val spec = get(platform) ?: return false
