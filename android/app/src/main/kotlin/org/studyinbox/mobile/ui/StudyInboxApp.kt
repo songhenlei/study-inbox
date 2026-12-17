@@ -1,0 +1,174 @@
+package org.studyinbox.mobile.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import org.studyinbox.mobile.StudyInboxAndroidViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
+    val state by vm.model.state.collectAsStateWithLifecycle()
+    val nav = rememberNavController()
+    val snackbar = remember { SnackbarHostState() }
+    val entry by nav.currentBackStackEntryAsState()
+    val route = entry?.destination?.route ?: "inbox"
+    LaunchedEffect(state.notice) {
+        val text = state.notice ?: return@LaunchedEffect
+        snackbar.showSnackbar(text)
+        vm.consumeNotice(text)
+    }
+    LaunchedEffect(route) {
+        when (route) {
+            "platforms" -> vm.refreshPlatforms()
+            "ignored" -> vm.refreshIgnored()
+        }
+    }
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = { Text(titleFor(route)) },
+                navigationIcon = {
+                    if (route == "detail") {
+                        IconButton(onClick = { nav.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+                    }
+                },
+                actions = {
+                    if (route == "inbox" || route == "platforms") {
+                        TextButton(onClick = { vm.syncAll() }, enabled = !state.busy) {
+                            Text("同步")
+                        }
+                    }
+                    if (route == "inbox") {
+                        IconButton(onClick = { vm.refreshTasks(true) }, enabled = !state.busy) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+                        }
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            if (route != "detail") {
+                NavigationBar {
+                    BarItem("inbox", "收件箱", Icons.Filled.Home, route, nav)
+                    BarItem("platforms", "平台", Icons.Filled.Info, route, nav)
+                    BarItem("ignored", "已忽略", Icons.AutoMirrored.Filled.List, route, nav)
+                    BarItem("settings", "设置", Icons.Filled.Settings, route, nav)
+                }
+            }
+        },
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+        if (state.busy && !state.refreshing) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        NavHost(
+            navController = nav,
+            startDestination = "inbox",
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            composable("inbox") {
+                InboxScreen(
+                    state = state,
+                    onQuery = vm::setQuery,
+                    onOpen = { id ->
+                        vm.selectTask(id)
+                        nav.navigate("detail")
+                    },
+                    onRefresh = { vm.refreshTasks(true) },
+                    onSettings = {
+                        nav.navigate("settings") {
+                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                )
+            }
+            composable("detail") {
+                DetailScreen(
+                    state = state,
+                    onStatus = vm::setStatus,
+                    onIgnore = { id -> vm.ignoreTask(id) { ok -> if (ok) nav.popBackStack() } },
+                    onDelete = { id -> vm.deleteTask(id) { ok -> if (ok) nav.popBackStack() } },
+                )
+            }
+            composable("platforms") {
+                PlatformScreen(state = state, onSync = vm::syncPlatform, onSyncAll = vm::syncAll, onRetry = vm::refreshPlatforms)
+            }
+            composable("ignored") {
+                IgnoredScreen(state = state, onRestore = vm::restore, onRetry = vm::refreshIgnored)
+            }
+            composable("settings") {
+                SettingsScreen(state = state, onSave = vm::submitAddress, onRetest = vm::retest)
+            }
+        }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RowScope.BarItem(
+    route: String,
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    current: String,
+    nav: androidx.navigation.NavHostController,
+) {
+    NavigationBarItem(
+        selected = current == route,
+        onClick = {
+            nav.navigate(route) {
+                popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        },
+        icon = { Icon(icon, contentDescription = label) },
+        label = { Text(label) },
+    )
+}
+
+private fun titleFor(route: String) = when (route) {
+    "detail" -> "事务详情"
+    "platforms" -> "平台与同步"
+    "ignored" -> "已忽略"
+    "settings" -> "连接设置"
+    else -> "学习收件箱"
+}
