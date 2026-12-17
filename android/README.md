@@ -54,9 +54,39 @@
 
 学习通优先走 HTTP。解析逻辑在 `android/core` 的 `PlatformParsers.kt`，抓取在 `AndroidPlatformFetcher`。没有 Playwright。
 
-## 不在这一版
+## Android v2 · 电脑总览与完整视图
 
-课表、成绩单、网课进度、学期设置、课程级忽略/删除、手工添加的任务。设置页和平台页会直接说明这些没有同步。打开任务链接用系统浏览器，WebView 里的 cookie 不会带过去。
+在「设置」保存电脑根地址（例如 `http://192.168.1.8:8789`）和 token。底部「总览」可以打开三个页面：
+
+- **日程表**按周查看课程、固定时间考试和日程。横滑可查看七天，点日程可编辑时间、地点、备注或删除。「导出日程」打开 Android 文件保存器，可选下载目录。
+- **成绩**显示教务官方 GPA、学分进度、创新创业 / 二课和单科成绩。在「编辑」中可忽略或恢复单科，汇总和二课学分独立显示。
+- **网课**显示课程进度、下一项待办和章节明细。
+
+手机通过 `GET /api/device/overview` 一次获取数据，成功后保存最近一份快照和获取时间。电脑返回 404 时提示更新，离线或刷新失败时保留该电脑地址的快照。日程写入使用 `POST /api/schedule` 和 `PATCH|DELETE /api/schedule/{id}`，成绩忽略和恢复使用 `POST|DELETE /api/ignore`（`kind=score`、`source=jw`），导出使用 `GET /api/export/schedule.ics`。这些请求在 token 非空时同时带 `X-Study-Inbox-Agent-Token` 和 `Authorization: Bearer`。
+
+「总览」或「设置」顶栏的「电脑端」在 App 内打开该地址的 `/web/`，可使用电脑网页的 Agent、学期设置、课表/日程编辑和导出。系统返回键退出 WebView。Agent 功能取决于电脑服务的配置，网页的平台登录弹窗仍在电脑上完成。手机打开任务链接时使用系统浏览器，平台登录 WebView 的 cookie 保存在 App 内。
+
+## 外部 Agent（文件桥）
+
+在「设置」打开「外部 Agent（文件桥）」，选 DSH Go 等外部工具也能访问的共享文件夹。可点按钮写入 `README.txt`。协议文件用 UTF-8。
+
+| 文件 | 方向 | 内容 |
+|---|---|---|
+| `study-inbox-state.json` | App 写 | `version`、`app`、`generated_at`、本地任务 `revision`、`tasks`、`ignored`、`deleted` 和最近电脑缓存的 `schedule`。不包含 cookie 和 token。 |
+| `study-inbox-ops.json` | 外部 Agent 写 | `version: 1`、可选 `dry_run`、1–100 条 `operations`，最多 2 MiB。 |
+| `study-inbox-result.json` | App 写 | `version`、`ok`、`dry_run`、`applied`、`errors[{index,message}]`、`revision`、`generated_at`。 |
+
+先点「导出状态」。Agent 写完 ops 文件后，用户点「执行 ops」。以下是预检示例。
+
+```json
+{"version":1,"dry_run":true,"operations":[{"op":"task.add","entry":{"title":"示例作业","type":"homework","due_at":"2026-12-20T23:59:00"}}]}
+```
+
+`task.add` 接受 `entry`（必填 `title`、`type`），`task.update` 接受 `id` 和 `fields`，`task.ignore`、`task.unignore`、`task.delete` 接受 `id`。可写字段为 `title/type/course/start_at/due_at/due_date_hint/status/url/url_kind`。时间用 ISO 8601，无时区按北京时间，`due_at` 与 `due_date_hint` 互斥，链接限 HTTP/HTTPS。新建任务使用 `source=manual` 并按电脑规则计算 ID，更新保留原 ID。平台已同步的任务类型限定在作业、考试、通知内，雨课堂本地 course 行依旧留在手机。
+
+`dry_run: true` 会校验整批并模拟顺序依赖，`applied` 为 0。省略 `dry_run` 或使用 `false` 会执行。正式执行一次提交任务、标记、待同步队列和版本。任何操作校验失败或 SQLite 保存失败时整批回滚。错误下标从 0 开始，-1 表示文件或批次错误。共享文件在本地提交后单独写入。结果文件保存失败时，可在 App 查看最近结果。App 只在用户点执行时读取 ops。
+
+下一次平台同步通过设备接口推送平台任务状态及忽略/删除标记。手动任务与平台的其他字段修改通过电脑的 Agent v2 推送，平台字段可能被后续抓取覆盖。第三方工具能否访问所选目录取决于 Android 文件提供方和各自权限。
 
 ## 在这台开发机上编译
 

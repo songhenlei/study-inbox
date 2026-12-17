@@ -35,7 +35,7 @@ class PhoneRuntime(context: Context) {
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val urls = UrlHolder(prefs.getString(KEY_URL, "").orEmpty())
     private val tokens = TokenHolder(prefs.getString(KEY_TOKEN, "").orEmpty())
-    val book = LocalTaskBook(SqliteTaskPersistence(app))
+    val book = taskBook(app)
     val sessions = AndroidSessions(book)
     val model = PhoneInboxModel(
         book = book,
@@ -88,6 +88,12 @@ class PhoneRuntime(context: Context) {
     }
 
     companion object {
+        @Volatile private var sharedBook: LocalTaskBook? = null
+
+        private fun taskBook(context: Context): LocalTaskBook = sharedBook ?: synchronized(this) {
+            sharedBook ?: LocalTaskBook(SqliteTaskPersistence(context)).also { sharedBook = it }
+        }
+
         const val PREFS = "study_inbox"
         const val KEY_URL = "base_url"
         const val KEY_TOKEN = "agent_token"

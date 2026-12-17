@@ -52,7 +52,7 @@ fun PlatformScreen(
             val exams = state.tasks.count { it.type == "exam" && it.status != "done" }
             Text("收件箱里还有 $unfinished 条未完成，其中考试 $exams 条。", style = MaterialTheme.typography.bodyLarge)
             Text(
-                "成绩、网课进度和课表不在这一版手机同步里。",
+                "成绩、网课进度和课表可从「总览」查看电脑缓存。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

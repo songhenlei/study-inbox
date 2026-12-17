@@ -1,6 +1,9 @@
 package org.studyinbox.mobile.core.local
 
 import org.studyinbox.mobile.core.IgnoredEntry
+import org.studyinbox.mobile.core.apiJson
+import org.studyinbox.mobile.core.obj
+import kotlinx.serialization.json.JsonObject
 import org.studyinbox.mobile.core.StudyTask
 
 data class FlagRow(val kind: String, val ref: String, val createdAt: String? = null)
@@ -64,6 +67,38 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
         }.inboxSorted()
     }
 
+    fun task(id: String): StudyTask? = read { tables -> tables.tasks.firstOrNull { it.id == id } }
+
+    internal fun <T> inspect(block: (TaskTables) -> T): T = read(block)
+
+    internal fun bridgeTransaction(block: (TaskTables) -> BridgeResult): BridgeResult = synchronized(gate) {
+        val tables = persistence.load()
+        val result = block(tables)
+        if (!result.ok || result.dryRun) return@synchronized result
+        tables.meta[BRIDGE_REVISION] = result.revision.toString()
+        try {
+            persistence.save(tables)
+            result
+        } catch (_: Exception) {
+            result.copy(ok = false, applied = 0, revision = result.revision - 1,
+                errors = listOf(BridgeError(-1, "本地库保存失败，整批已回滚")))
+        }
+    }
+
+    fun enqueueManual(id: String, now: String, name: String, fields: kotlinx.serialization.json.JsonObject? = null) {
+        edit { AgentFileBridge.queueAgent(it, id, now, name, fields) }
+    }
+
+    internal fun acknowledgeAgent(op: PendingOp, saved: StudyTask?) {
+        edit { tables ->
+            val index = tables.tasks.indexOfFirst { it.id == op.taskId }
+            tables.ops.remove(op)
+            if (op.platform != AgentFileBridge.AGENT_QUEUE && index >= 0 && saved?.id == op.taskId) {
+                tables.tasks[index] = overlayAgentEdits(tables, saved)
+            }
+        }
+    }
+
     fun taskCount(): Int = read { it.tasks.size }
 
     fun platformTasks(source: String): List<StudyTask> = read { tables ->
@@ -103,7 +138,8 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
                 val index = tables.tasks.indexOfFirst { it.id == prepared.id }
                 val previous = tables.tasks.getOrNull(index)
                 val merged = TaskRules.merge(previous, prepared, now)
-                if (index >= 0) tables.tasks[index] = merged else tables.tasks += merged
+                val overlaid = overlayAgentEdits(tables, merged)
+                if (index >= 0) tables.tasks[index] = overlaid else tables.tasks += overlaid
             }
             pruneIn(tables, now)
         }
@@ -137,6 +173,7 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
 
     fun deleteTask(id: String, now: String): Int = edit { tables ->
         val before = tables.tasks.size
+        tables.ops.removeAll { it.taskId == id && it.op == AgentFileBridge.AGENT_QUEUE && it.platform != AgentFileBridge.AGENT_QUEUE }
         tables.tasks.removeAll { it.id == id }
         tables.ignored.removeAll { it.kind == "task" && it.ref == id }
         if (tables.deleted.none { it.kind == "task" && it.ref == id }) {
@@ -146,10 +183,7 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
     }
 
     fun enqueue(op: PendingOp) {
-        edit { tables ->
-            val seq = (tables.ops.maxOfOrNull { it.seq } ?: 0L) + 1L
-            tables.ops += op.copy(seq = seq)
-        }
+        edit { it.enqueue(op) }
     }
 
     /**
@@ -162,7 +196,7 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
                 .filter { it.source == platform && it.type !in PcTaskTypes.v1 }
                 .map { it.id }
                 .toSet()
-            tables.ops.removeAll { it.platform == platform && it.taskId !in keep }
+            tables.ops.removeAll { it.platform == platform && it.taskId !in keep && it.op != AgentFileBridge.AGENT_QUEUE }
         }
     }
 
@@ -197,7 +231,7 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
             for (raw in items) {
                 if (raw.source != source || raw.id.isBlank() || raw.type !in PcTaskTypes.v1) continue
                 if (raw.id in keepIds || raw.id in deleted) continue
-                tables.tasks += TaskRules.prepare(raw, now).copy(id = raw.id)
+                tables.tasks += overlayAgentEdits(tables, TaskRules.prepare(raw, now).copy(id = raw.id))
             }
             for (id in ignoredIds.distinct()) {
                 if (id in keepIds) continue
@@ -226,6 +260,13 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
         }
     }
 
+    private fun overlayAgentEdits(tables: TaskTables, task: StudyTask): StudyTask =
+        tables.ops.asSequence().filter { it.platform == task.source && it.taskId == task.id && it.op == AgentFileBridge.AGENT_QUEUE }
+            .fold(task) { row, op ->
+                val fields = (apiJson.parseToJsonElement(checkNotNull(op.status)) as JsonObject).obj("fields")
+                if (fields == null) row else AgentFileBridge.patch(row, fields, op.createdAt)
+            }
+
     private fun pruneIn(tables: TaskTables, now: String) {
         val ignoredTasks = tables.ignored.filter { it.kind == "task" }.map { it.ref }.toSet()
         val ignoredCourses = tables.ignored.filter { it.kind == "course" }.map { it.ref }.toSet()
@@ -240,10 +281,25 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
 
     private fun <T> edit(block: (TaskTables) -> T): T = synchronized(gate) {
         val tables = persistence.load()
+        val tasks = tables.tasks.toSet()
+        val ignored = tables.ignored.toSet()
+        val deleted = tables.deleted.toSet()
         val result = block(tables)
+        if (tasks != tables.tasks.toSet() || ignored != tables.ignored.toSet() || deleted != tables.deleted.toSet()) {
+            tables.meta[BRIDGE_REVISION] = (tables.bridgeRevision() + 1).toString()
+        }
         persistence.save(tables)
         result
     }
+}
+
+private const val BRIDGE_REVISION = "bridge.revision"
+
+internal fun TaskTables.bridgeRevision(): Long = meta[BRIDGE_REVISION]?.toLongOrNull() ?: 0L
+
+internal fun TaskTables.enqueue(op: PendingOp) {
+    val seq = (ops.maxOfOrNull { it.seq } ?: 0L) + 1L
+    ops += op.copy(seq = seq)
 }
 
 private fun List<StudyTask>.inboxSorted(): List<StudyTask> =

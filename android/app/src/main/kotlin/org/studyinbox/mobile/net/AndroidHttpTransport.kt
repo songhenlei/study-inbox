@@ -20,11 +20,11 @@ import javax.net.ssl.SSLException
 /**
  * 不附加 Origin。局域网写入依赖服务端对「没有 Origin」的本机/LAN 客户端放行。
  *
- * 这个客户端只打健康检查和 `POST /api/device/sync`。电脑 Uvicorn 默认 5 秒关掉空闲
+ * 电脑 Uvicorn 默认 5 秒关掉空闲
  * keep-alive；抓取超过这个时间后再复用旧连接，写入会直接失败。OkHttp 4.12 对这种
  * HTTP/1.1 connection reset 不会在同一条路由上自动重放，所以这里再发一次。
  * 设备同步的 upsert、忽略、删除和状态补丁在电脑上是幂等的，重放不会多出任务。
- * 超时、DNS 和 TLS 失败不重试。
+ * 非幂等写请求可以禁用重放。超时、DNS 和 TLS 失败不重试。
  */
 class AndroidHttpTransport : HttpTransport {
     private val client = OkHttpClient.Builder()
@@ -33,11 +33,13 @@ class AndroidHttpTransport : HttpTransport {
         .retryOnConnectionFailure(true)
         .build()
 
+    private val noRetryClient = client.newBuilder().retryOnConnectionFailure(false).build()
+
     override fun execute(request: HttpRequest): HttpResponse {
         try {
             return perform(request)
         } catch (error: IOException) {
-            if (!retryableConnectionFailure(error)) throw mapFailure(error)
+            if (!request.retryConnectionFailure || !retryableConnectionFailure(error)) throw mapFailure(error)
             try {
                 return perform(request)
             } catch (again: Exception) {
@@ -62,7 +64,7 @@ class AndroidHttpTransport : HttpTransport {
             .header("User-Agent", "StudyInbox-Android/0.3.0")
         request.headers.forEach { (name, value) -> builder.header(name, value) }
         val built = builder.method(request.method, body).build()
-        val call = client.newCall(built)
+        val call = (if (request.retryConnectionFailure) client else noRetryClient).newCall(built)
         call.timeout().timeout(request.timeoutMs, TimeUnit.MILLISECONDS)
         try {
             call.execute().use { response ->

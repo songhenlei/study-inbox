@@ -12,14 +12,15 @@ class InboxRepository(
 ) {
     fun configuredRaw(): String = baseUrl().trim()
 
-    fun probe(): ConnectionReport {
-        val health = send("GET", "/api/health", timeoutMs = 8_000)
+    fun probe(token: String = ""): ConnectionReport {
+        val headers = pcTokenHeaders(token)
+        val health = send("GET", "/api/health", timeoutMs = 8_000, headers = headers)
         if (!ApiParser.parseHealth(health.body)) {
             throw ApiException(ApiErrorKind.HTTP, "服务已响应，但健康检查未通过", health.status)
         }
         val demo = health.headers["x-study-inbox-demo"] == "1"
         val revision = try {
-            ApiParser.parseRevision(send("GET", "/api/revision", timeoutMs = 8_000).body)
+            ApiParser.parseRevision(send("GET", "/api/revision", timeoutMs = 8_000, headers = headers).body)
         } catch (error: ApiException) {
             null
         }
@@ -86,9 +87,10 @@ class InboxRepository(
         body: String? = null,
         query: Map<String, String> = emptyMap(),
         timeoutMs: Long = 12_000,
+        headers: Map<String, String> = emptyMap(),
     ): HttpResponse {
         val response = try {
-            transport.execute(HttpRequest(method, url(path, query), body, timeoutMs))
+            transport.execute(HttpRequest(method, url(path, query), body, timeoutMs, headers))
         } catch (error: TransportException) {
             throw error.toApi()
         }

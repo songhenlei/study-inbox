@@ -34,6 +34,7 @@ fun SettingsScreen(
     state: AppState,
     onSave: (String, String) -> Unit,
     onRetest: () -> Unit,
+    onBridge: () -> Unit,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     var token by rememberSaveable { mutableStateOf("") }
@@ -84,6 +85,7 @@ fun SettingsScreen(
         }
         StatusCard(state)
         LocalCard(state)
+        TextButton(onClick = onBridge) { Text("外部 Agent（文件桥）") }
         state.addressWarning?.let { warning ->
             Text(warning, color = MaterialTheme.colorScheme.error)
         }
@@ -93,7 +95,7 @@ fun SettingsScreen(
                 "1. 电脑上先 stop.cmd，再 start.cmd lan。窗口会打印局域网地址和 token。\n" +
                 "2. 把地址和 STUDY_INBOX_AGENT_TOKEN 填到上面。末尾的 /web/ 可以不写。\n" +
                 "3. 手机和电脑在同一个 Wi-Fi，或同一个 Tailscale 网络。不要把 8789 暴露到公网。\n\n" +
-                "同步成功后，这台手机负责的平台会记在电脑上（owner=phone），电脑不再自己抓这些平台。冲突时以电脑返回的结果为准。课表、成绩、网课进度、学期设置、手动任务和课程级忽略这一版不同步。",
+                "同步成功后，这台手机负责的平台会记在电脑上（owner=phone），电脑不再自己抓这些平台。冲突时以电脑返回的结果为准。「总览」从电脑读取日程表、成绩和网课数据，并在手机保留离线缓存。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

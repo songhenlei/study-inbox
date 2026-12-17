@@ -79,7 +79,7 @@ class SqliteTaskPersistence(context: Context) : TaskPersistence {
             db.delete("meta", null, null)
             db.delete("pending_ops", null, null)
             for (task in tables.tasks) {
-                db.insert("tasks", null, ContentValues().apply {
+                db.insertOrThrow("tasks", null, ContentValues().apply {
                     put("id", task.id)
                     put("source", task.source)
                     put("native_id", task.nativeId)
@@ -102,13 +102,13 @@ class SqliteTaskPersistence(context: Context) : TaskPersistence {
             for (row in tables.ignored) insertFlag("ignored", row)
             for (row in tables.deleted) insertFlag("deleted", row)
             for ((key, value) in tables.meta) {
-                db.insert("meta", null, ContentValues().apply {
+                db.insertOrThrow("meta", null, ContentValues().apply {
                     put("key", key)
                     put("value", value)
                 })
             }
             for (op in tables.ops) {
-                db.insert("pending_ops", null, ContentValues().apply {
+                db.insertOrThrow("pending_ops", null, ContentValues().apply {
                     put("seq", op.seq)
                     put("platform", op.platform)
                     put("op", op.op)
@@ -124,7 +124,7 @@ class SqliteTaskPersistence(context: Context) : TaskPersistence {
     }
 
     private fun insertFlag(table: String, row: FlagRow) {
-        db.insert(table, null, ContentValues().apply {
+        db.insertOrThrow(table, null, ContentValues().apply {
             put("kind", row.kind)
             put("ref", row.ref)
             put("created_at", row.createdAt)

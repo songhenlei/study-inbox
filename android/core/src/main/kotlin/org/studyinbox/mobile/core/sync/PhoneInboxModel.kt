@@ -23,6 +23,8 @@ import org.studyinbox.mobile.core.SyncProgress
 import org.studyinbox.mobile.core.SyncSnapshot
 import org.studyinbox.mobile.core.TaskQuery
 import org.studyinbox.mobile.core.local.LocalTaskBook
+import org.studyinbox.mobile.core.local.AgentFileBridge
+import org.studyinbox.mobile.core.local.TaskRules
 import org.studyinbox.mobile.core.local.PendingOp
 import org.studyinbox.mobile.core.local.PlatformCatalog
 import org.studyinbox.mobile.core.sourceLabel
@@ -62,7 +64,14 @@ class PhoneInboxModel(
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) {
     private val _state = MutableStateFlow(
-        AppState(connection = Connection.LocalOnly, tasksPhase = LoadPhase.Loading, deviceId = deviceId),
+        AppState(
+            baseUrl = (ServerAddress.normalize(pcUrl()) as? AddressResult.Ok)?.origin.orEmpty(),
+            connection = Connection.LocalOnly,
+            tasksPhase = LoadPhase.Loading,
+            deviceId = deviceId,
+            agentToken = pcToken(),
+            agentTokenSet = pcToken().isNotBlank(),
+        ),
     )
     val state: StateFlow<AppState> = _state.asStateFlow()
 
@@ -183,17 +192,18 @@ class PhoneInboxModel(
     }
 
     suspend fun syncAll(announceEmpty: Boolean = true) = exclusive(Unit) {
+        val manual = pushAgentEdits(AgentFileBridge.AGENT_QUEUE)
         val targets = PlatformCatalog.ALL.filter { sessions.loggedIn(it.id) }
         if (targets.isEmpty()) {
-            if (announceEmpty) {
+            if (announceEmpty || manual != null) {
                 update {
-                    it.copy(sync = SyncProgress(false, "没有已登录的平台", listOf("请先在「平台」里登录。登录只保存在这台手机里。")))
+                    it.copy(sync = SyncProgress(false, "同步结束", listOf(manual ?: "请先在「平台」里登录。登录只保存在这台手机里。")))
                 }
             }
             reloadLocal()
             return@exclusive
         }
-        val lines = mutableListOf<String>()
+        val lines = listOfNotNull(manual).toMutableList()
         targets.forEachIndexed { index, spec ->
             update { it.copy(sync = SyncProgress(true, "正在同步 ${spec.label}（${index + 1}/${targets.size}）", lines.toList())) }
             lines += syncOne(spec.id)
@@ -229,19 +239,28 @@ class PhoneInboxModel(
                 val count = book.platformTasks(platform).size
                 book.recordSync(platform, "ok", count, null, now(), success = true)
                 val note = result.note?.let { "（$it）" }.orEmpty()
-                "$name：本地 $count 条$note${pushPc(platform)}"
+                "$name：本地 $count 条$note${pushPc(platform, result.items)}"
             }
         }
     }
 
-    private suspend fun pushPc(platform: String): String {
+    private suspend fun pushPc(platform: String, fetched: List<StudyTask>): String {
         val raw = pcUrl().trim()
         if (raw.isEmpty()) return " · 未配置电脑，只保存在手机"
         val nowMillis = clockMillis()
+        val stamp = now()
+        val fetchedIdentity = fetched.associateBy { TaskRules.prepare(it, stamp).id }
+        val snapshot = book.platformTasks(platform).map { task ->
+            val original = fetchedIdentity[task.id]
+            // Hash IDs are validated against snapshot identity fields before the Agent patch is applied.
+            if (task.nativeId == null && original != null) {
+                task.copy(title = original.title, course = original.course, type = original.type)
+            } else task
+        }
         val request = DeviceSyncClient(transport, pcUrl, pcToken).requestFor(
             deviceId = deviceId,
             platform = platform,
-            items = book.platformTasks(platform),
+            items = snapshot,
             ops = book.pendingOps(platform),
             millis = nowMillis,
         )
@@ -252,20 +271,44 @@ class PhoneInboxModel(
             book.replacePlatform(platform, response.items, response.ignored, response.deleted, now())
             book.clearOps(platform)
             book.putMeta("pc.revision.$platform", response.revision.toString())
-            " · 已同步到电脑"
+            " · 已同步到电脑" + pushAgentEdits(platform)?.let { " · $it" }.orEmpty()
         } catch (error: ApiException) {
             " · 电脑未同步：${error.message} 本地数据还在。"
         }
     }
 
+    private suspend fun pushAgentEdits(platform: String): String? {
+        if (pcUrl().isBlank()) return null
+        return try {
+            val count = withContext(Dispatchers.IO) {
+                AgentTaskSync(transport, book).push(platform, pcUrl(), pcToken())
+            }
+            if (count > 0) "已同步 $count 条文件桥操作" else null
+        } catch (error: ApiException) {
+            "文件桥待同步：${error.message}"
+        }
+    }
+
     private fun enqueue(source: String, op: PendingOp) {
+        if (source == "manual") {
+            val name = when (op.op) {
+                "status" -> "task.update"
+                "ignore" -> "ignore.add"
+                "unignore" -> "ignore.remove"
+                "delete" -> "task.delete"
+                else -> return
+            }
+            val fields = op.status?.let {
+                kotlinx.serialization.json.JsonObject(mapOf("status" to kotlinx.serialization.json.JsonPrimitive(it)))
+            }
+            book.enqueueManual(op.taskId, op.createdAt, name, fields)
+            return
+        }
         if (PlatformCatalog.get(source) == null) return
         book.enqueue(op.copy(platform = source))
     }
 
-    private fun findTask(id: String): StudyTask? =
-        PlatformCatalog.ALL.firstNotNullOfOrNull { spec -> book.platformTasks(spec.id).firstOrNull { it.id == id } }
-            ?: book.visibleTasks().firstOrNull { it.id == id }
+    private fun findTask(id: String): StudyTask? = book.task(id)
 
     private suspend fun probePc(showChecking: Boolean) {
         val raw = pcUrl().trim()
@@ -292,9 +335,13 @@ class PhoneInboxModel(
                 )
             }
             is AddressResult.Ok -> {
-                if (showChecking) update { it.copy(baseUrl = parsed.origin, connection = Connection.Checking) }
+                val token = pcToken()
+                update {
+                    it.copy(baseUrl = parsed.origin, agentToken = token, agentTokenSet = token.isNotBlank(),
+                        connection = if (showChecking) Connection.Checking else it.connection)
+                }
                 val report = try {
-                    withContext(Dispatchers.IO) { InboxRepository(transport, pcUrl).probe() }
+                    withContext(Dispatchers.IO) { InboxRepository(transport) { parsed.origin }.probe(token) }
                 } catch (error: ApiException) {
                     update {
                         it.copy(
