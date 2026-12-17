@@ -13,6 +13,8 @@
 | [启动-Rust网关.md](启动-Rust网关.md) | 正常启动、端口表、浏览器分别开在哪 | ⭐ |
 | [交付说明.md](交付说明.md) | 给同学/新电脑：打包、启动、验证 | ⭐ |
 | [agent-api.md](agent-api.md) | Agent 改课表/课程的接口（`/api/agent/v1`） | ⭐ |
+| [agent-api-v2.md](agent-api-v2.md) | Agent 全量可编辑接口（`/api/agent/v2`）、学期设置与 CLI | ⭐ |
+| [skills/study-inbox-editor/SKILL.md](skills/study-inbox-editor/SKILL.md) | Study Inbox Agent Skill 草案（操作流程、红线与 CLI 示例） | ⭐ |
 | [ios-web.md](ios-web.md) | iOS Safari / 添加到主屏幕的网页端计划 | 🚧 |
 | [decisions.md](decisions.md) | 架构与范围决策记录（ADR） | ⭐ |
 

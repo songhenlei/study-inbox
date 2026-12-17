@@ -1,5 +1,7 @@
 # Agent 可编辑接口（`/api/agent/v1`）
 
+> 全量可编辑接口（任务、忽略/课表指纹、永久屏蔽、学期设置、CLI 与 Skill）请见 [`docs/agent-api-v2.md`](agent-api-v2.md)。本页描述的 `/api/agent/v1` 保持向后兼容、完全不变。
+
 面向本机或授权远程 Agent（LLM / CLI / 脚本）的课表与课程编辑接口。特点：
 
 - **自描述**：`GET /api/agent/v1/manifest` 返回完整字段规范、操作列表、错误码与 `curl` 示例（永不泄露 token）。

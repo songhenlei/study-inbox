@@ -50,9 +50,12 @@ start.cmd
 
 `start.cmd lan` 和 `start.cmd demo` 不经过网关，直接起 Python。见 `docs/启动-Rust网关.md`。
 
-## Agent 可编辑接口（课表 / 课程）
+## Agent 可编辑接口（v1 / v2 + CLI + Skill）
 
-面向本机或授权远程 LLM / CLI Agent 提供 `/api/agent/v1`（自描述 `manifest`、扁平课表行、按课程聚合、默认 `dry_run` 预演、单事务原子批量写入、乐观锁与非回环 Token 鉴权）。详细契约与 `curl` 示例见 [`docs/agent-api.md`](docs/agent-api.md)。
+面向本机或授权远程 LLM / CLI Agent 提供：
+- `/api/agent/v1`（课表与课程编辑，保持兼容）：见 [`docs/agent-api.md`](docs/agent-api.md)；
+- `/api/agent/v2`（全量接口：课表/课程/作业与考试任务/忽略与课表指纹/永久屏蔽/学期设置；默认 `dry_run` 预演、跨资源单事务原子写入、持久化 `revision` 乐观锁与非回环 Token 鉴权；成绩/网课进度/凭据严格只读）：见 [`docs/agent-api-v2.md`](docs/agent-api-v2.md)；
+- 命令行工具 [`scripts/study-inbox-agent.py`](scripts/study-inbox-agent.py) 与 Skill 草案 [`docs/skills/study-inbox-editor/SKILL.md`](docs/skills/study-inbox-editor/SKILL.md)。
 
 ## 手动启动（开发用）
 

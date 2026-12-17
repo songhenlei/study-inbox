@@ -48,6 +48,12 @@ D0 是 2026-12-13 立项时的决定。现在以 D1 为准，D0 正文不改。
 - 原因：现有 `/api/timetable` 返回折叠 `alternates` 形态且仅支持单条 CRUD，不适合 LLM/CLI Agent 安全批量改课表或按课程批量维护；独立命名空间能保持向后兼容并提供自描述契约与原子回滚。
 - 替代：直接改造 `/api/timetable` 响应结构或给前端写接口加批处理 —— 会破坏现有前端/Rust 网关只读契约与既有测试。
 
+## D1-05 · 扩展 Agent 全量接口（`/api/agent/v2`）、持久化 `revision`、服务端学期设置与 CLI/Skill
+
+- 决定：保留 `/api/agent/v1` 不变，新增 `/api/agent/v2` 全量接口（覆盖课表/课程/任务/忽略含课表指纹/永久屏蔽/学期设置，支持跨资源单事务 `POST /api/agent/v2/apply` 与只读查询 `online-courses/grades/adapters`），将 `store.version` 持久化到 `meta['store_revision']`，新增 `GET/PUT /api/term` 读写 `meta['term_settings']`（与 `jw` 校历分键隔离），并提供纯标准库 CLI（`scripts/study-inbox-agent.py`）和 Skill 草案（`docs/skills/study-inbox-editor/SKILL.md`）。允许修改非 `manual` 同步任务但标记 `sync_overwrite_risk: true`，成绩/网课进度/凭据/打开外链/同步触发保持严格只读或禁止。
+- 原因：v1 仅覆盖课表且内存 `store.version` 重启归零、学期设置仅在浏览器 `localStorage`；全量扩展可让 Agent 统一维护收件箱待办/课表/作息表，同时通过持久化乐观锁、默认 `dry_run` 与写前快照保障安全。
+- 替代：仅放开部分 UI 已有按钮对应的单条接口，或把学期设置继续留在浏览器 —— 无法满足 Agent 跨资源批量维护与多端共享作息表需求；前端 `web/` 迁移与 SSE 课表刷新留待下一单 BY，避免跨工作流混改。
+
 ## 模板
 
 ## D?-?? · 标题

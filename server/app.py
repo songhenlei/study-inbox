@@ -34,6 +34,7 @@ from core.store import (
 from core.timetable import parse_json, parse_pdf, timetable_entries
 from adapters.registry import ADAPTERS, describe as describe_adapters
 from server.agent_api import create_agent_router
+from server.agent_api_v2 import create_agent_v2_router
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO_MODE = os.environ.get('STUDY_INBOX_DEMO') == '1'
@@ -175,7 +176,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(LOCAL_BROWSER_ORIGINS),
-    allow_methods=['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allow_headers=['Content-Type'],
 )
 app.add_middleware(LocalOrLanHostMiddleware)
@@ -396,6 +397,23 @@ def calendar():
     today_key = datetime.now().date().isoformat()
     raw, _ = _cached_json_bytes('calendar', store.get_calendar, extra_key=today_key)
     return Response(content=raw, media_type='application/json', headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/api/term')
+def get_term():
+    return JSONResponse(store.get_term_with_calendar(), headers={'Cache-Control': 'no-store'})
+
+
+@app.put('/api/term')
+def put_term(payload: dict):
+    try:
+        saved = store.set_term_settings(payload)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except sqlite3.Error:
+        raise HTTPException(503, '学期设置保存失败，请稍后重试') from None
+    _notify_change('term')
+    return JSONResponse(saved, headers={'Cache-Control': 'no-store'})
 
 
 @app.delete('/api/timetable')
@@ -814,6 +832,14 @@ app.include_router(
         get_store=lambda: store,
         get_root=lambda: ROOT,
         notify_change=lambda reason: _notify_change(reason),
+    )
+)
+app.include_router(
+    create_agent_v2_router(
+        get_store=lambda: store,
+        get_root=lambda: ROOT,
+        notify_change=lambda reason: _notify_change(reason),
+        get_adapters=adapters_list,
     )
 )
 
