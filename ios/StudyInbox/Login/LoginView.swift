@@ -134,7 +134,7 @@ private struct LoginBrowser: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             if (error as? URLError)?.code == .cancelled { return }
-            update(false, platform == .jw ? "needs_vpn · 请连接校园网或零信任" : "页面打开失败，请重试")
+            update(false, platform == .jw ? "请连接校园网或零信任" : "页面打开失败，请重试")
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

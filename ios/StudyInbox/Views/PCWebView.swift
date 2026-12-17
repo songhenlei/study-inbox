@@ -77,11 +77,11 @@ struct PCWebView: View {
                     ContentUnavailableView {
                         Label("未配置电脑地址", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                     } description: {
-                        Text("请先前往「设置」填写电脑根地址（例如 http://192.168.1.8:8789），再来打开电脑端完整视图。")
+                        Text("请先在设置 → 连接电脑填写电脑地址")
                     }
                 }
             }
-            .navigationTitle("电脑端完整视图")
+            .navigationTitle("网页版（备用）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -155,7 +155,7 @@ private struct PCWebBrowser: UIViewRepresentable {
             if (error as? URLError)?.code == .cancelled { return }
             controller.isLoading = false
             controller.canGoBack = webView.canGoBack
-            controller.errorMessage = "无法打开电脑端网页，请确认电脑端服务正在运行且同一局域网或 Tailscale 可访问。"
+            controller.errorMessage = "连不上电脑，请检查网络后重试。"
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

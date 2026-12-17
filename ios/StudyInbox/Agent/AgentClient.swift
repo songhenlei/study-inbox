@@ -28,7 +28,7 @@ enum AgentError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .notConfigured:
-            return "请先配置模型 Base URL、模型名称和 API Key"
+            return "请先在右上角设置 Agent 模型"
         case .invalidEndpoint:
             return "模型地址无效，请检查 Base URL"
         case .unauthorized:
@@ -119,9 +119,9 @@ final class AgentClient {
 
     static func systemPrompt(today: String) -> String {
         """
-        你是学习事务收件箱手机端助手。当前北京时间日期为 \(today)。\
-        只使用提供的工具读取本地任务与电脑总览缓存，缺少数据时直接说明，不编造。\
-        只有本地任务可以提出修改（作业/考试/通知等）；日程与课表来自电脑快照，仅作只读参考，不能通过本助手修改。\
+        你是学习助手。当前北京时间日期为 \(today)。\
+        只使用提供的工具读取任务与日程表，缺少数据时直接说明，不编造。\
+        只有本地任务可以提出修改（作业/考试/通知等）。日程表仅供查询，如需修改请引导用户在「日程表」中操作。\
         修改本地任务前必须先调用 propose_task_ops 生成预览，并告知用户点击「确认应用」后才会写入；你不能自行确认。\
         回复保持简短：只说明做了什么或等待用户确认什么，默认 1–3 句，不要输出长表格或复述全部数据；用户要求添加或修改任务时直接调用工具生成预览。
         """
@@ -179,10 +179,10 @@ final class AgentClient {
         ])
 
         return [
-            makeTool("get_state", "读取本地任务版本、任务数、忽略数及是否有电脑总览缓存", emptyParams),
+            makeTool("get_state", "读取本地任务版本、任务数、忽略数及是否有日程表数据", emptyParams),
             makeTool("get_tasks", "读取手机本地任务列表（作业/考试/通知/课程）", getTasksParams),
-            makeTool("get_schedule", "读取电脑总览缓存中的日程与考试（只读）", emptyParams),
-            makeTool("get_timetable", "读取电脑总览缓存中的课表与学期作息（只读）", emptyParams),
+            makeTool("get_schedule", "查询日程与考试（只读）", emptyParams),
+            makeTool("get_timetable", "查询课程与学期作息（只读）", emptyParams),
             makeTool(
                 "propose_task_ops",
                 "预览本地任务变更（不立即写入，需用户确认）。task.add 用 entry（必填 title、type；可选 course/start_at/due_at/due_date_hint/status/url/url_kind）；task.update 用 id 和 fields；task.delete/task.ignore/task.unignore 用 id。时间为北京时间 YYYY-MM-DDTHH:MM:SS。",
@@ -467,7 +467,7 @@ final class AgentClient {
                 return .object([
                     "ok": .bool(true),
                     "cached": .bool(false),
-                    "message": .string("本地暂无电脑总览缓存，请先连接电脑刷新日程表")
+                    "message": .string("请先连接电脑刷新日程表")
                 ])
             }
             let events = cached.overview.schedule.prefix(150).map { ev -> JSONValue in
@@ -503,7 +503,7 @@ final class AgentClient {
                 return .object([
                     "ok": .bool(true),
                     "cached": .bool(false),
-                    "message": .string("本地暂无电脑总览缓存，请先连接电脑刷新日程表")
+                    "message": .string("请先连接电脑刷新日程表")
                 ])
             }
             let rows = cached.overview.timetable.prefix(200).map { row -> JSONValue in

@@ -6,27 +6,16 @@ struct AgentView: View {
     @ObservedObject var inbox: InboxModel
     @ObservedObject var overview: OverviewModel
 
+    @AppStorage("pcAddress") private var address = ""
+    @AppStorage("pcToken") private var token = ""
+    @State private var showingSchedule = false
+    @State private var missingConnection = false
     @State private var draft = ""
     @State private var showingConfig = false
     @State private var confirmClear = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if !agent.config.isConfigured {
-                HStack(spacing: 8) {
-                    Image(systemName: "key.fill")
-                        .foregroundStyle(.orange)
-                    Text("尚未配置模型。请点击右上角配置 Base URL、模型和 API Key。")
-                        .font(.footnote)
-                    Spacer()
-                    Button("去配置") { showingConfig = true }
-                        .font(.footnote.weight(.medium))
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-                .background(Color.orange.opacity(0.12))
-            }
-
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
@@ -47,7 +36,7 @@ struct AgentView: View {
                         if agent.busy {
                             HStack(spacing: 8) {
                                 ProgressView()
-                                Text("正在思考并检查本地任务…")
+                                Text("正在整理…")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
@@ -78,14 +67,16 @@ struct AgentView: View {
             Divider()
             inputBar
         }
-        .navigationTitle("内置 Agent")
-        .navigationBarTitleDisplayMode(.inline)
+        .background(StudyStyle.page)
+        .navigationTitle("Agent")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbarBackground(StudyStyle.page, for: .navigationBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     showingConfig = true
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
+                    Image(systemName: "gearshape").accessibilityLabel("设置")
                 }
                 Button {
                     if agent.messages.isEmpty && agent.activePlan == nil {
@@ -94,13 +85,28 @@ struct AgentView: View {
                         confirmClear = true
                     }
                 } label: {
-                    Image(systemName: "square.and.pencil")
+                    Image(systemName: "square.and.pencil").accessibilityLabel("新对话")
                 }
                 .disabled(agent.busy)
             }
         }
         .sheet(isPresented: $showingConfig) {
             AgentSettingsSheet(agent: agent)
+        }
+        .sheet(isPresented: $showingSchedule) {
+            ScheduleEditorSheet(
+                event: nil,
+                defaultDate: TermScheduleLogic.calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date(),
+                defaultHour: 14,
+                isOffline: overview.isOfflineCache || address.isEmpty,
+                onSave: { input in
+                    await overview.createSchedule(input, address: address, token: token)
+                },
+                onDelete: nil
+            )
+        }
+        .alert("请先在设置 → 连接电脑填写电脑地址", isPresented: $missingConnection) {
+            Button("确定", role: .cancel) {}
         }
         .confirmationDialog("开始新对话？", isPresented: $confirmClear) {
             Button("清空当前对话", role: .destructive) {
@@ -112,32 +118,37 @@ struct AgentView: View {
     }
 
     private var emptyGuide: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("手机端直连模型助手")
-                .font(.headline)
-            Text("可读取本机任务和电脑总览缓存，支持通过「预览 → 确认」修改本机任务（新增/更新/忽略/删除）。日程与课表仅作只读参考，如需修改请使用电脑端完整视图。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 6) {
-                suggestionButton("帮我添加一个周五 23:59 截止的高数作业")
-                suggestionButton("我本周还有哪些未完成的作业和考试？")
-            }
-            .padding(.top, 4)
+        VStack(alignment: .leading, spacing: 16) {
+            Image(systemName: "sparkles")
+                .font(.title)
+                .foregroundStyle(StudyStyle.blue)
+            Text("有什么我可以帮你整理的？")
+                .font(.title2.bold())
+                .foregroundStyle(StudyStyle.ink)
+                .lineLimit(2)
+            suggestionButton("帮我看看这周还有什么作业", icon: "checklist")
+            suggestionButton("新建一条明天下午的日程", icon: "calendar.badge.plus", schedule: true)
+            suggestionButton("整理一下我最近的考试安排", icon: "clock")
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .studyCard()
     }
 
-    private func suggestionButton(_ text: String) -> some View {
+    private func suggestionButton(_ text: String, icon: String, schedule: Bool = false) -> some View {
         Button {
-            draft = text
+            if schedule {
+                // The model can only read schedules. Let the user create one in the native editor.
+                if address.isEmpty { missingConnection = true } else { showingSchedule = true }
+            } else {
+                draft = text
+            }
         } label: {
-            Text("“\(text)”")
-                .font(.footnote)
+            Label(text, systemImage: icon)
+                .font(.subheadline)
                 .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(StudyStyle.page, in: RoundedRectangle(cornerRadius: 12))
         }
-        .buttonStyle(.bordered)
     }
 
     private func messageBubble(_ msg: AgentChatMessage) -> some View {
@@ -147,14 +158,14 @@ struct AgentView: View {
             VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
                 Text(msg.content)
                     .font(.body)
-                    .foregroundStyle(isUser ? .white : .primary)
+                    .foregroundStyle(isUser ? Color.white : StudyStyle.ink)
                     .textSelection(.enabled)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(
-                isUser ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 14)
+                isUser ? StudyStyle.blue : StudyStyle.card,
+                in: RoundedRectangle(cornerRadius: 20)
             )
             if !isUser { Spacer(minLength: 40) }
         }
@@ -163,7 +174,7 @@ struct AgentView: View {
     private func pendingPlanCard(_ plan: PendingTaskPlan) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("待确认变更预览", systemImage: "checkmark.shield")
+                Label("请确认更改", systemImage: "checkmark.shield")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
                 Spacer()
@@ -190,7 +201,7 @@ struct AgentView: View {
             }
 
             if plan.syncOverwriteRisk {
-                Label("包含非手动平台任务，下次平台同步可能覆盖部分字段。", systemImage: "exclamationmark.circle")
+                Label("下次同步时，平台可能更新这些任务。", systemImage: "exclamationmark.circle")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
@@ -199,44 +210,47 @@ struct AgentView: View {
                 Button("确认应用") {
                     agent.confirmActivePlan(inbox: inbox)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(StudyButtonStyle(primary: true))
                 .disabled(agent.busy)
 
                 Button("取消", role: .cancel) {
                     agent.cancelActivePlan()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(StudyButtonStyle())
                 .disabled(agent.busy)
             }
             .padding(.top, 2)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
-        )
+        .studyCard()
     }
 
     private var inputBar: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("向助手提问或添加任务…", text: $draft, axis: .vertical)
+            TextField("向 Agent 提问…", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .textFieldStyle(.roundedBorder)
                 .disabled(agent.busy)
 
             Button {
+                guard agent.config.isConfigured else {
+                    showingConfig = true
+                    return
+                }
                 let text = draft
                 draft = ""
                 Task {
                     await agent.send(text, inbox: inbox, overview: overview)
                 }
             } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.title2)
+                if !agent.config.isConfigured {
+                    Text("设置模型").font(.subheadline.weight(.semibold))
+                } else {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.title2)
+                        .accessibilityLabel("发送")
+                }
             }
-            .disabled(agent.busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(agent.busy || (agent.config.isConfigured && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -272,8 +286,8 @@ struct AgentSettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("OpenAI 兼容模型（手机直连）") {
-                    TextField("Base URL（如 https://api.deepseek.com/v1）", text: $baseURL)
+                Section("OpenAI 兼容模型") {
+                    TextField("服务地址（如 https://api.deepseek.com/v1）", text: $baseURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -287,7 +301,7 @@ struct AgentSettingsSheet: View {
 
                 Section {
                     if agent.config.keySaved {
-                        Label("API Key 已安全保存在本机 Keychain，界面不会回显。", systemImage: "checkmark.seal.fill")
+                        Label("API Key 已保存在这台 iPhone 上", systemImage: "checkmark.seal.fill")
                             .font(.footnote)
                             .foregroundStyle(.green)
                         Button("清除已保存的 API Key", role: .destructive) {
@@ -295,13 +309,8 @@ struct AgentSettingsSheet: View {
                             apiKey = ""
                         }
                     } else {
-                        Text("Key 仅保存在你的 iPhone Keychain 中，请求由手机直接发往你填写的模型服务，不经过电脑端。")
+                        Text("API Key 仅保存在这台 iPhone 上。对话会发给你选择的模型服务。")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    if AgentConfigValidator.shouldUseLowReasoningEffort(baseURL: baseURL, model: model) {
-                        Text("已识别 DeepSeek 模型，请求将自动附加 reasoning_effort=low 以提升响应速度。")
-                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -314,7 +323,7 @@ struct AgentSettingsSheet: View {
                     }
                 }
             }
-            .navigationTitle("内置 Agent 配置")
+            .navigationTitle("Agent 模型")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
