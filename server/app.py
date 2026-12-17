@@ -345,7 +345,7 @@ def tasks(request: Request):
 
 @app.get('/api/grades')
 def grades():
-    raw, _ = _cached_json_bytes('grades', store.list_scores)
+    raw, _ = _cached_json_bytes('grades', lambda: store.list_scores(source='jw'))
     return Response(content=raw, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 

@@ -151,7 +151,7 @@ def build_v2_manifest() -> dict:
                 'response': {'revision': 'int', 'calendar': '教务同步校历', 'term': '学期与 12 节作息设置'},
             },
             'online_courses': {'method': 'GET', 'path': f'{AGENT_V2_BASE_PATH}/online-courses', 'writable': False, 'description': '严格只读：返回未隐藏网课列表与章节进度。'},
-            'grades': {'method': 'GET', 'path': f'{AGENT_V2_BASE_PATH}/grades', 'writable': False, 'description': '严格只读：返回课程成绩列表。'},
+            'grades': {'method': 'GET', 'path': f'{AGENT_V2_BASE_PATH}/grades', 'writable': False, 'description': '严格只读：返回教务官方课程成绩列表。'},
             'adapters': {'method': 'GET', 'path': f'{AGENT_V2_BASE_PATH}/adapters', 'writable': False, 'description': '严格只读：返回各平台登录布尔与同步状态（绝不返回 cookie/token）。'},
             'tasks_parse': {
                 'method': 'POST',
@@ -443,7 +443,7 @@ def create_agent_v2_router(
     def v2_grades():
         st = get_store()
         revision = getattr(st, 'version', 0)
-        grades = st.list_scores()
+        grades = st.list_scores(source='jw')
         return JSONResponse(
             {'revision': revision, 'count': len(grades), 'grades': grades},
             headers={'Cache-Control': 'no-store'},

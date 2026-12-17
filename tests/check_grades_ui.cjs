@@ -13,6 +13,7 @@ async function checkGrades() {
     await page.route("**/*", (route) => route.abort());
     await page.setContent(fs.readFileSync("web/index.html", "utf8"));
     await page.addStyleTag({ path: "web/style.css" });
+    await page.addStyleTag({ path: "web/timetable.css" });
     await page.evaluate(() => {
       window.scores = [{ source: "yuketang", course: "Old", score: 70 }];
       window.summary = null;
@@ -22,7 +23,13 @@ async function checkGrades() {
         if (url.endsWith("/api/ignore")) data = { items: [] };
         if (url.endsWith("/api/academic-summary")) data = { source: "jw", summary: window.summary };
         if (url.endsWith("/api/sync/yuketang")) {
-          window.scores = [{ course: "New", score: 75 }, { course: "Next", score: 80 }, { course: "Zero", score: 0 }];
+          window.scores = [
+            { source: "jw", course: "New", score: 75, max_score: 100, gpa: "2.50", credit: "2.0", gpa_credit: "5.00" },
+            { source: "jw", course: '<img src=x onerror="window.gradeXss=true">', score: 80 },
+            { source: "mooc", course: "Platform", score: 95 },
+            { source: "chaoxing", course: "Chaoxing", score: 90 },
+            { source: "jw", course: "Zero", score: 0 },
+          ];
           data = { platform: "yuketang", synced: 0 };
         }
         if (url.endsWith("/api/grades")) {
@@ -42,39 +49,71 @@ async function checkGrades() {
     }
 
     await page.locator('.side-item[data-tab="grades"]').click();
-    await check(1, ["Old"]);
-    assert.equal(await page.locator('[aria-label="教务官方学业汇总"]').count(), 0);
-    const platformMeta = await page.locator(".grade-card .card-meta").innerText();
-    assert.match(platformMeta, /平台成绩（非教务官方，仅供参考）/);
-    assert.doesNotMatch(platformMeta, /学分|绩点/);
+    await check(0, []);
+    await page.getByText("教务暂未公布课程成绩").waitFor();
+    const summaryCard = page.locator('[aria-label="教务官方学业汇总"]');
+    assert.equal(await summaryCard.count(), 0);
 
     await page.evaluate(() => {
       window.summary = {
-        gpa: "3.99", earned_credits: "12.5", required_credits: "120.0",
+        gpa: "3.99", earned_credits: "4.0", required_credits: "163.0",
         scope: "当前所有课程", fetched_at: "2040-01-01T00:00:00",
       };
       return refreshGradesCount();
     });
-    const summaryCard = page.locator('[aria-label="教务官方学业汇总"]');
     await summaryCard.waitFor();
-    await page.setViewportSize({ width: 320, height: 720 });
-    assert.match(await summaryCard.innerText(), /平均学分绩点 3\.99（当前所有课程）/);
-    assert.match(await summaryCard.innerText(), /已获学分 12\.5 \/ 要求 120\.0/);
+    assert.equal(await summaryCard.locator("h2").innerText(), "教务官方");
+    assert.equal(await summaryCard.locator(".grade-summary-value").innerText(), "3.99");
+    assert.match(await summaryCard.innerText(), /平均学分绩点（当前所有课程）/);
+    assert.match(await summaryCard.innerText(), /已获学分 \/ 要求学分/);
+    assert.match(await summaryCard.innerText(), /4\.0\s*\/\s*163\.0/);
     assert.match(await summaryCard.innerText(), /获取于 2040-01-01 00:00:00/);
-    assert.equal(await summaryCard.evaluate((card) =>
-      card.scrollWidth <= card.clientWidth && card.getBoundingClientRect().right <= innerWidth
-    ), true);
-    console.log(await summaryCard.evaluate((card) => card.outerHTML));
-    await page.setViewportSize({ width: 1380, height: 900 });
+    const progress = summaryCard.getByRole("progressbar");
+    assert.equal(await progress.evaluate((bar) => bar.position), 4 / 163);
+
     await page.locator("#sync-button").click();
-    await check(2, ["New", "Next"]);
+    await check(2, ["New", '<img src=x onerror="window.gradeXss=true">']);
+    const meta = await page.locator(".grade-card .card-meta").first().innerText();
+    assert.match(meta, /成绩 75 \/ 100/);
+    assert.match(meta, /绩点 2\.5/);
+    assert.match(meta, /学分绩点 5\.0/);
+    assert.match(meta, /学分 2\.0/);
+    assert.equal(await page.getByText("成绩以教务官网为准").count(), 0);
+    assert.equal(await page.locator('[aria-label="成绩与绩点来源说明"]').count(), 0);
+    assert.equal(await page.getByText("平台成绩（非教务官方，仅供参考）").count(), 0);
+
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 720 });
+      assert.equal(await page.evaluate(() =>
+        document.documentElement.scrollWidth <= innerWidth &&
+        [...document.querySelectorAll(".grade-summary, .grade-card")].every((card) =>
+          card.scrollWidth <= card.clientWidth && card.getBoundingClientRect().right <= innerWidth)
+      ), true, `grades overflow at ${width}px`);
+    }
+    await page.setViewportSize({ width: 1380, height: 900 });
+    await page.evaluate(() => {
+      window.summary.earned_credits = "200";
+      return refreshGradesCount();
+    });
+    assert.equal(await progress.evaluate((bar) => bar.position), 1);
+    await page.evaluate(() => {
+      window.summary.required_credits = null;
+      window.summary.scope = '<svg onload="window.gradeXss=true">';
+      return refreshGradesCount();
+    });
+    await summaryCard.getByText("—", { exact: true }).waitFor();
+    assert.equal(await progress.count(), 0);
+    assert.match(await summaryCard.innerText(), /<svg onload=/);
+    assert.equal(await page.locator(".grade-summary svg, .grade-card img").count(), 0);
+    assert.equal(await page.evaluate(() => window.gradeXss), undefined);
     await page.evaluate(() => { window.scores = []; return loadTasks(); });
     await check(0, []);
+    await page.getByText("教务暂未公布课程成绩").waitFor();
     assert.equal(await summaryCard.count(), 1);
 
     // 旧请求可以更新角标，但不能覆盖已切换的作业页，也不能覆盖更新的响应。
     await page.evaluate(() => {
-      window.scores = [{ course: "Late", score: 91 }];
+      window.scores = [{ source: "jw", course: "Late", score: 91 }];
       window.delayNext = true;
       window.pending = refreshGradesCount();
     });

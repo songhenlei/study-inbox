@@ -16,7 +16,7 @@
 | 课程列表 | `GET /v2/api/web/courses/list?identity=2` | `data.list`（学生视角为 `identity=2`，共 18 门；`identity=1` 为教师视角） |
 | 待考考试 | `GET /api/v3/classroom/on-lesson-upcoming-exam` | `data.onLessonClassrooms` / `data.upcomingExam` |
 | 基础信息 | `GET /api/v3/user/basic-info` | 用户资料 |
-| 课堂 SKU | `GET /c27/online_courseware/course/classroom/{cid}/0/sku_list/?term=latest&uv_id=2962&classroom_id={cid}` | `data.data_list[].sku_id`（需 `xtbz: ykt`、`xt-agent: web`、`classroom-id` 等课堂请求头） |
+| 课堂 SKU（待办和章节进度） | `GET /c27/online_courseware/course/classroom/{cid}/0/sku_list/?term=latest&uv_id=2962&classroom_id={cid}` | `data.data_list[].sku_id`（需 `xtbz: ykt`、`xt-agent: web`、`classroom-id` 等课堂请求头） |
 | 未完成待办 | `GET /c27/online_courseware/course/classroom/{cid}/{sku}/todo_list/?client_type=web` | `data.result[]`（`name`、`type`、`link_url`、`score_deadline_ts`） |
 | 学习日志 | `GET /v2/api/web/logs/learn/{cid}?actype=-1&page=0&offset=50&sort=-1` | `data.activities[]`（课堂/公告/作业/试卷活动） |
 | 慕课章节树 | `GET /mooc-api/v1/lms/learn/course/chapter?cid={cid}&sign={sku}` | `data.course_chapter[].section_leaf_list[]`（含 `id`、`name`、`leaf_type`） |
@@ -40,7 +40,8 @@
 
 `adapters/yuketang.py`：
 
-- `sync()` 输出 `{"tasks": [...], "scores": [...], "online_courses": [...], "online_courses_complete": true}`
+- `sync()` 输出 `{"tasks": [...], "scores": [], "scores_complete": true, "online_courses": [...], "online_courses_complete": true}`
+- 不请求成绩详情和统计接口。完整的空成绩快照会清除旧雨课堂成绩。
 - 仅将含 `leaf_type ∈ {0, 4, 5, 6}` 的课堂写入 `online_courses` 并挑选最靠前未完成项 `next`
 - 严格只读：不播放视频、不签到、不提交作业、不进入作答页
 

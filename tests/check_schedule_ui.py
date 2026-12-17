@@ -1,5 +1,6 @@
 """Offline browser checks for the schedule and Agent pages. No server or database."""
 import argparse
+import re
 import mimetypes
 from datetime import datetime
 from pathlib import Path
@@ -206,11 +207,11 @@ if __name__ == "__main__":
     parser.add_argument("--static-only", action="store_true")
     options = parser.parse_args()
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    assert html.count("?v=20261217ag") == html.count("?v=") == 4
+    versions = re.findall(r'\?v=([^"]+)', html)
+    assert len(versions) == 4 and len(set(versions)) == 1
     assert "课表" not in "".join((WEB / filename).read_text(encoding="utf-8")
                                for filename in ["index.html", "app.js", "timetable.js"])
     from html.parser import HTMLParser
-    import re
 
     class PageIds(HTMLParser):
         def __init__(self):

@@ -207,9 +207,6 @@ def test_yuketang_online_course_and_upcoming_exam_matrix(monkeypatch):
     up_cases = [c for c in generate_yuketang_cases() if c["kind"] == "upcoming_exam"]
     monkeypatch.setattr(yuketang, "courses", lambda jar: [])
     monkeypatch.setattr(yuketang, "upcoming_exams", lambda jar: [c["exam"] for c in up_cases])
-    monkeypatch.setattr(yuketang, "_collect_scores", lambda jar, cls: ([], True, {}))
-    monkeypatch.setattr(yuketang, "_collect_activities", lambda *a, **kw: [])
-    monkeypatch.setattr(yuketang, "_collect_online_courses", lambda *a, **kw: ([], True))
     res = yuketang.sync([])
     exams = [t for t in res["tasks"] if t["type"] == "exam"]
     assert len(exams) == sum(1 for c in up_cases if c["expect"]["kept"])

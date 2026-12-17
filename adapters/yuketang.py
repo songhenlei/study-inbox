@@ -5,7 +5,7 @@
 - 待考考试：GET /api/v3/classroom/on-lesson-upcoming-exam
 - 学习日志：GET /v2/api/web/logs/learn/{cid}?actype=-1&page=0&offset=50&sort=-1
 - 未完成待办：GET /c27/online_courseware/course/classroom/{cid}/{sku_id}/todo_list/?client_type=web
-- 成绩：按课堂查 sku_list、score_detail 和 score_statistic。
+- 课堂 SKU：用于未完成待办及慕课章节/进度。
 
 只读：不写入、不提交、不签到、不点开始考试。
 """
@@ -16,7 +16,6 @@ import json
 import math
 import sys
 import threading
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -33,8 +32,8 @@ from core.store import BEIJING_TZ, is_chapter_quiz_or_exercise, normalize_due, p
 BASE = "https://www.yuketang.cn"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141.0 Safari/537.36"
 HEADERS = {"User-Agent": UA, "Referer": f"{BASE}/v2/web/index", "Accept": "application/json"}
-SCORE_BUDGET = 120  # 给课程、考试和输出留出时间，避免多门课依次超时拖垮整个同步。
 ACTIVITY_BUDGET = 45
+ONLINE_BUDGET = 20
 MAX_WORKERS = 8
 
 HOMEWORK_TITLE_HINTS = ("作业", "实验报告", "实验", "报告", "论文")
@@ -160,31 +159,12 @@ def _classroom_headers(cid: str, sku: str | None = None) -> dict[str, str]:
     return headers
 
 
-def _get_c(jar: dict, path: str, cid: str, sku: str | None = None) -> dict | None:
-    headers = _classroom_headers(cid, sku)
-    try:
-        r = _thread_session(jar).get(BASE + path, headers=headers, timeout=(3, 8))
-        return r.json() if r.status_code == 200 else None
-    except (requests.RequestException, ValueError):
-        return None
-
-
 def _get_sess(session: requests.Session, path: str, cid: str, sku: str | None = None) -> dict | None:
     headers = _classroom_headers(cid, sku)
     try:
         r = session.get(BASE + path, headers=headers, timeout=(4, 10))
         return r.json() if r.status_code == 200 else None
     except (requests.RequestException, ValueError):
-        return None
-
-
-def _number_text(value) -> str | None:
-    if type(value) not in (str, int, float):
-        return None
-    try:
-        text = str(value).strip()
-        return text if text.isascii() and "_" not in text and math.isfinite(float(text)) else None
-    except ValueError:
         return None
 
 
@@ -356,81 +336,20 @@ def _map_log_activity(cid: str, display: str, act: dict, now: str) -> tuple[dict
     return task, dedup_key
 
 
-def _collect_scores(
-    jar: dict,
-    classrooms: dict[str, str],
-) -> tuple[list[dict], bool, dict[str, str]]:
-    """单门课失败时保留其他成绩，标明本次无法完整替换旧数据；同时缓存 sku_id 供活动抓取复用。"""
-    out: list[dict] = []
-    sku_by_cid: dict[str, str] = {}
-    counts = Counter(classrooms.values())
-    complete = True
-    deadline = monotonic() + SCORE_BUDGET
-
-    def fetch_one(item: tuple[str, str]) -> tuple[str, str | None, dict | None, bool]:
-        cid, display = item
-        if monotonic() >= deadline:
-            return cid, None, None, False
-        sku_list = _get_c(
-            jar,
-            f"/c27/online_courseware/course/classroom/{cid}/0/sku_list/?term=latest&uv_id=2962&classroom_id={cid}",
-            cid,
-        )
-        items = _data(sku_list).get("data_list")
-        if not isinstance(items, list):
-            return cid, None, None, False
-        if not items:
-            return cid, None, None, True
-        sku_ids = (_identifier(x.get("sku_id")) for x in items if isinstance(x, dict))
-        sku = next(filter(None, sku_ids), None)
-        if not sku:
-            return cid, None, None, False
-        if monotonic() >= deadline:
-            return cid, sku, None, False
-        detail = _get_c(
-            jar,
-            f"/c27/online_courseware/schedule/score_detail/single/{sku}/0/?term=latest&uv_id=2962&classroom_id={cid}",
-            cid,
-            sku,
-        )
-        final = _number_text(_data(detail).get("user_final_score"))
-        if final is None:
-            return cid, sku, None, False
-        if float(final) <= 0:
-            return cid, sku, None, True
-        stat_data = {}
-        if monotonic() < deadline:
-            stat = _get_c(jar, f"/c27/online_courseware/schedule/score_statistic/{cid}/{sku}/", cid, sku)
-            stat_data = _data(_data(stat))
-        row = {
-            "course": f"{display}（课堂 {cid}）" if counts[display] > 1 else display,
-            "score": final,
-            "max_score": _number_text(stat_data.get("max_score")),
-            "class_avg": _number_text(stat_data.get("average_score")),
-            "attendance": None,  # 这两个成绩接口没有已确认的考勤字段。
-        }
-        return cid, sku, row, True
-
-    items_list = list(classrooms.items())
-    if not items_list:
-        return out, complete, sku_by_cid
-
-    # 顺序/并发均保持 classrooms 原顺序
-    if len(items_list) <= 2 or SCORE_BUDGET <= 0:
-        results = [fetch_one(it) for it in items_list]
-    else:
-        workers = min(MAX_WORKERS, len(items_list))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            results = list(ex.map(fetch_one, items_list))
-
-    for cid, sku, row, ok in results:
-        if sku:
-            sku_by_cid[cid] = sku
-        if not ok:
-            complete = False
-        if row is not None:
-            out.append(row)
-    return out, complete, sku_by_cid
+def _classroom_sku(session: requests.Session, cid: str) -> tuple[str | None, bool]:
+    response = _get_sess(
+        session,
+        f"/c27/online_courseware/course/classroom/{cid}/0/sku_list/?term=latest&uv_id=2962&classroom_id={cid}",
+        cid,
+    )
+    items = _data(response).get("data_list")
+    if not isinstance(items, list):
+        return None, False
+    if not items:
+        return None, True
+    sku_ids = (_identifier(item.get("sku_id")) for item in items if isinstance(item, dict))
+    sku = next(filter(None, sku_ids), None)
+    return sku, sku is not None
 
 
 def _collect_activities(
@@ -442,14 +361,13 @@ def _collect_activities(
     session: requests.Session | None = None,
 ) -> list[dict]:
     """并发拉取各课堂的 todo_list（未完成）与 logs/learn（全量日志），去重并映射为标准任务。"""
-    if not classrooms or SCORE_BUDGET <= 0:
+    if not classrooms:
         return []
     # 仅当显式注入 session 或持有真实雨课堂登录态（sessionid）时才拉取活动，避免无凭据时无效请求。
     if session is None and not jar.get("sessionid"):
         return []
 
-    budget = min(SCORE_BUDGET, ACTIVITY_BUDGET)
-    deadline = monotonic() + budget
+    deadline = monotonic() + ACTIVITY_BUDGET
     own_session = session is None
     if not own_session and session is not None and hasattr(session, "trust_env"):
         session.trust_env = False
@@ -621,11 +539,10 @@ def _collect_online_courses(
     """并发拉取各课堂的 mooc chapter/schedule，只产出含视频或章节测验的课程。"""
     if not classrooms or not sku_by_cid:
         return [], True
-    if SCORE_BUDGET <= 0 or (session is None and not jar.get("sessionid")):
+    if session is None and not jar.get("sessionid"):
         return [], False
 
-    budget = min(SCORE_BUDGET, 20)
-    deadline = monotonic() + budget
+    deadline = monotonic() + ONLINE_BUDGET
     own_session = session is None
     if not own_session and session is not None and hasattr(session, "trust_env"):
         session.trust_env = False
@@ -676,80 +593,25 @@ def _collect_online_courses(
     return out, complete
 
 
-def course_scores(jar: dict) -> list[dict]:
-    """单独读取有正分的课程。同步时共用已取到的课程列表。"""
-    return _collect_scores(jar, _classrooms(courses(jar)))[0]
-
-
 def _bundle_classrooms(
     jar: dict,
     classrooms: dict[str, str],
     now: str,
-) -> tuple[list[dict], bool, dict[str, str], list[dict], list[dict], bool]:
-    """每课堂一次跑完成绩、待办、学习日志和章节，去掉三段同步屏障。"""
-    counts = Counter(classrooms.values())
-    score_deadline = monotonic() + SCORE_BUDGET
-    activity_deadline = monotonic() + min(SCORE_BUDGET, ACTIVITY_BUDGET)
-    online_deadline = monotonic() + min(SCORE_BUDGET, 20)
-    want_activity = bool(jar.get("sessionid")) and SCORE_BUDGET > 0
+) -> tuple[list[dict], list[dict], bool]:
+    """每课堂单趟拉取 SKU、待办、学习日志和章节。"""
+    activity_deadline = monotonic() + ACTIVITY_BUDGET
+    online_deadline = monotonic() + ONLINE_BUDGET
 
     def one(item: tuple[str, str]):
         cid, display = item
+        if monotonic() >= activity_deadline:
+            return [], None, False
         sess = _thread_session(jar)
-        score_row = None
-        sku = None
-        score_ok = True
+        sku, course_ok = _classroom_sku(sess, cid)
         tasks: list[dict] = []
         course_obj = None
-        course_ok = True
 
-        if monotonic() >= score_deadline:
-            return cid, None, None, False, [], None, False
-
-        sku_resp = _get_sess(
-            sess,
-            f"/c27/online_courseware/course/classroom/{cid}/0/sku_list/?term=latest&uv_id=2962&classroom_id={cid}",
-            cid,
-        )
-        sku_items = _data(sku_resp).get("data_list")
-        if not isinstance(sku_items, list):
-            score_ok = False
-        elif sku_items:
-            sku_ids = (_identifier(x.get("sku_id")) for x in sku_items if isinstance(x, dict))
-            sku = next(filter(None, sku_ids), None)
-            if not sku:
-                score_ok = False
-            elif monotonic() >= score_deadline:
-                score_ok = False
-            else:
-                detail = _get_sess(
-                    sess,
-                    f"/c27/online_courseware/schedule/score_detail/single/{sku}/0/?term=latest&uv_id=2962&classroom_id={cid}",
-                    cid,
-                    sku,
-                )
-                final = _number_text(_data(detail).get("user_final_score"))
-                if final is None:
-                    score_ok = False
-                elif float(final) > 0:
-                    stat_data = {}
-                    if monotonic() < score_deadline:
-                        stat = _get_sess(
-                            sess,
-                            f"/c27/online_courseware/schedule/score_statistic/{cid}/{sku}/",
-                            cid,
-                            sku,
-                        )
-                        stat_data = _data(_data(stat))
-                    score_row = {
-                        "course": f"{display}（课堂 {cid}）" if counts[display] > 1 else display,
-                        "score": final,
-                        "max_score": _number_text(stat_data.get("max_score")),
-                        "class_avg": _number_text(stat_data.get("average_score")),
-                        "attendance": None,
-                    }
-
-        if want_activity and monotonic() < activity_deadline:
+        if monotonic() < activity_deadline:
             seen_keys: set[str] = set()
             if sku:
                 todo_resp = _get_sess(
@@ -784,10 +646,8 @@ def _bundle_classrooms(
                         seen_keys.add(dedup_key)
                     tasks.append(task)
 
-        if want_activity:
-            if not sku:
-                course_ok = True
-            elif monotonic() >= online_deadline:
+        if sku:
+            if monotonic() >= online_deadline:
                 course_ok = False
             else:
                 ch_resp = _get_sess(
@@ -819,42 +679,18 @@ def _bundle_classrooms(
                             else None
                         )
                         course_obj = parse_online_course(cid, display, ch_data, _data(sched_resp))
-        return cid, sku, score_row, score_ok, tasks, course_obj, course_ok
+        return tasks, course_obj, course_ok
 
     items_list = list(classrooms.items())
-    if not items_list or SCORE_BUDGET <= 0:
-        failed = [(cid, None, None, False, [], None, False) for cid, _name in items_list]
-        results = failed
-    elif len(items_list) <= 2:
-        results = [one(it) for it in items_list]
+    if len(items_list) <= 2:
+        results = [one(item) for item in items_list]
     else:
-        workers = min(MAX_WORKERS, len(items_list))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
+        with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(items_list))) as ex:
             results = list(ex.map(one, items_list))
 
-    scores: list[dict] = []
-    sku_by_cid: dict[str, str] = {}
-    activities: list[dict] = []
-    online: list[dict] = []
-    complete = True
-    online_complete = True
-    for cid, sku, row, ok, tasks, course_obj, course_ok in results:
-        if sku:
-            sku_by_cid[cid] = sku
-        if not ok:
-            complete = False
-        if row is not None:
-            scores.append(row)
-        activities.extend(tasks)
-        if not course_ok:
-            online_complete = False
-        if course_obj is not None:
-            online.append(course_obj)
-    if not want_activity:
-        activities = []
-        online = []
-        online_complete = False
-    return scores, complete, sku_by_cid, activities, online, online_complete
+    activities = [task for tasks, _, _ in results for task in tasks]
+    online = [course for _, course, _ in results if course is not None]
+    return activities, online, all(ok for _, _, ok in results)
 
 
 def sync(cookies: list[dict], *, activity_session: requests.Session | None = None) -> dict:
@@ -920,32 +756,36 @@ def sync(cookies: list[dict], *, activity_session: requests.Session | None = Non
             }
         )
 
-    # 3–5) 有登录态时每课堂单趟拉取成绩/待办/日志/章节；否则保持分段入口（测试与注入 Session）。
+    sku_complete = True
     if fast:
-        scores, complete, sku_by_cid, activities, online_courses, online_complete = _bundle_classrooms(
-            jar, classrooms, now
-        )
+        activities, online_courses, online_complete = _bundle_classrooms(jar, classrooms, now)
         items.extend(activities)
-    else:
-        scores, complete, sku_by_cid = _collect_scores(jar, classrooms)
+    elif activity_session is not None:
+        if hasattr(activity_session, "trust_env"):
+            activity_session.trust_env = False
+        sku_by_cid = {}
+        for cid in classrooms:
+            sku, ok = _classroom_sku(activity_session, cid)
+            sku_complete &= ok
+            if sku:
+                sku_by_cid[cid] = sku
         items.extend(_collect_activities(jar, classrooms, sku_by_cid, now, session=activity_session))
         online_courses, online_complete = _collect_online_courses(
             jar, classrooms, sku_by_cid, session=activity_session
         )
-    # 课程列表或部分课堂 SKU 未取到时，只更新成功读取的网课。
-    if rows is None or len(rows) != len(classrooms) or (not complete and len(sku_by_cid) < len(classrooms)):
-        online_complete = False
+    else:
+        online_courses, online_complete = [], not classrooms
 
-    result = {
+    return {
         "tasks": items,
-        "scores": scores,
+        "scores": [],
+        "scores_complete": True,
         "online_courses": online_courses,
-        "online_courses_complete": online_complete,
+        # 课程列表或课堂 SKU 未取到时，仅更新成功读取的网课。
+        "online_courses_complete": (
+            online_complete and sku_complete and rows is not None and len(rows) == len(classrooms)
+        ),
     }
-    result["scores_complete"] = not (
-        (not complete) or rows is None or len(rows) != len(classrooms)
-    )
-    return result
 
 
 def main() -> int:
@@ -963,7 +803,7 @@ def main() -> int:
         print("NEEDS_REAUTH: missing sessionid cookie", file=sys.stderr)
         return 2
     items = sync(cookies)
-    if not items["tasks"] and items.get("scores_complete") is False:
+    if not items["tasks"] and not items["online_courses_complete"]:
         print("NEEDS_REAUTH: yuketang session expired or courses unreadable", file=sys.stderr)
         return 2
     payload = json.dumps(items, ensure_ascii=False, indent=2)
@@ -971,7 +811,7 @@ def main() -> int:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(payload, encoding="utf-8")
-        print(f"wrote {args.out} ({len(items['tasks'])} tasks, {len(items['scores'])} scores)", file=sys.stderr)
+        print(f"wrote {args.out} ({len(items['tasks'])} tasks)", file=sys.stderr)
     else:
         print(payload)
     return 0

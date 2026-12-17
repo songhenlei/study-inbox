@@ -1793,12 +1793,17 @@ class Store:
             row = db.execute('SELECT * FROM academic_summaries WHERE source = ?', (source,)).fetchone()
         return dict(row) if row is not None else None
 
-    def list_scores(self) -> list[dict]:
+    def list_scores(self, source: str | None = None) -> list[dict]:
+        query = (
+            'SELECT source, course, score, max_score, class_avg, attendance, gpa, gpa_credit, credit, updated_at '
+            'FROM course_scores'
+        )
+        params = ()
+        if source is not None:
+            query += ' WHERE source = ?'
+            params = (source,)
         with self.connect() as db:
-            rows = db.execute(
-                'SELECT source, course, score, max_score, class_avg, attendance, gpa, gpa_credit, credit, updated_at '
-                'FROM course_scores ORDER BY course, source'
-            )
+            rows = db.execute(query + ' ORDER BY course, source', params)
             # 旧库可能已写入未经校验的字段，同样只返回成绩白名单。
             return [
                 dict(source=row['source'], updated_at=row['updated_at'], **fields)
