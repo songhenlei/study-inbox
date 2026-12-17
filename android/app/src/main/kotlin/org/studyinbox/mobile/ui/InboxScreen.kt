@@ -109,20 +109,6 @@ fun LearningScreen(
                                 if (it && filter == LearningFilter.OPEN) filter = LearningFilter.ALL
                             })
                         }
-                        val sources = sourcesIn(group)
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (sources.size > 1 || source != null) {
-                                FilterChip(source == null, { source = null }, { Text("全部平台") })
-                                sources.forEach { name ->
-                                    FilterChip(source == name, { source = name }, { Text(sourceLabel(name)) })
-                                }
-                            }
-                            if (tab == LearningTab.HOMEWORK && (showExpired || state.tasks.any {
-                                    it.type in setOf("homework", "notice") && BeijingTime.isExpiredHomework(it, now)
-                                })) {
-                                FilterChip(showExpired, { showExpired = !showExpired }, { Text("显示已过期") })
-                            }
-                        }
                     }
                     if (visible.isEmpty()) item {
                         val needsLogin = state.adapters.none { it.loggedIn }
