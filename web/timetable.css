@@ -1,4 +1,4 @@
-/* 课表与事务列表共用页面标题和导航。 */
+/* 日程表与事务列表共用页面标题和导航。 */
 #tt-actions, .tab-timetable .header-actions, .tab-timetable .sync,
 .tab-timetable .mobile-brand, .tab-timetable #login-banner,
 .tab-timetable #sync-banner, .tab-timetable #task-error,
@@ -117,13 +117,12 @@ button#tt-today:hover { background: #daebff; }
   display: grid;
   min-width: 910px;
   grid-template-columns: 66px repeat(7, minmax(0, 1fr));
-  --period-height: clamp(50px, calc((100vh - 246px) / 12), 76px);
   --rule: #ebedf2;
   --today: #f2f7ff;
 }
 .tt-column {
   display: grid;
-  grid-template-rows: 54px repeat(12, var(--period-height));
+  grid-template-rows: 48px auto;
   grid-auto-flow: row;
   min-width: 0;
   border-left: 1px solid var(--rule);
@@ -136,7 +135,6 @@ button#tt-today:hover { background: #daebff; }
   border: 0;
 }
 .tt-column.tt-current { background: var(--today); }
-.tt-column .tt-dow, .tt-slot { grid-column: 1 / -1; }
 .tt-dow {
   justify-content: center;
   gap: 7px;
@@ -150,38 +148,14 @@ button#tt-today:hover { background: #daebff; }
   font-weight: 600;
   line-height: 32px;
 }
-.tt-column:nth-last-child(-n+2) .tt-dow:not(.is-today) strong,
-.tt-column:nth-last-child(-n+2) .tt-dow:not(.is-today) { color: #858995; }
 .tt-dow.is-today { color: var(--blue-hover); font-weight: 600; }
 .tt-dow.is-today strong {
   background: var(--blue);
-  color: #fff;
+  color: white;
   min-width: 32px;
   text-align: center;
   border-radius: 50%;
 }
-.tt-slot {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  border-top: 1px solid var(--rule);
-  color: #777d8b;
-  font-size: 11px;
-  line-height: 1.35;
-}
-.tt-slot strong {
-  color: #4e5462;
-  font-size: 15px;
-  font-weight: 600;
-}
-.tt-slot:nth-child(2), .tt-slot:nth-child(7), .tt-slot:nth-child(11) {
-  border-top-color: #dce0e8;
-}
-.tt-slot.is-now { background: #007aff08; }
-.tt-column:first-child .is-now, .tt-current .is-now { background: #e0eeff; }
-.tt-column:first-child .is-now { box-shadow: inset 3px 0 var(--blue); }
-.is-now, .is-now strong { color: var(--blue-hover); }
 
 button.tt-course {
   position: relative;
@@ -199,14 +173,6 @@ button.tt-course {
   gap: 4px;
   overflow: hidden;
 }
-.tt-grid .tt-course {
-  margin: 3px 4px;
-  container-type: inline-size;
-}
-#tt-view.tt-edit-mode .tt-course { cursor: grab; outline: 1px dashed color-mix(in srgb, var(--course-color) 55%, white); outline-offset: -2px; }
-#tt-view.tt-edit-mode .tt-course.is-dragging { cursor: grabbing; opacity: 0.45; }
-#tt-view.tt-edit-mode .tt-course.is-resizing { cursor: ns-resize; }
-.tt-column.tt-drop-target { box-shadow: inset 0 0 0 2px var(--blue); background: #eef6ff; }
 .tt-copy-btn {
   position: absolute;
   top: 5px;
@@ -295,15 +261,6 @@ button.tt-course.is-live { box-shadow: inset 0 0 0 2px var(--blue); }
 .tt-grid .tt-single { padding-block: 4px; gap: 0; }
 .tt-grid .tt-single .tt-name { -webkit-line-clamp: 1; }
 .tt-grid .tt-single .tt-teacher, .tt-grid .tt-single .course-tile { display: none; }
-@container (max-width: 115px) {
-  .tt-grid .tt-name { font-size: 13px; }
-  .tt-grid .tt-teacher { display: none; }
-  .tt-grid .tt-room { padding-right: 14px; }
-}
-@container (max-width: 84px) {
-  .tt-grid .course-tile, .tt-grid .tt-room svg { display: none; }
-  .tt-grid .tt-room { padding-right: 0; }
-}
 .tt-loading, .tt-empty {
   padding-block: 88px;
   text-align: center;
@@ -494,112 +451,61 @@ button.tt-course.is-live { box-shadow: inset 0 0 0 2px var(--blue); }
 .tt-periods select { display: block; color: var(--blue-hover); margin-left: -5px; }
 #tt-entry-form .tt-note { margin: -8px 10px 0; }
 
-/* 窄屏按天查看，整周日期始终可点选。 */
+.tt-clock-body {
+  position: relative;
+  height: var(--clock-height);
+  background-image: repeating-linear-gradient(to bottom, var(--rule) 0 1px, transparent 1px var(--clock-hour));
+  margin-bottom: 20px;
+}
+.tt-hour {
+  position: absolute;
+  inset-inline: 0;
+  text-align: center;
+  font-size: 12px;
+  color: #5a6272;
+  background: #fafbfc;
+}
+.tt-grid .tt-course {
+  position: absolute;
+  margin: 0;
+  border: 1px solid white;
+  padding: 5px 6px;
+  gap: 2px;
+}
+.tt-grid .tt-course:focus-visible { z-index: 2; outline-offset: -2px; }
+.tt-clock-range { font-size: 11px; white-space: nowrap; color: #485269; }
+.tt-grid .tt-name { font-size: 13px; }
+.tt-grid .tt-room { font-size: 12px; }
+.tt-grid .tt-schedule-block { --course-color: #067567; }
+.tt-grid .tt-exam-block { --course-color: #a84910; }
+.tt-grid .tt-editable { cursor: grab; touch-action: none; }
+.tt-grid .tt-resize-handle { touch-action: none; max-width: 70%; left: 50%; margin-left: 0; transform: translateX(-50%); }
+.tt-grid .tt-short { padding: 0 3px; gap: 0; border-radius: 4px; }
+.tt-grid .tt-short .tt-resize-handle { bottom: 0; right: 0; left: auto; transform: none; }
+.tt-grid .tt-moving { z-index: 3; opacity: .75; pointer-events: none; }
+.tt-clock-body.tt-drop-target { box-shadow: inset 0 0 0 2px var(--blue); }
+#tt-actions { flex-wrap: wrap; }
+#schedule-load-error { padding: 0 16px; }
+#schedule-exam-card { margin-top: 12px; }
+#schedule-exam-card .card { margin: 0; }
+
 @media (max-width: 760px) {
   html:has(.tab-timetable) { scrollbar-gutter: auto; }
   .tab-timetable .shell { width: calc(100% - 28px); }
   .tab-timetable h1 { font-size: 29px; }
-  .tab-timetable .header-layout { padding: 4px 2px 12px; }
-  #tt-settings span { display: none; }
-  #tt-actions button { font-size: 14px; padding-inline: 11px; gap: 4px; }
-  #tt-actions [data-tt-import] svg { display: none; }
+  .tab-timetable .header-layout { padding: 4px 2px 12px; flex-wrap: wrap; }
+  #tt-settings span, #tt-actions [data-tt-import] svg, #tt-add svg { display: none; }
+  #tt-actions button { font-size: 13px; padding-inline: 9px; gap: 4px; }
   .tt-periods { gap: 8px; }
   .tt-entry-group { padding-inline: 12px; }
-  .tt-sheet { background: transparent; box-shadow: none; overflow: visible; }
-  .tt-toolbar {
-    padding: 12px 12px 10px;
-    gap: 6px;
-    background: white;
-    border-bottom: 0;
-    border-radius: 20px 20px 0 0;
-  }
+  .tt-toolbar { padding: 10px; gap: 6px; }
   .tt-week-switch { gap: 0; }
-  .tt-cal-badge { margin-inline: auto; }
   .tt-week-label { font-size: 16px; width: 84px; gap: 3px; }
   .tt-week-switch button { width: 32px; min-height: 32px; }
-  #tt-summary { order: -1; margin: 0 auto 0 4px; color: var(--label); font-weight: 600; font-size: 16px; }
+  #tt-summary { order: -1; width: 100%; margin-left: 0; }
   #tt-summary span + span { display: none; }
-  button#tt-today { margin-left: auto; font-size: 13px; padding: 0 9px; }
-  #tt-view { overflow: visible; }
-  .tt-days {
-    display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-    padding: 8px 9px 12px;
-    border-radius: 0 0 20px 20px;
-    background: white;
-    box-shadow: var(--shadow-card);
-  }
-  .tt-days .tt-dow {
-    flex-direction: column;
-    padding: 5px 0;
-    gap: 4px;
-    background: transparent;
-    font-size: 13px;
-    border-radius: 14px;
-    outline-offset: -2px;
-  }
-  .tt-days .tt-dow strong { font-size: 16px; line-height: 26px; }
-  .tt-dow::after { content: ""; width: 4px; height: 4px; border-radius: 50%; }
-  .tt-dow.has-class::after { background: #a5a9b6; }
-  .tt-days .tt-dow.is-today strong { background: none; color: var(--blue); }
-  .tt-days button[aria-pressed=true], .tt-days button[aria-pressed=true]:hover { background: var(--blue); color: white; }
-  .tt-days button[aria-pressed=true].tt-dow strong { color: white; }
-  .tt-days .has-class[aria-pressed=true]::after { background: white; }
-  .tt-agenda { display: grid; gap: 12px; margin-top: 18px; }
-  .tt-agenda-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 8px; }
-  .tt-agenda-time {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    color: #747987;
-    text-align: center;
-    font-size: 12px;
-    padding-top: 13px;
-  }
-  .tt-agenda-time strong { color: var(--label); font-size: 15px; }
-  .tt-agenda-row:has(.is-live) .tt-agenda-time strong,
-  .tt-agenda-time b { color: var(--blue-hover); }
-  .tt-agenda .tt-course {
-    flex-direction: row;
-    align-items: flex-start;
-    gap: 9px;
-    padding: 15px 13px;
-    min-height: 112px;
-    border-radius: 17px;
-  }
-  .tt-agenda .course-tile {
-    width: 34px;
-    height: 34px;
-    flex-shrink: 0;
-    background: #ffffffa8;
-    font-size: 13px;
-    border-radius: 11px;
-  }
-  .tt-agenda .course-tile svg { width: 21px; height: 21px; }
-  .tt-course-body { display: grid; flex: 1; gap: 6px; min-width: 0; padding-top: 2px; }
-  .tt-agenda .tt-name { font-size: 16px; }
-  .tt-agenda .tt-room { font-size: 14px; }
-  .tt-agenda .tt-teacher { font-size: 13px; padding-right: 62px; }
-  .tt-range {
-    position: absolute;
-    right: 13px;
-    bottom: 13px;
-    font-size: 12px;
-    font-weight: 500;
-  }
-  .is-live .tt-range {
-    color: white;
-    background: var(--blue);
-    border-radius: 10px;
-    padding: 2px 8px;
-  }
+  button#tt-today { font-size: 13px; padding: 0 9px; }
   .tt-dialog { padding: 12px 16px 18px; }
   #tt-times { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .tt-toolbar:not([hidden]) + #tt-view > .tt-empty { border-radius: 0 0 20px 20px; }
   .tt-empty { padding: 60px 16px; }
-}
-@media (max-width: 355px) {
-  #tt-summary { display: none; }
-  #tt-add svg { display: none; }
-  #tt-actions button { padding-inline: 9px; }
 }
