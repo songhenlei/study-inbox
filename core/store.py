@@ -1263,7 +1263,10 @@ class Store:
         )
         return written[0] if written else None
 
-    def upsert_many(self, items, *, protect_manual_deadline=False, expected_deadline=None, _db=None):
+    def upsert_many(
+        self, items, *, protect_manual_deadline=False, expected_deadline=None,
+        preserve_existing_status=False, _db=None,
+    ):
         tasks = [prepare(item) for item in items]
         written: list[dict] = []
         with (contextlib.nullcontext(_db) if _db is not None else self.connect()) as db:
@@ -1290,9 +1293,8 @@ class Store:
                     task['created_at'] = previous['created_at']
                     task['updated_at'] = now()
                     # 平台也报 done 时仍保留历史本地确认，后续同步才不会覆盖它。
-                    if previous['confirmed_at'] and previous['status'] == 'done':
-                        task['status'] = 'done'
-                        task['confirmed_at'] = previous['confirmed_at']
+                    if preserve_existing_status or (previous['confirmed_at'] and previous['status'] == 'done'):
+                        task['status'], task['confirmed_at'] = previous['status'], previous['confirmed_at']
                 db.execute('INSERT INTO tasks (' + ','.join(FIELDS) + ') VALUES (' + ','.join('?' for _ in FIELDS) + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in FIELDS if k not in ('id', 'created_at')), tuple(task[k] for k in FIELDS))
                 written.append(task)
             hashed = [t for t in written if ':' not in t['id'] and t['source'] != 'manual']
@@ -3111,7 +3113,7 @@ class Store:
                 mapping = json.loads(row['value']) if row else {}
                 for task in list(db.execute('SELECT id,source FROM tasks')) + items:
                     mapping[task['id']] = task['source']
-                self.upsert_many(items, _db=db)
+                self.upsert_many(items, preserve_existing_status=True, _db=db)
                 for index, op in enumerate(ops):
                     task_id = op['id']
                     target = db.execute('SELECT source FROM tasks WHERE id=?', (task_id,)).fetchone()
