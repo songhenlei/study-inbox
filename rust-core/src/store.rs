@@ -144,7 +144,7 @@ fn score_text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
 fn grades(db: &Connection) -> Result<Value> {
     let mut scores = rows(db, "
         SELECT source, course, score, max_score, class_avg, attendance, gpa, gpa_credit, credit, updated_at
-        FROM course_scores ORDER BY course, source")?;
+        FROM course_scores WHERE source = 'jw' ORDER BY course, source")?;
     scores.retain_mut(|row| {
         let course = row["course"].as_str().unwrap_or_default().trim();
         if course.is_empty() || course.contains('\0') {
@@ -213,6 +213,19 @@ mod tests {
         task["title"] = json!("随堂测验");
         task["type"] = json!("exam");
         assert!(!is_quiz(&task));
+    }
+
+    #[test]
+    fn grades_only_returns_official_jw_scores() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE course_scores (source TEXT NOT NULL, course TEXT NOT NULL, score TEXT, max_score TEXT, class_avg TEXT, attendance TEXT, gpa TEXT, gpa_credit TEXT, credit TEXT, updated_at TEXT);").unwrap();
+        db.execute("INSERT INTO course_scores(source,course,score) VALUES ('jw','高等数学','92')", []).unwrap();
+        db.execute("INSERT INTO course_scores(source,course,score) VALUES ('yuketang','近现代史纲要','98')", []).unwrap();
+        let out = grades(&db).unwrap();
+        let scores = out.as_array().unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!(scores[0]["source"], "jw");
+        assert_eq!(scores[0]["course"], "高等数学");
     }
 
     #[test]
