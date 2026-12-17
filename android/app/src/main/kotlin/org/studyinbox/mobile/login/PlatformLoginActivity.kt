@@ -105,7 +105,9 @@ class PlatformLoginActivity : Activity() {
             val manager = CookieManager.getInstance()
             for (url in urls) {
                 for (name in names) {
-                    manager.setCookie(url, "$name=; Max-Age=0; Path=/")
+                    for (line in PlatformCatalog.expireCookieHeaders(url, name)) {
+                        manager.setCookie(url, line)
+                    }
                 }
             }
             manager.flush()

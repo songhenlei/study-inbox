@@ -12,11 +12,11 @@ import java.util.UUID
 
 class AndroidSessions(private val book: LocalTaskBook) : PlatformSessions {
     override fun loggedIn(platform: String): Boolean {
-        if (book.meta("session.cleared.$platform") == "1") return false
-        if (platform == "jw") return book.meta("session.ok.jw") == "1"
+        val cleared = book.meta("session.cleared.$platform") == "1"
+        if (platform == "jw") return !cleared && book.meta("session.ok.jw") == "1"
         val spec = PlatformCatalog.get(platform) ?: return false
         val header = PlatformLoginActivity.cookieHeader(spec.cookieUrls)
-        return PlatformCatalog.cookieHeaderHas(header, spec.cookieNames)
+        return PlatformCatalog.loggedIn(platform, header, cleared)
     }
 
     override fun markLoggedIn(platform: String) {

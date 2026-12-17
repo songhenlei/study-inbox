@@ -10,21 +10,45 @@ import org.studyinbox.mobile.core.HttpTransport
 import org.studyinbox.mobile.core.TransportException
 import org.studyinbox.mobile.core.TransportKind
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
-/** 不附加 Origin。局域网写入依赖服务端对「没有 Origin」的本机/LAN 客户端放行。 */
+/**
+ * 不附加 Origin。局域网写入依赖服务端对「没有 Origin」的本机/LAN 客户端放行。
+ *
+ * 这个客户端只打健康检查和 `POST /api/device/sync`。电脑 Uvicorn 默认 5 秒关掉空闲
+ * keep-alive；抓取超过这个时间后再复用旧连接，写入会直接失败。OkHttp 4.12 对这种
+ * HTTP/1.1 connection reset 不会在同一条路由上自动重放，所以这里再发一次。
+ * 设备同步的 upsert、忽略、删除和状态补丁在电脑上是幂等的，重放不会多出任务。
+ * 超时、DNS 和 TLS 失败不重试。
+ */
 class AndroidHttpTransport : HttpTransport {
     private val client = OkHttpClient.Builder()
         .followRedirects(false)
         .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
+        .retryOnConnectionFailure(true)
         .build()
 
     override fun execute(request: HttpRequest): HttpResponse {
+        try {
+            return perform(request)
+        } catch (error: IOException) {
+            if (!retryableConnectionFailure(error)) throw mapFailure(error)
+            try {
+                return perform(request)
+            } catch (again: Exception) {
+                throw mapFailure(again)
+            }
+        } catch (error: Exception) {
+            throw mapFailure(error)
+        }
+    }
+
+    private fun perform(request: HttpRequest): HttpResponse {
         val payload = request.body
         val body = when {
             payload != null -> payload.toRequestBody(JSON)
@@ -48,8 +72,15 @@ class AndroidHttpTransport : HttpTransport {
                 return HttpResponse(response.code, response.body?.string().orEmpty(), headers)
             }
         } catch (error: Exception) {
+            if (error is IOException) throw error
             throw mapFailure(error)
         }
+    }
+
+    private fun retryableConnectionFailure(error: IOException): Boolean {
+        if (error is InterruptedIOException || error is UnknownHostException || error is SSLException) return false
+        if (error.chainContains("CLEARTEXT") || error.chainContains("Cleartext")) return false
+        return true
     }
 
     private fun mapFailure(error: Throwable): TransportException {
