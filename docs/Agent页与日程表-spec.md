@@ -129,3 +129,9 @@ CREATE TABLE IF NOT EXISTS schedule_events (
 - 三个 worktree 各自只改自己目录（见上）；不改 spec 文档；不 merge/push；各自分支提交并报告 commit。
 - 完成后主会话合并、联调（真实 mock/真实 API）、文档与打包。
 - 测试隔离：Python 用 `.cache/tmp` + `--basetemp`；Rust 用可写 `TMP`；前端 `node --check` + 现有 UI 检查；不要碰生产 8789/8790/生产库。
+
+## 5. 2026-12-17 14:xx 追加（覆盖 2.3 / 3.3 的旧口径）
+
+- 用户追加：Agent 页改成 **DSH 风格会话式界面**——左侧会话列表可新建/切换/重命名/删除，右侧聊天；会话历史**要持久化**（Rust 网关 `.cache/assistant-sessions.json`，接口见 `docs/agent-assistant.md`「会话」一节）；**模型 key 仍然全局只有一份**（`GET/PUT /api/assistant/config`），不按会话配置。
+- 原 2.3 的「刷新后会话可丢（不要求持久化聊天）」已作废；`/api/assistant/chat` 带 `session_id` 时后端用会话历史，不再用前端 `history`。
+- 前端会话界面实现：`48b433c`（合 `2b1c7ed`）；后端会话接口：`ef027a0`（合 `96eff60`）。详见 `docs/进展.md`。

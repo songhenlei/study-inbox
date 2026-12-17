@@ -1,6 +1,6 @@
 # study-inbox · 学习事务收件箱
 
-把散落在学习通、易班优课、雨课堂、中国大学 MOOC、教务系统里的**作业、考试、通知、网课进度、课表和成绩**，
+把散落在学习通、易班优课、雨课堂、中国大学 MOOC、教务系统里的**作业、考试、通知、网课进度、课表和教务官方成绩**，
 收进一个本机列表：按截止时间整理，打开官方入口；不支持直达时回课程页。自考型考试只给出官方考试入口/须知页，需要用户自己点击，不自动开考、不代考；固定场次考试只给考试通知。
 
 ## 快速开始（给别人用）
@@ -102,7 +102,7 @@ Windows 运行 `.\start.cmd demo`，打开 [http://127.0.0.1:8791/web/](http://1
 |---|---|---|---|
 | 学习通（超星） | 已注册。作业/考试/通知；含视频或章节测验的课进「网课」。章节测验不算作业 | 2026-12-16：12 门课里 3 门进入网课页（线性代数、高等数学、国家安全教育） | `docs/interfaces/chaoxing.md` |
 | 易班 / 优课 | 已注册。作业与考试列表。个人是否提交没有证据时，状态是 `unknown`，界面「未交」只统计 `todo` | 2026-12-14：1 个课群、22 条 | `docs/interfaces/yiban.md` |
-| 雨课堂 | 已注册。课程、学习日志、待办、考试、成绩、慕课章节。`type=9` 公告不再当成作业 | 2026-12-16：18 门课；核实过一条公告；含视频/测验的网课 0 门。不是「只验证了空目录」 | `docs/interfaces/yuketang.md` |
+| 雨课堂 | 已注册。课程、学习日志、待办、考试、慕课章节（**2026-12-17 起不再抓取成绩**）。`type=9` 公告不再当成作业 | 2026-12-16：18 门课；核实过一条公告；含视频/测验的网课 0 门。不是「只验证了空目录」 | `docs/interfaces/yuketang.md` |
 | 教务（正方） | 已注册。课表、考试、成绩、校历。HTTP 483 或连不上时返回 `NEEDS_VPN`（HTTP 503） | 2026-12-15 在校园网/aTrust 下同步过；公网直连后来返回 483 | `docs/interfaces/zstu-jw.md` |
 | 中国大学 MOOC | 已注册。视频/章节测验进网课，考试列表只读。登录看 `STUDY_SESS` / `STUDY_INFO`，不能只看 `P_INFO` | 2026-12-16 接口说明写过已同步；同日复查 cookie 已过期，需要重新扫码 | `docs/interfaces/mooc.md` |
 | 闪动校园 | 未接。没有学生网页端 | 只做了调研，不做自动同步 | `docs/interfaces/zstu-sports.md` |
@@ -119,7 +119,7 @@ Windows 运行 `.\start.cmd demo`，打开 [http://127.0.0.1:8791/web/](http://1
 ## 边界（写进答辩）
 
 - 只读、本人账号、不代做、不代考、不签到
-- 不复制题目、视频、教材；成绩页保存的是平台返回的分数和学分等字段
+- 不复制题目、视频、教材；成绩页只显示教务官方返回的分数、学分和学业汇总（平台网课成绩不抓取）
 - 凭据只在本机 `.cache/`，可以删掉这些文件清空登录。文件本身不是加密的
 - 平台改版会让适配器失效。适配器可插拔
 - 教务在校外依赖校园网或 aTrust，不承诺公网直连
@@ -144,4 +144,4 @@ samples/      合成样例（不含真实数据）
 
 ## 测试
 
-2026-12-17 主会话复核全量 `pytest tests -q` 为 `378 passed, 1 skipped`（共 379 项，见 `docs/进展.md`；合入日程表/Agent 阶段后）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)；另有 Rust `cargo test` 55 项、Android `:core:test` 43 + `:app:testDebugUnitTest` 4 项通过。
+2026-12-17 14:3x 主会话复核全量 `pytest tests -q` 为 `377 passed, 1 skipped`（见 `docs/进展.md`；合入 Agent 会话、DSH 风格 Agent 页、成绩页改动后；Rust 61 项）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)；另有 Rust `cargo test` 55 项、Android `:core:test` 43 + `:app:testDebugUnitTest` 4 项通过。

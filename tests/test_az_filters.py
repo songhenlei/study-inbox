@@ -210,7 +210,12 @@ def test_frontend_removed_redundant_ui_and_exam_lifecycle():
     assert "待确认" not in html
     assert "复制链接" not in app_js
     assert "isUnconfirmedTask" not in app_js
-    assert '"PATCH"' not in app_js and "'PATCH'" not in app_js
+    # 任务/其它写接口仍不使用 PATCH；唯一例外是 Agent 会话重命名（PATCH /api/assistant/sessions/{id}）
+    patch_hits = [app_js.index(hit) for hit in ('method: "PATCH"', "method: 'PATCH'") if hit in app_js]
+    assert len(patch_hits) <= 1
+    if patch_hits:
+        window = app_js[max(0, patch_hits[0] - 250):patch_hits[0]]
+        assert "sessions/" in window, window
     make_card_src = app_js[app_js.index("function makeCard("):app_js.index("function statePanel(")]
     assert '"完成"' not in make_card_src
     assert '"撤销"' not in make_card_src

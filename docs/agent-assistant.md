@@ -41,6 +41,10 @@ Agent 接口由 PC 端 Rust 网关处理。兼容模式下，网关经启动参�
 - 省略 `session_id` 时沿用旧客户端流程，使用请求中的 `history`，返回 `{reply, pending}`，本轮对话不落盘。
 - 项目根目录的 `.cache/assistant-sessions.json` 在本机明文保存会话，网关串行读写并原子替换快照。附件和链接提取的正文、工具结果及 pending 预览不随会话写入文件。会话无跨设备同步，全部会话共享现有全局模型配置。确认和取消继续使用预览 ID。
 
+## Agent 页（前端）
+
+`web/` 的 Agent 页是 DSH 风格的两栏聊天界面：左栏会话列表（新建、切换、内联重命名、删除确认），右栏消息流 + 底部输入区（自动增高 textarea、Enter 发送 / Shift+Enter 换行 / 输入法组合中不误发、附件 chip）。助手消息用纯 DOM 构建的安全 Markdown 渲染（不写 `innerHTML`，外链仅 http/https）。模型配置只此一份全局设置，在页面头部齿轮弹窗里改 base URL / model / key，key 不回显。`POST /api/assistant/chat` 发送时带 `session_id`、不再传 `history`。切换会话会清掉未确认的预览卡（pending 只在内存）；确认/取消后刷新日程表与任务列表。窄屏（≤760px）侧栏收成抽屉。
+
 ## 工具与确认
 
 - `get_state`、`get_timetable`、`get_schedule`、`get_tasks` 读取固定的 worker Agent v2 端点，`get_tasks` 可按 `type` 筛选。
