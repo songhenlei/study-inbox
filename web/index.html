@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=20261217ah">
-  <link rel="stylesheet" href="timetable.css?v=20261217ah">
-  <script src="app.js?v=20261217ah" defer></script>
-  <script src="timetable.js?v=20261217ah" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261217ai">
+  <link rel="stylesheet" href="timetable.css?v=20261217ai">
+  <script src="app.js?v=20261217ai" defer></script>
+  <script src="timetable.js?v=20261217ai" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -130,6 +130,25 @@
     <symbol id="icon-settings" viewBox="0 0 24 24">
       <path d="m10 2-.5 2.4-2.1 1.2-2.3-.7-2 3.5 1.8 1.7v3.8l-1.8 1.7 2 3.5 2.3-.7 2.1 1.2L10 22h4l.5-2.4 2.1-1.2 2.3.7 2-3.5-1.8-1.7v-3.8l1.8-1.7-2-3.5-2.3.7-2.1-1.2L14 2Z"/>
       <circle cx="12" cy="12" r="3.3"/>
+    </symbol>
+    <symbol id="icon-sidebar" viewBox="0 0 24 24">
+      <rect x="3" y="4" width="18" height="16" rx="3"/>
+      <path d="M9 4v16"/>
+    </symbol>
+    <symbol id="icon-paperclip" viewBox="0 0 24 24">
+      <path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 1 1-2.8-2.8l8.5-8.5"/>
+    </symbol>
+    <symbol id="icon-send" viewBox="0 0 24 24">
+      <path d="M22 2 11 13M22 2l-7 20-4-9-9-4Z"/>
+    </symbol>
+    <symbol id="icon-edit" viewBox="0 0 24 24">
+      <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+    </symbol>
+    <symbol id="icon-trash" viewBox="0 0 24 24">
+      <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14Z"/>
+    </symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24">
+      <path d="M18 6 6 18M6 6l12 12"/>
     </symbol>
   </svg>
 
@@ -301,44 +320,90 @@
   </main>
 
   <main class="shell" id="agent-page" hidden>
-    <p class="agent-note">Agent 只通过本应用接口改数据，先预览后确认，key 只存本机。</p>
-    <section class="agent-card" aria-labelledby="agent-config-title">
-      <h2 id="agent-config-title">模型配置</h2>
-      <form id="agent-config-form">
-        <label>Base URL<input name="base_url" type="url" placeholder="https://example.com/v1" required></label>
-        <label>Model<input name="model" required></label>
-        <label>API Key<input name="key" type="password" autocomplete="off" aria-describedby="agent-key-saved"></label>
-        <span id="agent-key-saved" hidden>已保存 key（本机）</span>
-        <div class="agent-actions">
-          <button type="submit" class="primary">保存配置</button>
-          <span id="agent-config-status" role="status"></span>
+    <div class="agent-workspace" id="agent-workspace">
+      <div class="agent-drawer-backdrop" id="agent-drawer-backdrop" hidden></div>
+      <aside class="agent-sidebar" id="agent-sidebar" aria-label="Agent 会话列表">
+        <div class="agent-sidebar-top">
+          <button type="button" class="primary agent-new-btn" id="agent-new-session">
+            <svg class="nav-icon" aria-hidden="true"><use href="#icon-plus"/></svg>
+            <span>新建会话</span>
+          </button>
+          <button type="button" class="agent-icon-btn agent-drawer-close" id="agent-drawer-close" aria-label="关闭会话列表">
+            <svg class="nav-icon" aria-hidden="true"><use href="#icon-close"/></svg>
+          </button>
         </div>
-      </form>
-    </section>
-    <section class="agent-card" aria-labelledby="agent-chat-title">
-      <h2 id="agent-chat-title">对话</h2>
-      <div id="agent-messages" role="log" aria-label="对话消息"></div>
-      <section id="agent-preview" tabindex="-1" aria-labelledby="agent-preview-title" hidden>
-        <h3 id="agent-preview-title">变更预览</h3>
-        <p id="agent-summary"></p>
-        <ul id="agent-operations"></ul>
-        <div class="agent-actions">
-          <button type="button" id="agent-confirm" class="primary">确认应用</button>
-          <button type="button" id="agent-cancel" class="secondary">取消</button>
+        <div class="agent-session-list" id="agent-session-list" role="list"></div>
+        <div class="agent-session-empty" id="agent-session-empty" hidden>
+          <p>还没有会话</p>
+          <span>点「新建会话」或直接发送消息开始</span>
+        </div>
+      </aside>
+
+      <section class="agent-main" aria-label="Agent 对话">
+        <header class="agent-chat-header">
+          <div class="agent-header-left">
+            <button type="button" class="agent-icon-btn agent-sidebar-toggle" id="agent-sidebar-toggle" aria-label="展开会话列表" aria-controls="agent-sidebar" aria-expanded="false">
+              <svg class="nav-icon" aria-hidden="true"><use href="#icon-sidebar"/></svg>
+            </button>
+            <div class="agent-title-wrap" id="agent-title-wrap">
+              <button type="button" class="agent-session-title-btn" id="agent-session-title" title="点击重命名会话">新对话</button>
+              <input type="text" class="agent-title-input" id="agent-title-input" maxlength="100" aria-label="编辑会话标题" hidden>
+            </div>
+          </div>
+          <div class="agent-header-right">
+            <span class="agent-config-badge" id="agent-config-badge" data-state="loading">读取配置…</span>
+            <button type="button" class="secondary agent-settings-btn" id="agent-settings-btn" aria-label="模型设置" title="模型设置（全局唯一配置）">
+              <svg class="nav-icon" aria-hidden="true"><use href="#icon-settings"/></svg>
+              <span>设置</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="agent-messages" id="agent-messages" role="log" aria-label="对话消息" aria-live="polite"></div>
+
+        <div class="agent-composer-wrap">
+          <div class="agent-unconfigured-banner" id="agent-unconfigured-banner" hidden>
+            <span class="agent-unconfigured-text">尚未配置模型接口或 API Key，配置后即可开始对话。</span>
+            <button type="button" class="primary agent-unconfigured-btn" id="agent-open-config-inline">去配置</button>
+          </div>
+          <p class="agent-chat-status" id="agent-chat-status" role="status"></p>
+          <form class="agent-composer" id="agent-chat-form">
+            <div class="agent-file-chips" id="agent-file-chips" hidden></div>
+            <div class="agent-input-row">
+              <label class="agent-attach-btn" title="添加附件（支持 txt/md/json/csv/ics/pdf，单个 ≤ 8 MB，最多 8 个）" aria-label="添加附件">
+                <input id="agent-files" name="files" type="file" multiple accept=".txt,.md,.json,.csv,.ics,.pdf">
+                <svg class="nav-icon" aria-hidden="true"><use href="#icon-paperclip"/></svg>
+              </label>
+              <textarea id="agent-input" name="message" rows="1" placeholder="输入消息或粘贴链接（Enter 发送，Shift+Enter 换行）" aria-label="消息"></textarea>
+              <button type="submit" class="primary agent-send-btn" id="agent-send" aria-label="发送">
+                <svg class="nav-icon" aria-hidden="true"><use href="#icon-send"/></svg>
+                <span>发送</span>
+              </button>
+            </div>
+          </form>
+          <p class="agent-note">Agent 只通过本应用接口改数据，先预览后确认，key 只存本机（全局共用一份配置）。</p>
         </div>
       </section>
-      <form id="agent-chat-form">
-        <label>消息<textarea name="message" rows="3" placeholder="输入消息或粘贴链接"></textarea></label>
-        <label>附件（每个最多 8 MB）
-          <input name="files" type="file" multiple accept=".txt,.md,.json,.csv,.ics,.pdf">
-        </label>
-        <div class="agent-actions">
-          <button type="submit" class="primary">发送</button>
-          <span id="agent-chat-status" role="status"></span>
-        </div>
-      </form>
-    </section>
+    </div>
   </main>
+
+  <dialog class="tt-dialog agent-config-dialog" id="agent-config-dialog" aria-labelledby="agent-config-title">
+    <div class="dialog-heading">
+      <h2 id="agent-config-title">模型设置</h2>
+      <button type="button" class="text-button" id="agent-config-close" aria-label="关闭">关闭</button>
+    </div>
+    <p class="agent-dialog-lead">全局共用一份模型配置，API Key 仅保存在本机，不会回显。</p>
+    <form id="agent-config-form">
+      <label>Base URL<input name="base_url" type="url" placeholder="https://example.com/v1" required></label>
+      <label>Model<input name="model" placeholder="例如 deepseek-chat" required></label>
+      <label>API Key<input name="key" type="password" autocomplete="off" placeholder="输入 API Key" aria-describedby="agent-key-saved"></label>
+      <span id="agent-key-saved" hidden>已保存 key（本机）· 留空保存则保持不变</span>
+      <div class="agent-actions">
+        <button type="submit" class="primary">保存配置</button>
+        <span id="agent-config-status" role="status"></span>
+      </div>
+    </form>
+  </dialog>
 
   <dialog class="tt-dialog" id="schedule-editor" aria-labelledby="schedule-title">
     <div class="dialog-heading">

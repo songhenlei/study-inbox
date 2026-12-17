@@ -29,6 +29,9 @@ def check(browser, screenshots):
     events = [{"id": 7, "title": "晨间复习", "start_at": "2026-12-14T05:35:00",
                "end_at": "2026-12-14T06:20:00", "location": "图书馆", "note": ""}]
     config = {"configured": True, "base_url": "https://example.invalid/v1", "model": "mock", "key_saved": True}
+    sessions = []
+    session_messages = {}
+    session_counter = [0]
 
     def route_mock(route):
         request = route.request
@@ -70,13 +73,42 @@ def check(browser, screenshots):
             if method == "PUT":
                 config.update(base_url=body["base_url"], model=body["model"])
             return route.fulfill(json=config)
+        if path == "/api/assistant/sessions":
+            if method == "POST":
+                session_counter[0] += 1
+                sid = f"sess-{session_counter[0]}"
+                row = {"id": sid, "title": (body or {}).get("title") or "新对话",
+                       "created_at": 1797386400, "updated_at": 1797386400, "message_count": 0}
+                sessions.insert(0, row)
+                session_messages[sid] = []
+                return route.fulfill(status=201, json=row)
+            return route.fulfill(json={"sessions": sessions})
+        if path.startswith("/api/assistant/sessions/"):
+            sid = path.rsplit("/", 1)[1]
+            row = next((s for s in sessions if s["id"] == sid), None)
+            if not row:
+                return route.fulfill(status=404, json={"detail": "会话不存在"})
+            if method == "PATCH":
+                row["title"] = body["title"]
+                return route.fulfill(json=row)
+            if method == "DELETE":
+                sessions.remove(row)
+                session_messages.pop(sid, None)
+                return route.fulfill(json={"deleted": True})
+            return route.fulfill(json={**row, "messages": session_messages.get(sid, [])})
         if path == "/api/assistant/chat":
             if body["message"] == "错误":
                 return route.fulfill(status=422, json={"detail": {"message": "模拟配置错误"}})
-            return route.fulfill(json={"reply": "<b>已拟定</b>", "pending": {
+            sid = body.get("session_id") or "sess-1"
+            reply = "<b>已拟定</b>"
+            session_messages.setdefault(sid, []).extend([
+                {"role": "user", "content": body["message"], "created_at": 1797386401},
+                {"role": "assistant", "content": reply, "created_at": 1797386402},
+            ])
+            return route.fulfill(json={"reply": reply, "session_id": sid, "title": "日程安排", "pending": {
                 "id": "mock-plan", "summary": "添加模拟日程", "operations": [{"op": "schedule.add"}]}})
         if path in ("/api/assistant/confirm", "/api/assistant/cancel"):
-            return route.fulfill(json={"ok": True})
+            return route.fulfill(json={"ok": True, "cancelled": path.endswith("cancel")})
         return route.fulfill(json=[])
 
     page.route("**/*", route_mock)
@@ -155,32 +187,37 @@ def check(browser, screenshots):
     loc("#tt-prev").click()
 
     loc(".side-item[data-tab=agent]").click()
+    expect(loc("#agent-config-badge")).to_contain_text("mock · 已配置")
+    loc("#agent-settings-btn").click()
     expect(loc("#agent-key-saved")).to_be_visible()
     expect(loc("#agent-config-form [name=key]")).to_have_value("")
     loc("#agent-config-form [name=model]").fill("mock-new")
     loc("#agent-config-form [type=submit]").click()
     expect(loc("#agent-config-status")).to_have_text("配置已保存。")
     assert ("PUT", "/api/assistant/config", {"base_url": config["base_url"], "model": "mock-new"}) in calls
+    loc("#agent-config-close").click()
 
     chat = loc("#agent-chat-form")
     chat.locator("[name=message]").fill("读取 https://example.invalid/info")
     chat.locator("[name=files]").set_input_files(
         {"name": "notes.txt", "mimeType": "text/plain", "buffer": b"mock notes"})
     chat.locator("[type=submit]").click()
-    expect(loc("#agent-preview")).to_be_visible()
+    preview_card = loc(".agent-preview-card").last
+    expect(preview_card).to_be_visible()
     expect(loc("#agent-messages")).to_contain_text("<b>已拟定</b>")
     expect(loc("#agent-messages b")).to_have_count(0)
     assert ("POST", "/api/assistant/chat", {"message": "读取 https://example.invalid/info",
-            "files": [{"name": "notes.txt", "content_base64": "bW9jayBub3Rlcw=="}], "history": []}) in calls
+            "session_id": "sess-1",
+            "files": [{"name": "notes.txt", "content_base64": "bW9jayBub3Rlcw=="}]}) in calls
     assert not any(method == "POST" and path == "/api/assistant/confirm" for method, path, _ in calls)
     if screenshots:
         page.screenshot(path=screenshots / "agent-preview.png")
-    loc("#agent-confirm").click()
+    preview_card.locator(".agent-confirm-btn").click()
     expect(loc("#agent-chat-status")).to_have_text("变更已应用。")
     assert ("POST", "/api/assistant/confirm", {"id": "mock-plan"}) in calls
     chat.locator("[name=message]").fill("再试一次")
     chat.locator("[type=submit]").click()
-    loc("#agent-cancel").click()
+    loc(".agent-preview-card").last.locator(".agent-cancel-btn").click()
     expect(loc("#agent-chat-status")).to_have_text("已取消变更。")
     assert ("POST", "/api/assistant/cancel", {"id": "mock-plan"}) in calls
     chat.locator("[name=message]").fill("错误")
@@ -209,6 +246,7 @@ if __name__ == "__main__":
     html = (WEB / "index.html").read_text(encoding="utf-8")
     versions = re.findall(r'\?v=([^"]+)', html)
     assert len(versions) == 4 and len(set(versions)) == 1
+    assert html.count("?v=20261217ai") == html.count("?v=") == 4
     assert "课表" not in "".join((WEB / filename).read_text(encoding="utf-8")
                                for filename in ["index.html", "app.js", "timetable.js"])
     from html.parser import HTMLParser
@@ -229,8 +267,9 @@ if __name__ == "__main__":
     for selector in re.findall(r'\$\("#((?:agent|schedule|tt)-[\w-]+)"\)', app + timetable):
         assert selector in page_ids.ids, selector
     assert 'reasons.has("schedule")' in app and "timetable.refreshSchedule()" in app
-    assert "content_base64" in app and '"POST", data: { id: pending.id }' in app
-    assert 'id="agent-preview" tabindex="-1" aria-labelledby="agent-preview-title" hidden' in html
+    assert "content_base64" in app and '"POST", data: { id: plan.id }' in app
+    assert 'id="agent-config-dialog"' in html
+    assert 'id="agent-session-list"' in html
     assert 'name="key" type="password"' in html
     assert 'multiple accept=".txt,.md,.json,.csv,.ics,.pdf"' in html
     print("Schedule + Agent static contracts OK")
