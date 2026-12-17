@@ -112,11 +112,12 @@ fn openai_chat_executes_whitelist_and_keeps_last_successful_dry_run() {
             assert_eq!(header(&req, "Authorization"), Some("Bearer synthetic-test-key"));
             let data: Value = serde_json::from_reader(req.as_reader()).unwrap();
             assert_eq!(data["tool_choice"], "auto");
-            assert_eq!(data["tools"].as_array().unwrap().len(), 6);
+            assert_eq!(data["tools"].as_array().unwrap().len(), 7);
+            assert!(data.get("reasoning_effort").is_none());
             assert!(!data.to_string().contains(KEY));
             let message = if round == 0 {
                 json!({"content":null,"tool_calls":[
-                    tool_call("call_1","get_tasks",json!({"type":"exam&extra=true"})),
+                    tool_call("call_1","get_tasks",json!({"type":"exam&extra=true","include_ignored":true})),
                     tool_call("call_2","propose_schedule_ops",json!({"operations":[operation()]})),
                     tool_call("call_3","propose_schedule_ops",json!({"operations":[{"op":"schedule.delete","id":456}]})),
                     tool_call("call_4","propose_schedule_ops",json!({"operations":[{"op":"timetable.clear"}]})),
@@ -140,7 +141,7 @@ fn openai_chat_executes_whitelist_and_keeps_last_successful_dry_run() {
     let mock = |path: &str, body: Option<&Value>| {
         calls.borrow_mut().push(path.to_owned());
         match path {
-            "/tasks?type=exam%26extra%3Dtrue" => Ok(json!({"revision":7,"tasks":[]})),
+            "/tasks?type=exam%26extra%3Dtrue&include_ignored=true" => Ok(json!({"revision":7,"tasks":[]})),
             "/apply" => {
                 let body = body.unwrap();
                 assert_eq!(body["dry_run"], true);
@@ -153,8 +154,145 @@ fn openai_chat_executes_whitelist_and_keeps_last_successful_dry_run() {
     let result = assistant.chat(&json!({"message":"规划日程"}), &mock, "").unwrap();
     assert!(!result["reply"].as_str().unwrap().contains(KEY));
     assert_eq!(result["pending"]["operations"][0]["id"], 456);
-    assert_eq!(*calls.borrow(), ["/tasks?type=exam%26extra%3Dtrue", "/apply", "/apply"]);
+    assert_eq!(*calls.borrow(), ["/tasks?type=exam%26extra%3Dtrue&include_ignored=true", "/apply", "/apply"]);
     thread.join().unwrap();
+}
+
+#[test]
+fn task_tool_schema_matches_allowed_worker_operations() {
+    let tools = tool_definitions();
+    let task = tools.as_array().unwrap().iter()
+        .find(|tool| tool["function"]["name"] == "propose_task_ops").unwrap();
+    let schema = &task["function"]["parameters"];
+    assert_eq!(schema["required"], json!(["operations"]));
+    let variants = schema["properties"]["operations"]["items"]["oneOf"].as_array().unwrap();
+    assert_eq!(variants.len(), 5);
+    for (variant, (op, required)) in variants.iter().zip([
+        ("task.add", &["op", "entry"][..]),
+        ("task.update", &["op", "id", "fields"][..]),
+        ("task.delete", &["op", "id"][..]),
+        ("task.ignore", &["op", "id"][..]),
+        ("task.unignore", &["op", "id"][..]),
+    ]) {
+        assert_eq!(variant["properties"]["op"]["enum"], json!([op]));
+        assert_eq!(variant["required"], json!(required));
+        assert_eq!(variant["additionalProperties"], false);
+    }
+    let entry = &variants[0]["properties"]["entry"];
+    assert_eq!(entry["required"], json!(["title", "type"]));
+    assert_eq!(entry["properties"]["type"]["enum"], json!(["homework", "exam", "course", "notice"]));
+    let writable = ["course", "due_at", "due_date_hint", "start_at", "status", "title", "type", "url", "url_kind"];
+    assert_eq!(entry["properties"].as_object().unwrap().keys().collect::<Vec<_>>(), writable);
+    assert_eq!(variants[1]["properties"]["fields"]["properties"], entry["properties"]);
+}
+
+#[test]
+fn deepseek_provider_detection_uses_model_prefix_or_exact_api_host() {
+    for (base, model, expected) in [
+        ("http://127.0.0.1:1/v1", "DeepSeek-flash", true),
+        ("https://api.deepseek.com/v1", "flash-alias", true),
+        ("https://example.invalid/api.deepseek.com", "other", false),
+        ("https://api.deepseek.com.example.invalid/v1", "other", false),
+    ] {
+        let mut settings = config_at(base);
+        settings["model"] = json!(model);
+        let config = Config::from_json(&settings, String::new()).unwrap();
+        assert_eq!(Provider::new(&config).unwrap().deepseek, expected);
+    }
+}
+
+#[test]
+fn deepseek_task_add_previews_then_confirms_through_worker_v2() {
+    let model = tiny();
+    let worker = tiny();
+    let gateway_server = tiny();
+    let temp = tempfile::tempdir().unwrap();
+    let assistant = Assistant::new(temp.path().to_owned());
+    let mut settings = config_at(&format!("http://{}/v1", model.server_addr()));
+    settings["model"] = json!("deepseek-flash");
+    assistant.save_config(&settings).unwrap();
+    let db = temp.path().join("unused.sqlite3");
+    let port = worker.server_addr().to_ip().unwrap().port();
+    let gateway = crate::Gateway {
+        web: temp.path().to_owned(), db: db.clone(), store: Mutex::new(None),
+        worker: Some(Worker::new(temp.path().to_owned(), db.clone(), port, false, false)),
+        assistant, native: false, demo: false, events: Arc::new(crate::events::Events::default()),
+    };
+    let base = format!("http://{}/api/assistant", gateway_server.server_addr());
+    let gateway_thread = thread::spawn(move || {
+        for _ in 0..3 {
+            gateway.serve(gateway_server.recv_timeout(Duration::from_secs(5)).unwrap().unwrap()).unwrap();
+        }
+    });
+
+    let operations = json!([{"op":"task.add","entry":{"title":"习题 3","type":"homework",
+        "course":"高数","due_date_hint":"2026-12-20"}}]);
+    let bad_fields = json!([{"op":"task.update","id":"missing","fields":{"status":"invalid"}}]);
+    let detail = json!({"code":"validation_error","message":"status 无效","index":0,"field":"status"});
+    let worker_ops = operations.clone();
+    let worker_bad_fields = bad_fields.clone();
+    let worker_detail = detail.clone();
+    let worker_thread = thread::spawn(move || {
+        for (body, status, result) in [
+            (json!({"dry_run":true,"operations":worker_ops,"expected_revision":null}), 200,
+                json!({"ok":true,"dry_run":true,"revision":7,"previous_revision":7})),
+            (json!({"dry_run":true,"operations":worker_bad_fields,"expected_revision":7}), 422,
+                json!({"detail":worker_detail})),
+            (json!({"dry_run":false,"operations":worker_ops,"expected_revision":7}), 200,
+                json!({"ok":true,"dry_run":false,"revision":8})),
+        ] {
+            let health = worker.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(health.url(), "/api/health");
+            health.respond(Response::from_string(r#"{"ok":true}"#)
+                .with_header(field("X-Study-Inbox-Worker", "1"))).unwrap();
+            let mut req = worker.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(req.url(), "/api/agent/v2/apply");
+            assert_eq!(req.method(), &Method::Post);
+            assert_eq!(serde_json::from_reader::<_, Value>(req.as_reader()).unwrap(), body);
+            respond(req, status, result);
+        }
+    });
+    let model_ops = operations.clone();
+    let model_thread = thread::spawn(move || {
+        for round in 0..2 {
+            let mut req = model.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(req.url(), "/v1/chat/completions");
+            let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
+            assert_eq!(body["reasoning_effort"], "low");
+            let message = if round == 0 {
+                json!({"content":null,"reasoning_content":"选择任务工具","tool_calls":[
+                    tool_call("add","propose_task_ops",json!({"operations":model_ops})),
+                    tool_call("invalid_fields","propose_task_ops",json!({"operations":bad_fields})),
+                    tool_call("foreign_op","propose_task_ops",json!({"operations":[{"op":"schedule.delete","id":1}]}))
+                ]})
+            } else {
+                let messages = body["messages"].as_array().unwrap();
+                assert_eq!(messages[2]["reasoning_content"], "选择任务工具");
+                let validation: Value = serde_json::from_str(messages[4]["content"].as_str().unwrap()).unwrap();
+                assert_eq!(validation, json!({"ok":false,"status":422,"detail":detail}));
+                let rejected: Value = serde_json::from_str(messages[5]["content"].as_str().unwrap()).unwrap();
+                assert_eq!(rejected["status"], 422);
+                assert!(rejected["detail"].as_str().unwrap().contains("白名单"));
+                json!({"content":"已预览作业，请确认。"})
+            };
+            respond(req, 200, json!({"choices":[{"message":message}]}));
+        }
+    });
+
+    let client = input::client(Duration::from_secs(5)).build().unwrap();
+    let result = response_json(client.post(format!("{base}/chat")).json(&json!({"message":"添加高数习题 3"})), 200);
+    assert_eq!(result["reply"], "已预览作业，请确认。");
+    let pending = &result["pending"];
+    assert_eq!(pending["operations"], operations);
+    assert_eq!(pending["summary"], "预览 1 条任务操作，需确认后应用");
+    assert_eq!(pending["id"].as_str().unwrap().len(), 32);
+    let confirm = || client.post(format!("{base}/confirm")).json(&json!({"id":pending["id"]}));
+    assert_eq!(response_json(confirm(), 200), json!({"ok":true,"revision":8}));
+    response_json(confirm(), 404);
+    gateway_thread.join().unwrap();
+    worker_thread.join().unwrap();
+    model_thread.join().unwrap();
+    assert!(!db.exists());
 }
 
 #[test]
