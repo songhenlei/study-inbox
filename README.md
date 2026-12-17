@@ -55,7 +55,9 @@ start.cmd
 面向本机或授权远程 LLM / CLI Agent 提供：
 - `/api/agent/v1`（课表与课程编辑，保持兼容）：见 [`docs/agent-api.md`](docs/agent-api.md)；
 - `/api/agent/v2`（全量接口：课表/课程/作业与考试任务/忽略与课表指纹/永久屏蔽/学期设置；默认 `dry_run` 预演、跨资源单事务原子写入、持久化 `revision` 乐观锁与非回环 Token 鉴权；成绩/网课进度/凭据严格只读）：见 [`docs/agent-api-v2.md`](docs/agent-api-v2.md)；
-- 命令行工具 [`scripts/study-inbox-agent.py`](scripts/study-inbox-agent.py) 与 Skill 草案 [`docs/skills/study-inbox-editor/SKILL.md`](docs/skills/study-inbox-editor/SKILL.md)。
+- 命令行工具 [`scripts/study-inbox-agent.py`](scripts/study-inbox-agent.py) 与 Skill [`docs/skills/study-inbox-editor/SKILL.md`](docs/skills/study-inbox-editor/SKILL.md)（已装到本机 skills）。
+
+手机↔电脑任务同步（Android **B** 方案）见 [`docs/device-sync.md`](docs/device-sync.md) 与规格 [`docs/android-local-sync.md`](docs/android-local-sync.md)；Android 端 B 版正在并行开发（App 内登录/手机适配器/本地库）。
 
 ## 手动启动（开发用）
 
