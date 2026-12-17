@@ -89,11 +89,21 @@ object PlatformCatalog {
     fun sessionReady(platform: String, url: String, cookieHeader: String): Boolean {
         val spec = get(platform) ?: return false
         if (cookieHeaderHas(cookieHeader, spec.cookieNames)) return true
-        if (spec.homePrefix.isNotEmpty() && url.startsWith(spec.homePrefix)) return true
+        // homePrefix 是站点根（如 https://www.yiban.cn/）时会盖住 /login。登录页本身不算成功。
+        if (homeReached(spec.homePrefix, url)) return true
         if (platform == "yiban" && (url.startsWith("https://www.yooc.me/group/") || url.startsWith("https://www.yooc.me/dashboard"))) {
             return true
         }
         return false
+    }
+
+    /** 停在 home 前缀上，且路径不是 `/login`、`/login?...`、`/login#...`、`/login/`。 */
+    private fun homeReached(homePrefix: String, url: String): Boolean {
+        if (homePrefix.isEmpty() || !url.startsWith(homePrefix)) return false
+        val rest = url.substring(homePrefix.length)
+        if (rest.isEmpty() || rest.startsWith("?") || rest.startsWith("#")) return true
+        val path = rest.substringBefore('?').substringBefore('#')
+        return path != "login" && path != "/login" && !path.startsWith("login/") && !path.startsWith("/login/")
     }
 
     fun cookieHeaderHas(header: String, names: Set<String>): Boolean {
