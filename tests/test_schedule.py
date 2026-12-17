@@ -187,7 +187,7 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(app, 'store', store)
     monkeypatch.setattr(app, 'ROOT', tmp_path)
     monkeypatch.setattr(app, 'sync_state', {})
-    with TestClient(app.app, base_url='http://127.0.0.1:8788') as client:
+    with TestClient(app.app, base_url='http://127.0.0.1:8788', client=('127.0.0.1', 12345)) as client:
         yield client, store
 
 

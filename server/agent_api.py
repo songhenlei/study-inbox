@@ -123,11 +123,11 @@ def _require_agent_write_auth(request: Request, root: Path) -> None:
             401,
             detail={
                 'code': 'unauthorized',
-                'message': f'非本机回环写请求需要提供 {TOKEN_HEADER} 或 Authorization: Bearer <token>',
+                'message': f'非本机回环请求需要提供 {TOKEN_HEADER} 或 Authorization: Bearer <token>',
             },
         )
     expected = _resolve_agent_token(root)
-    if not secrets.compare_digest(provided, expected):
+    if not secrets.compare_digest(provided.encode('utf-8'), expected.encode('utf-8')):
         raise HTTPException(
             403,
             detail={
