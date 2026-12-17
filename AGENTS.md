@@ -17,7 +17,7 @@
 | 后端/接口 | `server/**`、`core/**`、`adapters/**`、`docs/agent-api*.md`、`docs/agent-assistant.md`、`docs/device-sync.md` |
 | 共享文档 | `docs/进展.md`（只追加）、`docs/并行工作.md`、`docs/decisions.md`、`docs/README.md` |
 
-状态表和规则以 [docs/并行工作.md](docs/并行工作.md) 为准，本文件只重复硬规则。当前测试：Python 428 passed, 1 skipped；Rust 66；Android core 57 + app 4；UI 检查 `check_grades_ui.cjs` / `check_schedule_ui.py` / `check_agent_chat_ui.py` 通过。iOS 原生 v3 已由 GitHub Actions 编译并通过 25 项 XCTest（run `50021659712`；IPA 在 `%USERPROFILE%\Downloads\StudyInbox-v3-unsigned.ipa`）；v3 真机待用户复验；workflow 在分支 `work/ios/20261217-ci`（PAT 已加 workflow，12-20 到期）；Android v3 已合 main（APK `%USERPROFILE%\Downloads\StudyInbox-Android-v3.apk`），真机用户明确忽略。
+状态表和规则以 [docs/并行工作.md](docs/并行工作.md) 为准，本文件只重复硬规则。当前测试：Python 431 passed, 1 skipped（428 基线 + 3 项回归，2026-12-17 20:5x 复跑）；Rust 66；Android core 57 + app 4；UI 检查 `check_grades_ui.cjs` / `check_schedule_ui.py` / `check_agent_chat_ui.py` 通过。iOS 原生 v3 已由 GitHub Actions 编译并通过 25 项 XCTest（run `50021659712`；IPA 在 `下载目录\StudyInbox-v3-unsigned.ipa`）；v3 真机待用户复验；workflow 在分支 `work/ios/20261217-ci`（PAT 已加 workflow，12-20 到期）；Android v3 已合 main（APK `下载目录\StudyInbox-Android-v3.apk`），真机用户明确忽略。
 
 ## 硬规则
 
@@ -33,7 +33,7 @@
 ## 常用命令
 
 ```powershell
-cd <repo>
+cd <仓库根>
 New-Item -ItemType Directory -Force -Path .cache\tmp\pt | Out-Null
 $env:TEMP = (Join-Path (Get-Location) '.cache\tmp\pt'); $env:TMP = $env:TEMP
 .\.venv\Scripts\python.exe -m pytest tests -q -p no:cacheprovider --basetemp=.cache\tmp\pt\run `
@@ -42,4 +42,4 @@ $env:TEMP = (Join-Path (Get-Location) '.cache\tmp\pt'); $env:TMP = $env:TEMP
 
 - 端口：`8789` 网关、`8790` Python worker、`8791` demo、`8792` 手机预览临时实例、`8788` 旧开发端口。
 - Android 构建/测试用 `android/` 自己的工具链，结果写 `docs/android-*.md`。
-- 本机临时任务单/日志放 `<repo-external-tmp>\`，不要放进仓库。
+- 本机临时任务单/日志放 `<仓库外临时目录>\`，不要放进仓库。

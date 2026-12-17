@@ -86,7 +86,7 @@ python -m venv .venv
 3. iPhone 用 Safari 打开该地址，可用「添加到主屏幕」。安卓可安装 `android/README.md` 里的原生客户端（B 版：手机自己登录平台/本地库；可选填 `http://<电脑 IP>:8789` 做手机↔电脑同步）。
 4. 电脑和手机在同一个 Tailscale 账号下时，若本机能跑通 `tailscale ip -4`，窗口会多打一行 Tailscale 地址。
 
-手机端可以看作业、考试、网课、日程表、成绩、已忽略，并做忽略、删除和手动导入。登录按钮在远程页面上不可用。点开原平台链接会在手机浏览器打开，不带电脑上的 cookie。「全部同步」打的是电脑上的服务。用完执行 `stop.cmd`。公网来源的写请求会被拒绝，但同一局域网里的设备能读到本机数据。iOS 网页端的真机验收清单和 PWA 待办见 [`docs/ios-web.md`](docs/ios-web.md)（**尚未在真机 Safari 验收**）。
+手机端可以看作业、考试、网课、日程表、成绩、已忽略，并做忽略、删除和手动导入。登录按钮在远程页面上不可用。点开原平台链接会在手机浏览器打开，不带电脑上的 cookie。「全部同步」打的是电脑上的服务。用完执行 `stop.cmd`。公网来源的写请求会被拒绝；同一局域网里的设备能读到本机数据。**写请求鉴权**：浏览器从合法同源页面发起的写请求（带 `Origin`）可用；不带 `Origin` 的写请求（原生客户端、脚本、`curl`）必须携带 `X-Study-Inbox-Agent-Token` 或 `Authorization: Bearer <token>`（token 优先取 `STUDY_INBOX_AGENT_TOKEN`，否则 `.cache/agent-token`），只有本机回环来源免 token。iOS 网页端的真机验收清单和 PWA 待办见 [`docs/ios-web.md`](docs/ios-web.md)（**尚未在真机 Safari 验收**）。
 
 ## 无真实账号的演示
 
@@ -144,4 +144,4 @@ samples/      合成样例（不含真实数据）
 
 ## 测试
 
-2026-12-17 17:3x 主会话复核全量 `pytest tests -q` 为 `428 passed, 1 skipped`（见 `docs/进展.md`；合入 EW/EX 后；Rust 66 项；Android core 57 + app 4；iOS 25 项 XCTest 已由 GitHub Actions 编译并全过）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)；另有 Rust `cargo test` 55 项、Android `:core:test` 43 + `:app:testDebugUnitTest` 4 项通过。
+2026-12-17 17:3x 主会话复核全量 `pytest tests -q` 为 `428 passed, 1 skipped`（通报数；此后新增 3 项回归为 `431 passed, 1 skipped`，见 `docs/进展.md` 顶部；合入 EW/EX 后；Rust 66 项；Android core 57 + app 4；iOS 25 项 XCTest 已由 GitHub Actions 编译并全过）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)；另有 Rust `cargo test` 66 项、Android `:core:test` 57 + `:app:testDebugUnitTest` 4 项通过。

@@ -153,11 +153,14 @@ app = FastAPI()
 
 
 def _is_mobile_write(method: str, path: str) -> bool:
-    return (
-        (method == 'POST' and path in {'/api/ignore', '/api/schedule'})
-        or (method == 'DELETE' and path == '/api/ignore')
-        or (method in {'PATCH', 'DELETE'} and path.startswith('/api/schedule/'))
-    )
+    """是否属于需要 Agent 写鉴权的「写请求」。
+
+    纯计算、不落库的 POST（`/api/agent/v2/tasks/parse`）沿用只读策略，不走 Token；
+    其余所有写方法（POST/PUT/PATCH/DELETE）都要求写鉴权。
+    """
+    if method in {'POST', 'PUT', 'PATCH', 'DELETE'} and path == '/api/agent/v2/tasks/parse':
+        return False
+    return True
 
 
 @app.middleware('http')
@@ -170,13 +173,19 @@ async def require_local_browser_origin(request: Request, call_next):
         if origin is not None:
             if not is_allowed_origin(origin, request.url, lan_mode=is_lan_mode()):
                 return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
-        elif request.headers.get('sec-fetch-site') not in {None, 'same-origin', 'none'}:
-            return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
-        elif _is_mobile_write(request.method, path.rstrip('/')):
-            try:
-                await run_in_threadpool(_require_agent_write_auth, request, ROOT)
-            except HTTPException as exc:
-                return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
+        else:
+            site = request.headers.get('sec-fetch-site')
+            if site not in {None, 'same-origin', 'none'}:
+                return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
+            elif _is_mobile_write(request.method, path.rstrip('/')):
+                # 没有 Origin、也不是浏览器同源页面的写请求（原生客户端、脚本、curl）
+                # 一律按 Agent 写鉴权处理：非回环 peer / 非回环 Host / 非回环转发头
+                # 都要求 Agent Token（回环且 Host 回环时免 token），与 Agent v1/v2、
+                # 设备同步的鉴权口径一致。
+                try:
+                    await run_in_threadpool(_require_agent_write_auth, request, ROOT)
+                except HTTPException as exc:
+                    return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
     response = await call_next(request)
     if DEMO_MODE and path.startswith('/api/'):
         response.headers['X-Study-Inbox-Demo'] = '1'
@@ -892,7 +901,12 @@ class OpenInput(BaseModel):
 
 @app.post('/api/open')
 def open_in_app_browser(body: OpenInput):
-    """用带登录态的独立浏览器打开链接，避免每次都重新扫码。"""
+    """用带登录态的独立浏览器打开链接，避免每次都重新扫码。
+
+    启动后短暂观察子进程：若立刻以非零码退出（缺 cookie、缺 msedge、缺 playwright
+    等），返回 502 并带上 stderr 末尾，让前端回退到系统默认浏览器打开，
+    而不是静默失败。
+    """
     if body.platform not in ADAPTERS:
         raise HTTPException(404, f'unknown platform: {body.platform}')
     host = (urlparse(body.url).hostname or '').lower()
@@ -901,19 +915,39 @@ def open_in_app_browser(body: OpenInput):
         'yiban': ('yooc.me', 'yiban.cn'),
         'mooc': ('icourse163.org',),
         'yuketang': ('yuketang.cn',),
-        'jw': ('jwglxt.zstu.edu.cn', 'sso.zstu.edu.cn'),
+        'jw': ('jwglxt.zstu.edu.cn', 'sso.zstu.edu.cn', 's.zstu.edu.cn'),
     }.get(body.platform, ())
     if not any(host == h or host.endswith('.' + h) for h in allowed):
         raise HTTPException(400, '链接与平台不匹配')
+    cookie_path = ROOT / ADAPTERS[body.platform]['cookies']
+    if not cookie_path.is_file():
+        raise HTTPException(409, '尚未登录该平台，请先在「设置」里完成登录')
     tmp = ROOT / '.cache' / 'tmp'
     tmp.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env['TMP'] = env['TEMP'] = str(tmp)
-    subprocess.Popen(
-        [sys.executable, str(ROOT / 'adapters' / 'open.py'), '--platform', body.platform, '--url', body.url],
-        cwd=str(ROOT), env=env,
-    )
-    return {'started': True}
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, str(ROOT / 'adapters' / 'open.py'), '--platform', body.platform, '--url', body.url],
+            cwd=str(ROOT), env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            encoding='utf-8', errors='replace',
+        )
+    except OSError as exc:
+        raise HTTPException(502, f'无法启动浏览器进程：{exc}') from None
+    try:
+        code = proc.wait(timeout=0.8)
+    except subprocess.TimeoutExpired:
+        code = None
+    if code is not None and code != 0:
+        detail = ''
+        try:
+            detail = (proc.stderr.read() or '').strip().splitlines()[-1:]
+            detail = detail[0] if detail else ''
+        except Exception:
+            detail = ''
+        raise HTTPException(502, f'浏览器窗口没能打开（退出码 {code}）' + (f'：{detail}' if detail else ''))
+    return {'started': True, 'platform': body.platform}
 
 
 @app.post('/api/login/{platform}')

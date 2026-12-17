@@ -26,7 +26,7 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(app, 'store', Store(tmp_path / 'api.db'))
     monkeypatch.setattr(app, 'ROOT', tmp_path)
     monkeypatch.delenv('STUDY_INBOX_COOKIES', raising=False)
-    with TestClient(app.app, base_url="http://127.0.0.1:8788") as client:
+    with TestClient(app.app, base_url="http://127.0.0.1:8788", client=("127.0.0.1", 50000)) as client:
         yield client, app
 
 

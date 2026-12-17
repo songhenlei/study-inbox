@@ -60,7 +60,7 @@
 - 正式快照的 Python 启动清理前后均为 95 条任务。合成库有 10 条，Python 启动后剩 8 条，Rust 只在读取时排除同两条，副本主文件哈希保持一致。另覆盖忽略与永久删除、异常成绩、损坏的网课 JSON、有效与无效平台计数、全角单双周及未来学期。
 - 两端 `/web/` 和现有 6 个静态文件均与磁盘内容逐字节一致。首页 `no-cache`、版本化 JS/CSS 缓存、路径越界拦截、错误 Host 和跨域响应头均通过检查。
 - 使用无头 Edge 访问 Rust 临时服务，浏览器只放行该地址的 GET。作业、考试、网课、课表和成绩均渲染出数据，没有未捕获的页面脚本错误。实测 `/api/adapters`、`/api/ignore`、`/api/events` 返回 404，平台连接状态、忽略列表与实时刷新不可用。原版页面仍显示部分操作入口。
-- `cargo build --release` 成功，`cargo test --release --locked` 通过 5 项。现有 `pytest -q tests` 两次均为 **280 通过**（9.71 s、11.37 s），各有 1 条 Starlette TestClient 弃用警告。直接从根目录自动收集时，既有 `pytest-of-<user>` 目录报 `PermissionError: [WinError 5]`，改为指定 `tests/` 运行完整套件。现有 Rust 工具链缺少 `cargo-fmt.exe` 和 `cargo-clippy.exe`，未安装组件，未完成这两项附加检查。
+- `cargo build --release` 成功，`cargo test --release --locked` 通过 5 项。现有 `pytest -q tests` 两次均为 **280 通过**（9.71 s、11.37 s），各有 1 条 Starlette TestClient 弃用警告。直接从根目录自动收集时，既有 `pytest-of-<用户>` 目录报 `PermissionError: [WinError 5]`，改为指定 `tests/` 运行完整套件。现有 Rust 工具链缺少 `cargo-fmt.exe` 和 `cargo-clippy.exe`，未安装组件，未完成这两项附加检查。
 
 ## 缺口和投入
 
@@ -81,10 +81,10 @@
 在项目根目录的 PowerShell 中设置当前会话，复用现有工具链和可写临时目录。
 
 ```powershell
-$env:RUSTUP_HOME = '<rust-toolchain>\rustup'
-$env:CARGO_HOME = '<rust-toolchain>\cargo'
+$env:RUSTUP_HOME = '<rust工具链目录>\rustup'
+$env:CARGO_HOME = '<rust工具链目录>\cargo'
 $env:Path = "$env:CARGO_HOME\bin;$env:Path"
-$env:TMP = '<repo>\.cache\tmp'
+$env:TMP = '<仓库根>\.cache\tmp'
 $env:TEMP = $env:TMP
 $env:HTTPS_PROXY = 'http://127.0.0.1:7897'
 $env:HTTP_PROXY = $env:HTTPS_PROXY

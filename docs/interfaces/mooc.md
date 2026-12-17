@@ -12,7 +12,7 @@
 - 登录方式：App 扫码 / 微信扫码，登录态保存在 `.cache/mooc-cookies.json`。
 - **鉴权 Cookie**：App 扫码登录后可能不含 `P_INFO`，实际有效鉴权票据为 **`STUDY_SESS` / `STUDY_INFO`**（`NTESSTUDYSI` 为匿名会话与 CSRF Key，不可单独作为登录判据）。
 - **页面判据**：首页 `https://www.icourse163.org/` 不出现「登录 | 注册」，且 `mocMemberFollowBean.userInfo.rpc` 返回非 `null`；若出现「登录 | 注册」或返回 `null`，适配器输出 `NEEDS_REAUTH` 并以退出码 `2` 退出。
-- **2026-12-16 复查**：`.cache/` 各 profile 中无 MOOC 会话；此前 `<repo-external-tmp>\mooc-cookies.json`（2026-12-14 导出）已在服务端过期（首页显示「登录 | 注册」，`userInfo.rpc` 返回 `null`，`/learn/ZSTU-1002603073` 跳回课程详情页），需用户重新扫码。
+- **2026-12-16 复查**：`.cache/` 各 profile 中无 MOOC 会话；此前 `<仓库外临时目录>\mooc-cookies.json`（2026-12-14 导出）已在服务端过期（首页显示「登录 | 注册」，`userInfo.rpc` 返回 `null`，`/learn/ZSTU-1002603073` 跳回课程详情页），需用户重新扫码。
 
 ## 2. 课程入口与发现
 
@@ -53,7 +53,7 @@
 python adapters/login.py --platform mooc
 
 # 2. 手动测试同步输出
-python adapters/mooc.py --cookies .cache/mooc-cookies.json --out <repo-external-tmp>\mooc-out.json
+python adapters/mooc.py --cookies .cache/mooc-cookies.json --out <仓库外临时目录>\mooc-out.json
 
 # 3. 经本地服务同步
 curl.exe -X POST -H "Origin: http://127.0.0.1:8789" http://127.0.0.1:8789/api/sync/mooc

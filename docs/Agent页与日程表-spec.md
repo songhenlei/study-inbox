@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS schedule_events (
 
 ## 3. Rust Agent 后端（worktree：rust-agent）
 
-只改 `rust-core/**`（+ 需要时 `docs/` 下新建 `docs/agent-assistant.md`）。`Cargo.toml/Cargo.lock` 可加依赖；需要 HTTPS 客户端（OpenAI 兼容是 https）。可选 `ureq`(rustls) / `reqwest`(blocking+rustls) 或 Windows WinHTTP（windows-sys 加 `Win32_Networking_WinHttp` 特性，系统栈）；选能**离线/可拉取并构建成功**的，报告写清理由。工具链：`<rust-toolchain>\cargo\bin`（cargo.exe），`RUSTUP_HOME=<rust-toolchain>\rustup`、`CARGO_HOME=<rust-toolchain>\cargo`，`TMP/TEMP` 指可写目录。构建 `cargo build --release --locked`（如新增依赖需先更新 lock 并确保 `--locked` 通过）。
+只改 `rust-core/**`（+ 需要时 `docs/` 下新建 `docs/agent-assistant.md`）。`Cargo.toml/Cargo.lock` 可加依赖；需要 HTTPS 客户端（OpenAI 兼容是 https）。可选 `ureq`(rustls) / `reqwest`(blocking+rustls) 或 Windows WinHTTP（windows-sys 加 `Win32_Networking_WinHttp` 特性，系统栈）；选能**离线/可拉取并构建成功**的，报告写清理由。工具链：`<rust工具链目录>\cargo\bin`（cargo.exe），`RUSTUP_HOME=<rust工具链目录>\rustup`、`CARGO_HOME=<rust工具链目录>\cargo`，`TMP/TEMP` 指可写目录。构建 `cargo build --release --locked`（如新增依赖需先更新 lock 并确保 `--locked` 通过）。
 
 ### 3.1 路由（网关自己的 HTTP 服务，在代理 `/api/*` 到 Python worker 之前处理）
 
@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS schedule_events (
 ### 3.4 测试与交付
 - `cargo test`：config 读写（不回显 key）、文件文本/PDF 提取、URL 提取与 SSRF 拒绝、OpenAI 响应/工具调用解析（可用本地 mock `tiny_http` 服务；provider 允许 http://127.0.0.1 用于测试）、pending/confirm/cancel 逻辑（mock worker 或可注入）、写保护。
 - 构建：`cargo test` + `cargo build --release --locked` 通过；把新 `rust-core/bin/study-inbox-gateway.exe`（以及如需要 `study-inbox-app.exe`）替换为本次构建产物（这些是入库文件；报告写字节数/SHA256）。确保未配置 key 时既有功能/健康检查不受影响。
-- 报告：`<repo-external-tmp>\rust-agent\报告.md`（允许覆盖）+ `work.log`；写 commit、改动文件、测试结果、构建大小、未做项。
+- 报告：`<仓库外临时目录>\rust-agent\报告.md`（允许覆盖）+ `work.log`；写 commit、改动文件、测试结果、构建大小、未做项。
 
 ## 4. 并行规则
 - 三个 worktree 各自只改自己目录（见上）；不改 spec 文档；不 merge/push；各自分支提交并报告 commit。

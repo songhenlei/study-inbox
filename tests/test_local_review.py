@@ -30,7 +30,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("STUDY_INBOX_DB", str(db_path))
     module = importlib.import_module("server.app")
     monkeypatch.setattr(module, "store", Store(db_path))
-    with TestClient(module.app, base_url=ORIGIN) as client:
+    with TestClient(module.app, base_url=ORIGIN, client=("127.0.0.1", 50000)) as client:
         yield client
 
 

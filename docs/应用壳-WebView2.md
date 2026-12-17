@@ -37,7 +37,7 @@
 
 ## 启动器与启动上下文（2026-12-16）
 
-- 桌面快捷方式的目标是 `C:\Windows\System32\wscript.exe`，参数 `//B //Nologo "<repo>\start-app.vbs"`；`start-app.vbs` 用隐藏 `cmd.exe /d /c "<app exe>"` 拉起应用。**不要**改回 Explorer 直接 ShellExecute 未签名 exe，否则会触发 SmartScreen /「打开文件 - 安全警告（无法验证发布者）」。
+- 桌面快捷方式的目标是 `C:\Windows\System32\wscript.exe`，参数 `//B //Nologo "<仓库根>\start-app.vbs"`；`start-app.vbs` 用隐藏 `cmd.exe /d /c "<app exe>"` 拉起应用。**不要**改回 Explorer 直接 ShellExecute 未签名 exe，否则会触发 SmartScreen /「打开文件 - 安全警告（无法验证发布者）」。
 - 本机 exe 未签名（`Get-AuthenticodeSignature` 为 `NotSigned`）；16:51 曾试过本机自签名，因 Windows 拒绝非交互导入 Root 信任库而失败，签名和证书残留已被清理，不再使用。
 - **WebView2 必须在普通（非升权）Token 下启动**。本会话的 DSH shell 当前是高完整性（管理员）进程，直接从 DSH shell / 升权 PowerShell 启动 exe 会得到 `WebView2 error: HRESULT(0x80070005) 拒绝访问`；这是启动上下文问题，不是应用/证书问题。用桌面快捷方式，或在正常桌面 Explorer 中派发快捷方式即可正常打开。测试时不要用升权终端启动 app。
 - `start-hidden.vbs` 保持原样（仅 `start.cmd` 传统入口使用）；新桌面入口走 `start-app.vbs`。

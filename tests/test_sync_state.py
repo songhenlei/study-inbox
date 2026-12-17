@@ -45,7 +45,7 @@ def test_sync_failure_preserves_old_data_and_last_success(app_module, monkeypatc
         source="yiban", native_id="synthetic-1", type="homework", title="合成作业",
         status="unknown", url_kind="none", source_state="ok",
     ))
-    with TestClient(app_module.app, base_url="http://127.0.0.1:8788") as client:
+    with TestClient(app_module.app, base_url="http://127.0.0.1:8788", client=("127.0.0.1", 50000)) as client:
         def fake_sync(platform, _):
             return {"platform": platform, "synced": 1}
 

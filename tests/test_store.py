@@ -45,7 +45,7 @@ def test_http(tmp_path, monkeypatch):
     app_module = importlib.import_module('server.app')
     monkeypatch.setattr(app_module, 'store', Store(tmp_path / 'api.db'))
     from fastapi.testclient import TestClient
-    with TestClient(app_module.app, base_url="http://127.0.0.1:8788") as client:
+    with TestClient(app_module.app, base_url="http://127.0.0.1:8788", client=("127.0.0.1", 50000)) as client:
         assert client.get('/api/health').json() == {'ok': True}
         draft = client.post('/api/import/paste', json={'text': '高数作业：12月18日 23:59 前提交'}).json()['draft']
         assert draft['due_at'].endswith('-12-18T23:59:00')

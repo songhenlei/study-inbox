@@ -110,7 +110,7 @@ def client(tmp_path, monkeypatch):
     from server import app
     from fastapi.testclient import TestClient
     monkeypatch.setattr(app, 'store', Store(path))
-    with TestClient(app.app, base_url='http://127.0.0.1:8788') as api:
+    with TestClient(app.app, base_url='http://127.0.0.1:8788', client=('127.0.0.1', 50000)) as api:
         yield api
 
 

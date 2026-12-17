@@ -15,7 +15,7 @@
 1. **GitHub Actions（推荐，Windows 上就能做）**
    - PAT 加 `workflow` scope 后，由主会话/本机执行 `git push origin work/ios/20261217-ci`；
    - 打开 GitHub → Actions → 最近的 `iOS` run；下载 artifact `StudyInbox-unsigned-ipa`（解压得到 `StudyInbox-unsigned.ipa`）；
-   - 或本地用 `<repo-external-tmp>\ios_ci.py`（已改好分支）轮询/下载。
+   - 或本地用 `<仓库外临时目录>\ios_ci.py`（已改好分支）轮询/下载。
 2. **有 Mac**
    ```bash
    brew install xcodegen

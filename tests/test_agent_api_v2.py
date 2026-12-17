@@ -90,6 +90,7 @@ def test_v2_manifest_and_read_endpoints_never_leak_secrets(env):
     client = env['client']
     st = env['store']
     root = env['root']
+    headers = env['headers']
 
     # 造隔离测试数据
     st.upsert(SAMPLE_SYNC_TASK)
@@ -134,7 +135,8 @@ def test_v2_manifest_and_read_endpoints_never_leak_secrets(env):
         assert endpoint['method'] == 'GET'
         assert endpoint['writable'] is False
         assert client.get(endpoint['path']).status_code == status
-        assert client.post(endpoint['path'], json={}).status_code == 405
+        r_post = client.post(endpoint['path'], headers=headers, json={})
+        assert r_post.status_code == 405
 
     # state
     r_state = client.get('/api/agent/v2/state')
@@ -623,7 +625,7 @@ def test_term_settings_http_and_v2_validation_and_calendar_isolation(env):
         {'manual': True, 'start': '2026-09-07', 'duration': 45, 'times': [*DEFAULT_TERM_TIMES[:11], '23:30']},
     ]
     for bad in bad_payloads:
-        assert client.put('/api/term', json=bad).status_code == 422
+        assert client.put('/api/term', headers=headers, json=bad).status_code == 422
         assert client.post(
             '/api/agent/v2/apply',
             headers=headers,
@@ -633,7 +635,7 @@ def test_term_settings_http_and_v2_validation_and_calendar_isolation(env):
     # 边界合法：最后一节 23:15 + 45 = 1440
     custom_times = [*DEFAULT_TERM_TIMES[:11], '23:15']
     rev_sse_before = client.get('/api/revision').json()['rev']
-    r_put = client.put('/api/term', json={'manual': True, 'start': '2026-09-14', 'weeks': 20, 'times': custom_times, 'duration': 45})
+    r_put = client.put('/api/term', headers=headers, json={'manual': True, 'start': '2026-09-14', 'weeks': 20, 'times': custom_times, 'duration': 45})
     assert r_put.status_code == 200
     saved = r_put.json()
     assert saved['configured'] is True

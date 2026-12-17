@@ -211,7 +211,7 @@
    - 当 `kssj == "未放开不可查"` 时：`due_at=None`、`status="todo"`（并在副标题/备注中保留 `ksmc` + `"考场时间待放开"`，切勿猜测日期）；放开后解析 `kssj` 起止时间写入 `due_at`。
 4. **安全红线**：
    - 适配器只调上述查询接口，绝不触碰 `/xsxk/`（选课）、`/xspjgl/`（评教）、`/xsxxxggl/`（个人信息维护）等写操作路由。
-   - 本地可复用验证脚本已放置在 `<repo-external-tmp>\orders\zstu_probe.py`（从环境变量或已保存 Cookie 读取，不硬编码凭据）。
+   - 本地可复用验证脚本已放置在 `<仓库外临时目录>\orders\zstu_probe.py`（从环境变量或已保存 Cookie 读取，不硬编码凭据）。
 
 ## 未解决
 
@@ -244,7 +244,7 @@ $env:ZSTU_JW_USER="<学号>"; $env:ZSTU_JW_PASS="<密码>"
 python adapters/jw.py --login --cookies .cache/jw-cookies.json
 
 # 3) 只读拉取课表 / 考试 / 成绩 / 校历
-python adapters/jw.py --cookies .cache/jw-cookies.json --out <repo-external-tmp>\jw-out.json
+python adapters/jw.py --cookies .cache/jw-cookies.json --out <仓库外临时目录>\jw-out.json
 # 可选覆盖学年/学期：--xnm 2026 --xqm 3
 ```
 

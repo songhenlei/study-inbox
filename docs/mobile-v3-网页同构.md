@@ -10,7 +10,7 @@
 1. 课表/日程表页没有导入按钮；应有「导入日程表」→ 选手机文件（**教务 PDF**）→ 能成功导入。
 2. 雨课堂登录跳转的不是登录页。
 
-电脑版参考：`http://127.0.0.1:8789/web/`；截图 `<work-root>bigfish-kit\servers\browser\screenshots\shot-2026-12-17T09-09-03-357Z.png`。网页实现：`web/index.html`、`web/style.css`、`web/app.js`、`web/timetable.js`。
+电脑版参考：`http://127.0.0.1:8789/web/`；截图 `<本地截图>`。网页实现：`web/index.html`、`web/style.css`、`web/app.js`、`web/timetable.js`。
 
 ## 一、底部导航（iOS / Android 必须一致）
 

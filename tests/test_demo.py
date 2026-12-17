@@ -24,7 +24,7 @@ def test_demo_disables_platform_operations_but_keeps_local_import(tmp_path, monk
     monkeypatch.setattr(module, "DEMO_MODE", True)
     monkeypatch.setattr(module, "store", Store(demo_db))
     seed_demo(module.store)
-    with TestClient(module.app, base_url="http://127.0.0.1:8790") as client:
+    with TestClient(module.app, base_url="http://127.0.0.1:8790", client=("127.0.0.1", 50000)) as client:
         assert client.get("/api/tasks").headers["x-study-inbox-demo"] == "1"
         assert client.get("/api/adapters").json() == []
         assert client.post("/api/login/chaoxing").status_code == 403

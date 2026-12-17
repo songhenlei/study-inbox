@@ -106,12 +106,12 @@
   - 平台页显示本地登录状态/同步结果/错误，不再显示「请到电脑登录」。
 - UI：保留 PR #2 的收件箱/详情/已忽略/平台/设置；平台页加登录/同步/清除登录；设置页加 PC 地址/token（可选）和本地库信息；所有原有 Compose 组件/测试尽量保留。
 - 测试/构建：用本机工具：
-  - `JAVA_HOME=<repo>\android\.gradle\tools\jdk17`
-  - `ANDROID_HOME=<repo>\android\.gradle\tools\sdk`
-  - Gradle 可用 `<repo>\android\.gradle\tools\gradle-8.9\bin\gradle.bat` 或 wrapper（`android/.gradle/tools` 在 main 工作树，不在 worktree；用 env 指向）。
+  - `JAVA_HOME=<仓库根>\android\.gradle\tools\jdk17`
+  - `ANDROID_HOME=<仓库根>\android\.gradle\tools\sdk`
+  - Gradle 可用 `<仓库根>\android\.gradle\tools\gradle-8.9\bin\gradle.bat` 或 wrapper（`android/.gradle/tools` 在 main 工作树，不在 worktree；用 env 指向）。
   - 至少 `:core:test` 全过、`:app:assembleDebug` 能出 APK；真机没有就如实写未真机。若构建环境失败，先保证代码完整、单元测试过，报告写清卡点。
 - 文档：更新 `android/README.md`（本版是 B：手机自己登录/本地库/推送电脑；PC 只做共享）；`docs/安卓-适配方案.md` 可追加 B 说明。不要改 `docs/进展.md`/`docs/decisions.md`（主会话统一写）。
-- 不碰主工作树 `<repo>`；只在分配的 Android worktree 里工作并提交到自己的分支；不 push 到 main。
+- 不碰主工作树 `<仓库根>`；只在分配的 Android worktree 里工作并提交到自己的分支；不 push 到 main。
 
 ## 4. 验收（B v1）
 
@@ -124,6 +124,6 @@
 
 ## 5. 分工与产物
 
-- Android 单：Grok（worktree 基于 `pr-2`，分支 `work/android/20261217-local-sync`）→ 报告 `<repo-external-tmp>\sync-probe\IMPL-BY.md`。
-- PC 端单：另派（worktree 基于 main，分支 `work/pc/20261217-device-sync`）→ 报告 `<repo-external-tmp>\sync-probe\IMPL-BZ.md`。
+- Android 单：Grok（worktree 基于 `pr-2`，分支 `work/android/20261217-local-sync`）→ 报告 `<仓库外临时目录>\sync-probe\IMPL-BY.md`。
+- PC 端单：另派（worktree 基于 main，分支 `work/pc/20261217-device-sync`）→ 报告 `<仓库外临时目录>\sync-probe\IMPL-BZ.md`。
 - 规格由主会话维护；有分歧以本文件为准，实现需要改规格时写进报告等主会话裁决。

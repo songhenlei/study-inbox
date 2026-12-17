@@ -971,7 +971,18 @@ async function openExternalUrl(platform, url) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ platform, url: safeUrl }),
     });
-    if (!res.ok) throw new Error("open failed");
+    if (!res.ok) {
+      // 带登录态的窗口没打开（缺 cookie、缺 Edge、子进程崩溃等）：回退到系统默认浏览器，
+      // 并把后端给的原因告诉用户，而不是静默失败。
+      const body = await res.json().catch(() => null);
+      const detail = apiErrorMessage(body?.detail) || "";
+      const opened = window.open(safeUrl, "_blank", "noopener,noreferrer");
+      if (!opened) {
+        showToast(detail || "没能打开页面，请检查浏览器是否拦截了弹窗。", { type: "error", duration: 3200 });
+      } else if (detail) {
+        showToast(detail + "，已改用默认浏览器打开。", { duration: 3000 });
+      }
+    }
   } catch {
     const opened = window.open(safeUrl, "_blank", "noopener,noreferrer");
     if (!opened) showToast("没能打开页面，请检查浏览器是否拦截了弹窗。", { type: "error", duration: 3000 });

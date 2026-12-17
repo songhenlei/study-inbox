@@ -30,7 +30,7 @@ PC 是任务共享 hub；Android 自己登录、抓取并维护本地库，通�
 
 ## 手机端忽略、日程和 ICS
 
-原生客户端可在 LAN 模式下省略 Origin 和 Sec-Fetch-Site。对 `POST/DELETE /api/ignore`、`POST /api/schedule`、`PATCH/DELETE /api/schedule/{event_id}`，无 Origin 的非回环请求需要 Agent Token。浏览器请求沿用现有 Origin 和 Sec-Fetch-Site 检查。
+原生客户端可在 LAN 模式下省略 Origin 和 Sec-Fetch-Site。所有 `/api/*` 写请求（POST/PUT/PATCH/DELETE）在无 Origin 时都要求 Agent Token（`POST /api/agent/v2/tasks/parse` 纯计算除外）；包括 `POST/DELETE /api/ignore`、`/api/schedule`、`/api/tasks`、`/api/timetable`、`/api/term`、`/api/import/*`、`/api/delete`、`/api/open`、`/api/login/*`、`/api/sync/*`。浏览器请求沿用现有 Origin 和 Sec-Fetch-Site 检查，带合法同源 Origin 的页面写请求不需要 Token。
 
 - 忽略教务成绩时传 `kind=score`、`source=jw`、`course=<课程名>`。POST 使用 JSON 对象，DELETE 使用查询参数。任务忽略使用 `task_id`，课程忽略使用 `source` 和 `course`。
 - 日程写入成功后递增持久化版本，并发送日程变更通知。

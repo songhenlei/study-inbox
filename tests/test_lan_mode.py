@@ -30,7 +30,7 @@ def app_client(tmp_path, monkeypatch):
     module = importlib.import_module("server.app")
     monkeypatch.setattr(module, "store", Store(db_path))
     monkeypatch.setattr(module, "DEMO_MODE", False)
-    with TestClient(module.app, base_url="http://127.0.0.1:8789") as client:
+    with TestClient(module.app, base_url="http://127.0.0.1:8789", client=("127.0.0.1", 50000)) as client:
         yield module, client
 
 
@@ -257,3 +257,96 @@ console.log(JSON.stringify({ remoteEl, localEl }));
     assert res["localEl"]["dataset"]["openUrl"] == "https://mooc1.chaoxing.com/a"
     assert res["localEl"]["dataset"]["openPlatform"] == "chaoxing"
 
+
+
+def test_lan_write_without_origin_requires_agent_token(app_client, monkeypatch, tmp_path):
+    """安全回归：LAN 里无 Origin 的写请求（curl/脚本/原生客户端）必须带 Agent Token。
+
+    旧实现只在 peer 非回环且路径是 ignore/schedule 三类时才查 token，其余写接口
+    （tasks/timetable/term/import/login/sync/open...）在局域网内可无 token 改数据。
+    """
+    module, client = app_client
+    token = "lan-write-secret"
+    monkeypatch.setenv("STUDY_INBOX_AGENT_TOKEN", token)
+    monkeypatch.setenv("STUDY_INBOX_LAN", "1")
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEMO_MODE", False)
+    phone = ("192.168.1.9", 50000)
+    host = {"Host": "192.168.1.8:8789"}
+
+    manual = dict(MANUAL)
+    with TestClient(module.app, base_url="http://192.168.1.8:8789", client=phone) as remote:
+        for method, path, body in [
+            ("POST", "/api/tasks", manual),
+            ("POST", "/api/timetable", {"day": 1, "start": 1, "end": 2, "name": "LAN 课", "weeks": "1-16周"}),
+            ("PUT", "/api/term", {"manual": True, "start": "2026-09-07", "weeks": 18}),
+            ("POST", "/api/import/paste", {"text": "作业 明天 20:00"}),
+            ("POST", "/api/delete", {"task_id": "x"}),
+            ("POST", "/api/open", {"platform": "jw", "url": "https://jwglxt.zstu.edu.cn/"}),
+            ("POST", "/api/login/chaoxing", None),
+            ("POST", "/api/sync/chaoxing", None),
+        ]:
+            r = remote.request(method, path, headers=host, json=body)
+            assert r.status_code == 401, (method, path, r.status_code, r.text)
+
+        # 带正确 token 可以写
+        ok = remote.post("/api/tasks", headers={**host, "X-Study-Inbox-Agent-Token": token}, json=manual)
+        assert ok.status_code == 201
+        # 带错误 token 被拒
+        bad = remote.post("/api/tasks", headers={**host, "X-Study-Inbox-Agent-Token": "wrong"}, json=manual)
+        assert bad.status_code == 403
+
+    # 本机回环（真实浏览器/本机脚本）无 Origin 写请求仍免 token
+    with TestClient(module.app, base_url="http://127.0.0.1:8789", client=("127.0.0.1", 50000)) as local:
+        r = local.post("/api/tasks", json=manual)
+        assert r.status_code == 201
+
+    # 删除类写同样要求 token
+    with TestClient(module.app, base_url="http://192.168.1.8:8789", client=phone) as remote:
+        task_id = remote.get("/api/tasks", headers=host).json()[0]["id"]
+        assert remote.delete(f"/api/tasks/{task_id}", headers=host).status_code == 401
+        assert remote.delete(
+            f"/api/tasks/{task_id}",
+            headers={**host, "Authorization": f"Bearer {token}"},
+        ).status_code == 200
+
+
+def test_lan_write_with_valid_browser_origin_still_works(app_client, monkeypatch):
+    """带合法同源 Origin 的手机浏览器页面仍可写（设备同步 token 机制之外的第二条路）。"""
+    module, client = app_client
+    monkeypatch.setenv("STUDY_INBOX_LAN", "1")
+    with TestClient(module.app, base_url="http://192.168.1.8:8789", client=("192.168.1.9", 50000)) as remote:
+        r = remote.post(
+            "/api/tasks",
+            json=MANUAL,
+            headers={"Host": "192.168.1.8:8789", "Origin": "http://192.168.1.8:8789"},
+        )
+        assert r.status_code == 201
+
+
+def test_open_for_jw_platform_is_supported(app_client, tmp_path, monkeypatch):
+    """回归：教务打开（open.py）必须接受 jw；缺 cookie 时返回 409 让前端回退默认浏览器。"""
+    module, client = app_client
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEMO_MODE", False)
+    jw_url = "https://jwglxt.zstu.edu.cn/jwglxt/xtgl/index_initMenu.html"
+
+    # 没有 cookie：明确 409，而不是 200 + 子进程秒崩
+    r = client.post("/api/open", json={"platform": "jw", "url": jw_url})
+    assert r.status_code == 409
+    assert "登录" in r.json()["detail"]
+
+    # open.py 的参数解析与 host 白名单必须认识 jw
+    from adapters import open as open_adapter
+
+    assert "jw" in open_adapter.COOKIES
+    assert open_adapter.allowed("jw", jw_url)
+    assert open_adapter.allowed("jw", "https://sso.zstu.edu.cn/sso/jasiglogin")
+    assert not open_adapter.allowed("jw", "https://evil.example/")
+    assert "jw" in open_adapter.COOKIES and "jw" in open_adapter.ALLOWED_HOSTS
+    # argparse choices 覆盖 5 个平台（含 jw）
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--platform", required=True, choices=sorted(open_adapter.COOKIES))
+    assert ap.parse_args(["--platform", "jw"]) is not None
+    assert set(open_adapter.COOKIES) == {"chaoxing", "yiban", "mooc", "yuketang", "jw"}

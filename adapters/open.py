@@ -29,13 +29,32 @@ COOKIES = {
     "yiban": CACHE / "yiban-cookies.json",
     "mooc": CACHE / "mooc-cookies.json",
     "yuketang": CACHE / "yuketang-cookies.json",
+    "jw": CACHE / "jw-cookies.json",
 }
 ALLOWED_HOSTS = {
     "chaoxing": (".chaoxing.com", "chaoxing.com"),
     "yiban": (".yooc.me", "yooc.me", ".yiban.cn", "yiban.cn"),
     "mooc": (".icourse163.org", "icourse163.org"),
     "yuketang": (".yuketang.cn", "yuketang.cn"),
+    "jw": ("jwglxt.zstu.edu.cn", "sso.zstu.edu.cn", "s.zstu.edu.cn"),
 }
+# 教务需要绕过环境代理并固定公网解析（与 adapters/login.py 的登录窗口一致），
+# 否则在开着系统代理的电脑上会打不开，或落到内网解析失败。
+ZSTU_DIRECT = {"jw"}
+
+
+def _zstu_launch_kwargs() -> dict:
+    """教务直连参数：清代理环境变量 + host-resolver-rules + 忽略证书问题。"""
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        os.environ.pop(key, None)
+    kwargs: dict = {"ignore_https_errors": True}
+    try:
+        from adapters.zstu_net import playwright_host_rules
+
+        kwargs["args"] = [playwright_host_rules()]
+    except Exception as exc:  # 解析失败不阻塞打开，交给系统 DNS
+        print(f"zstu host rules unavailable: {exc}", file=os.sys.stderr)
+    return kwargs
 
 
 def allowed(platform: str, url: str) -> bool:
@@ -59,12 +78,18 @@ def main() -> int:
         return 3
     cookies = json.loads(path.read_text(encoding="utf-8-sig"))
 
+    launch_kwargs: dict = {
+        "channel": "msedge",
+        "headless": False,
+        "viewport": {"width": 1280, "height": 900},
+    }
+    if args.platform in ZSTU_DIRECT:
+        launch_kwargs.update(_zstu_launch_kwargs())
+
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
             str(CACHE / f"open-{args.platform}"),
-            channel="msedge",
-            headless=False,
-            viewport={"width": 1280, "height": 900},
+            **launch_kwargs,
         )
         ctx.add_cookies(cookies)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()

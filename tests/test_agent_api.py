@@ -559,7 +559,7 @@ def test_expected_revision_conflict_returns_409_with_current_revision(env):
         assert detail['expected_revision'] == 0
 
     # 现有 /api/timetable 写入也会推进 revision，触发 409
-    assert client.post('/api/timetable', json=dict(SAMPLE_MANUAL, day=4)).status_code == 201
+    assert client.post('/api/timetable', headers=headers, json=dict(SAMPLE_MANUAL, day=4)).status_code == 201
     r_conflict2 = client.post(
         '/api/agent/v1/timetable/apply',
         headers=headers,

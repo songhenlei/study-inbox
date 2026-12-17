@@ -8,7 +8,7 @@ r"""Study Inbox 可复现性能基准脚本（冷启动 / API 延迟 / 页面切
   python tests/bench_perf.py --live-sync
 
   # 输出 JSON 以便前后对比
-  python tests/bench_perf.py --json <repo-external-tmp>\orders\bench-before.json
+  python tests/bench_perf.py --json <仓库外临时目录>\orders\bench-before.json
 """
 from __future__ import annotations
 
