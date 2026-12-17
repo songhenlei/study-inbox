@@ -87,8 +87,9 @@ Study Inbox · Windows 安装说明
             }
         }
         if ($omitLog.Count -gt 0) {
-            Write-Host ("Omitted files with a user-profile path: {0}" -f $omitLog.Count)
-            $omitLog | ForEach-Object { Write-Host ("  omit {0}" -f $_) }
+            # A doc that only *mentions* the string (e.g. a test-count note) is not a leak,
+            # but silently dropping it breaks links. Fail instead of shipping a hole.
+            throw ("Refusing to pack files that contain a user-profile path (scrub them first): {0}" -f ($omitLog -join ', '))
         }
 
         $packed = Get-ChildItem -LiteralPath $bundle -Recurse -File
