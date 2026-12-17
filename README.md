@@ -144,4 +144,4 @@ samples/      合成样例（不含真实数据）
 
 ## 测试
 
-2026-12-17 15:4x 主会话复核全量 `pytest tests -q` 为 `428 passed, 1 skipped`（见 `docs/进展.md`；合入 EQ/EU/ER 后；Rust 66 项）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)；另有 Rust `cargo test` 55 项、Android `:core:test` 43 + `:app:testDebugUnitTest` 4 项通过。
+2026-12-17 15:5x 主会话复核全量 `pytest tests -q` 为 `428 passed, 1 skipped`（见 `docs/进展.md`；合入 EQ/EU/ER/ES/ET 后；Rust 66 项；Android core 54 + app 4；iOS XCTest 17 未编译未运行）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)；另有 Rust `cargo test` 55 项、Android `:core:test` 43 + `:app:testDebugUnitTest` 4 项通过。
