@@ -51,9 +51,9 @@ def check_first_paste(page, base):
         print(f'GET /api/{resource}', response.status, response.text())
         assert response.ok and response.json() == []
     empty = page.locator('.tt-empty')
-    expect(empty).to_contain_text('还没有课表')
+    expect(empty).to_contain_text('还没有日程')
     print('初始页面', empty.inner_text().splitlines())
-    empty.get_by_role('button', name='导入课表').click()
+    empty.get_by_role('button', name='导入日程表').click()
     page.locator('[data-tt-mode=text]').click()
     page.locator('#tt-text').fill(
         '周 一 高等数学 (1-2节)5-8周/场地:2-S535/教师:某某\n'
@@ -86,13 +86,7 @@ def check_manual_task(page):
     page.reload()
     expect(title).to_be_visible()
     print('手动导入', response.value.status, '刷新后可见', title.inner_text())
-    with page.expect_download() as download:
-        page.locator('#export-calendar').click()
-    calendar = download.value.path().read_text(encoding='utf-8').splitlines()
-    assert calendar.count('BEGIN:VEVENT') == 1
-    assert 'SUMMARY:第二章练习' in calendar
-    assert 'DTSTART;TZID=Asia/Shanghai:20261218T000000' in calendar
-    print(download.value.suggested_filename, [s for s in calendar if s.startswith(('SUMMARY:', 'DTSTART'))])
+    expect(page.locator('#export-calendar')).to_have_count(0)
 
 
 def check(page, base, pdf, out, web_base=None):

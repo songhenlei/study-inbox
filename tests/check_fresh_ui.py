@@ -90,10 +90,10 @@ def check_empty(page):
     expect(login).to_be_focused()
     page.set_viewport_size({'width': 375, 'height': 812})
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    empty.get_by_role('button', name='导入课表').click()
+    empty.get_by_role('button', name='导入日程表').click()
     expect(page.locator('#tt-import')).to_be_visible()
     page.keyboard.press('Escape')
-    expect(page.locator('.tt-empty')).to_contain_text('还没有课表')
+    expect(page.locator('.tt-empty')).to_contain_text('还没有日程')
     page.locator('.ios-tab[data-tab=homework]').click()
     empty.get_by_role('button', name='手动导入').click()
 
@@ -138,19 +138,7 @@ def check_pastes(page):
     page.locator('.side-item[data-tab=exam]').click()
     expect(page.locator('#inbox h3')).to_have_text('期末考试')
     assert len(page.request.get(API + '/api/tasks').json()) == len(cases)
-    with page.expect_download() as download:
-        page.locator('#export-calendar').click()
-    data = download.value.path().read_text(encoding='utf-8')
-    print(download.value.suggested_filename, data.count('BEGIN:VEVENT'), '个事件')
-    print('\n'.join(line for line in data.splitlines() if line.startswith(('DTSTART', 'SUMMARY'))))
-    assert data.count('BEGIN:VEVENT') == sum('T' in due for *_, due in cases)
-    for _, title, _, course, due in cases:
-        if 'T' not in due:
-            assert title not in data
-            continue
-        stamp = due.replace('-', '').replace(':', '') + '00'
-        summary = title + (f'（{course}）' if course else '')
-        assert f'DTSTART;TZID=Asia/Shanghai:{stamp}\nSUMMARY:{summary}\n' in data
+    expect(page.locator('#export-calendar')).to_have_count(0)
 
 
 if __name__ == '__main__':

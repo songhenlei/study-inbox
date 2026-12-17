@@ -304,7 +304,7 @@ impl Gateway {
             if path == "/api/health" {
                 json(br#"{"ok":true}"#.to_vec()).with_header(field("X-Study-Inbox-Gateway", "1"))
             } else {
-                match self.read(&req, path) {
+                match self.read(&req, path, query) {
                     Ok(reply) => reply,
                     // Only Python initializes/migrates the DB. On first install let
                     // this request wait for it. The next read retries read-only SQL.
@@ -397,12 +397,19 @@ impl Gateway {
         req.respond(reply.with_chunked_threshold(usize::MAX))
     }
 
-    fn read(&self, req: &Request, path: &str) -> Result<Reply> {
+    fn read(&self, req: &Request, path: &str, query: &str) -> Result<Reply> {
         let mut store = self.store.lock().map_err(|_| "database lock poisoned")?;
         if store.is_none() {
             *store = Some(Store::open(&self.db)?);
         }
-        let payload = store.as_mut().unwrap().read(path, store::query(path).unwrap())?;
+        let (cache_key, build) = if path == "/api/grades"
+            && local_write::query_params(query).get("include_ignored").and_then(serde_json::Value::as_str) == Some("1")
+        {
+            ("/api/grades?include_ignored=1", store::grades_with_ignored as _)
+        } else {
+            (path, store::query(path).unwrap())
+        };
+        let payload = store.as_mut().unwrap().read(cache_key, build)?;
         if let Some(etag) = &payload.etag {
             let reply = if header(req, "If-None-Match") == Some(etag.as_str()) {
                 Response::from_data(Vec::new()).with_status_code(304)

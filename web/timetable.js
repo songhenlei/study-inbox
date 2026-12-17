@@ -393,6 +393,7 @@ const timetable = (() => {
       ["周次", row.weeks], ["节次", days[row.day - 1] + " · " + periodText(row)],
       ["时间", time], ["来源", sources[row.source] || row.source]
     ]) list.append(element("dt", key), element("dd", value || "未注明"));
+    if (row.note) list.append(element("dt", "备注"), element("dd", row.note, "tt-detail-note"));
     $("#tt-detail-content").replaceChildren(title, list);
     detail.querySelector(".tt-detail-actions").hidden = !Number.isSafeInteger(row.id);
     setError(detail);
@@ -428,10 +429,40 @@ const timetable = (() => {
     const note = $("#tt-edit-note");
     note.hidden = !row || row.source === "manual";
     note.textContent = row?.source === "import"
-      ? "再次导入日程表会覆盖本次修改。" : "下次教务同步会覆盖本次修改。";
+      ? "再次导入日程表时会保留备注，其他修改可能被覆盖。" : "下次教务同步时会保留备注，其他修改可能被覆盖。";
     setError(entryForm);
     editor.showModal();
   }
+
+  $("#schedule-export").onclick = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const response = await fetch(api + "/api/export/schedule.ics", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        const detail = apiErrorMessage(result?.detail);
+        throw new Error(serverNative ? "导出日程需要连接本地 Python 服务。" : detail || "日程导出失败，请稍后重试。");
+      }
+      const href = URL.createObjectURL(await response.blob());
+      const download = document.createElement("a");
+      download.href = href;
+      download.download = "study-inbox-schedule.ics";
+      document.body.append(download);
+      download.click();
+      download.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch (error) {
+      const message = error instanceof TypeError || error.name === "TimeoutError"
+        ? "未收到本地服务响应，请检查连接后重试。" : error.message;
+      showToast(message, { type: "error" });
+    } finally {
+      button.disabled = false;
+    }
+  };
 
   $("#tt-add").onclick = () => showEditor();
   $("#tt-edit-mode").onclick = () => {
@@ -455,7 +486,7 @@ const timetable = (() => {
 
   async function changeEntry(dialog, method, id, data) {
     if (dialog.hasAttribute("aria-busy")) return;
-    const controls = dialog.querySelectorAll("input, select, button");
+    const controls = dialog.querySelectorAll("input, select, textarea, button");
     setError(dialog);
     dialog.setAttribute("aria-busy", "true");
     dialog.oncancel = event => event.preventDefault();
@@ -515,7 +546,7 @@ const timetable = (() => {
     try {
       const payload = {
         day, start: row.start, end: row.end, name: row.name,
-        weeks: row.weeks, room: row.room || "", teacher: row.teacher || "",
+        weeks: row.weeks, room: row.room || "", teacher: row.teacher || "", note: row.note ?? null,
       };
       if (row.kch) payload.kch = row.kch;
       if (row.credit) payload.credit = row.credit;
@@ -690,7 +721,7 @@ const timetable = (() => {
     const range = clock(block.start) + "–" + clock(block.end);
     const button = element("button", "", "tt-course tt-" + kind + "-block");
     button.type = "button";
-    button.title = [kind === "exam" ? "考试" : "", title, range, location].filter(Boolean).join(" · ");
+    button.title = [kind === "exam" ? "考试" : "", title, range, location, kind === "exam" ? "" : row.note].filter(Boolean).join(" · ");
     button.setAttribute("aria-label", button.title);
     button.onclick = () => {
       if (kind === "course") showDetail(row);
@@ -719,9 +750,12 @@ const timetable = (() => {
       };
       button.append(copy);
     }
-    button.append(element("strong", title, "tt-name"), element("span", range, "tt-clock-range"));
-    if (location) button.append(element("span", location, "tt-room"));
-    if (kind === "course" && row.teacher) button.append(element("span", row.teacher, "tt-teacher"));
+    const note = kind === "exam" ? null : row.note;
+    const labels = note ? element("span", "", "tt-block-labels") : button;
+    labels.append(element("strong", title, "tt-name"), element("span", range, "tt-clock-range"));
+    if (location) labels.append(element("span", location, "tt-room"));
+    if (kind === "course" && row.teacher) labels.append(element("span", row.teacher, "tt-teacher"));
+    if (note) button.append(labels, element("span", note, "tt-block-note"));
     if (editable || (kind === "schedule" && block.first)) {
       button.classList.add("tt-editable");
       attachGesture(button, block, axisStart);

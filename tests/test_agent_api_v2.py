@@ -925,6 +925,8 @@ def test_v2_timetable_crud_replace_import_and_task_upsert_by_id(env):
     assert r_upd.json()['results'][2]['sync_overwrite_risk'] is False
 
     # timetable.import_text 使用 JSON + mode=replace_import，保留 manual 行
+    imported = {'day': 3, 'start': 7, 'end': 8, 'name': '大学物理', 'weeks': '1-16周', 'room': '理A102'}
+    st.replace_timetable([dict(imported, note='自带讲义')])
     r_imp_json = client.post(
         '/api/agent/v2/apply',
         headers=headers,
@@ -932,7 +934,7 @@ def test_v2_timetable_crud_replace_import_and_task_upsert_by_id(env):
             'dry_run': False,
             'operations': [{
                 'op': 'timetable.import_text',
-                'text': json.dumps([{'day': 3, 'start': 7, 'end': 8, 'name': '大学物理', 'weeks': '1-16周', 'room': '理A102'}]),
+                'text': json.dumps([imported]),
                 'mode': 'replace_import',
             }],
         },
@@ -941,6 +943,7 @@ def test_v2_timetable_crud_replace_import_and_task_upsert_by_id(env):
     assert r_imp_json.json()['results'][0]['added_count'] == 1
     names = {r['name']: r['source'] for r in st.list_timetable()}
     assert names['大学物理'] == 'import'
+    assert r_imp_json.json()['results'][0]['after'][0]['note'] == '自带讲义'
     assert names['离散数学'] == 'manual'
 
     # task.upsert 按显式 id 新增与更新

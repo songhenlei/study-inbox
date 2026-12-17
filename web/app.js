@@ -290,13 +290,6 @@ async function animateCardSoftSwitch(card) {
     // Ignore cancelled animation.
   }
 }
-document.querySelector("#export-calendar").onclick = () => {
-  if (!allTasks.some(task => task.due_at && task.status !== "done")) {
-    showToast("暂无可导出的任务。日历只包含有截止时间的未完成任务。");
-    return;
-  }
-  window.location.href = api + "/api/export/ics";
-};
 let currentView = readViewFromHash();
 let currentFilter = "unsubmitted";
 let currentTab = "homework";
@@ -1374,6 +1367,8 @@ function triggerInboxFadeIn() {
 }
 
 let gradesCache = [];
+let gradesEditing = false;
+let gradeWritePending = false;
 let academicSummary = null;
 let gradesRequest = 0;
 let innovationCredits = { items: [], status: "loading" };
@@ -1482,12 +1477,25 @@ function renderInnovationCredits() {
 function renderGradesPanel() {
   const nodes = academicSummary ? [renderAcademicSummary()] : [];
   nodes.push(renderInnovationCredits());
-  if (!gradesCache.length) {
+  const actions = element("div", "", "grade-actions");
+  const edit = element("button", gradesEditing ? "完成" : "编辑", "secondary");
+  edit.type = "button";
+  edit.setAttribute("aria-pressed", String(gradesEditing));
+  edit.disabled = gradeWritePending;
+  edit.onclick = () => {
+    gradesEditing = !gradesEditing;
+    renderGradesPanel();
+    void refreshGradesCount({ refreshCards: false });
+  };
+  actions.append(edit);
+  nodes.push(actions);
+  const visible = gradesCache.filter(g => gradesEditing || !g.ignored);
+  if (!visible.length) {
     inbox.replaceChildren(...nodes, statePanel("教务暂未公布课程成绩", "", "empty"));
     return;
   }
   const list = element("div", "", "card-list");
-  for (const g of gradesCache) {
+  for (const g of visible) {
     const card = element("article", "", "card grade-card");
     const body = element("div", "", "card-body");
     const head = element("div", "", "card-top");
@@ -1508,16 +1516,48 @@ function renderGradesPanel() {
     const content = element("div", "", "card-content");
     content.append(body, score);
     card.append(content);
+    if (gradesEditing) {
+      card.classList.toggle("grade-ignored", Boolean(g.ignored));
+      const toggle = element("button", g.ignored ? "恢复" : "忽略", "secondary");
+      toggle.type = "button";
+      toggle.disabled = gradeWritePending;
+      toggle.onclick = () => void changeGradeVisibility(g);
+      card.append(toggle);
+    }
     list.append(card);
   }
   nodes.push(list);
   inbox.replaceChildren(...nodes);
 }
 
-async function refreshAcademicSummary(requestId) {
+async function changeGradeVisibility(grade) {
+  if (gradeWritePending) return;
+  gradeWritePending = true;
+  renderGradesPanel();
+  const data = { kind: "score", source: "jw", course: grade.course };
+  try {
+    if (grade.ignored) {
+      await jsonApi("/api/ignore?" + new URLSearchParams(data), { method: "DELETE" });
+    } else {
+      await jsonApi("/api/ignore", { method: "POST", data });
+    }
+    showToast(grade.ignored ? "已恢复成绩" : "已忽略成绩", { type: "success" });
+    grade.ignored = !grade.ignored;
+    await refreshGradesCount({ refreshCards: false });
+  } catch (error) {
+    showToast(error.message, { type: "error" });
+  } finally {
+    gradeWritePending = false;
+    if (currentTab === "grades") renderGradesPanel();
+  }
+}
+
+let summaryRequest = 0;
+async function refreshAcademicSummary() {
+  const requestId = ++summaryRequest;
   try {
     const data = await (await request(api + "/api/academic-summary")).json();
-    if (requestId !== gradesRequest || data?.source !== "jw") return;
+    if (requestId !== summaryRequest || data?.source !== "jw") return;
     academicSummary = data.summary ?? null;
     if (currentTab === "grades") renderGradesPanel();
   } catch {
@@ -1541,15 +1581,16 @@ async function refreshInnovationCredits() {
   if (currentTab === "grades") renderGradesPanel();
 }
 
-async function refreshGradesCount() {
+async function refreshGradesCount({ refreshCards = true } = {}) {
   const requestId = ++gradesRequest;
-  if (currentTab === "grades") {
-    refreshAcademicSummary(requestId);
+  if (refreshCards && currentTab === "grades") {
+    refreshAcademicSummary();
     refreshInnovationCredits();
   }
   let rows;
   try {
-    rows = await (await request(api + "/api/grades")).json();
+    const query = gradesEditing ? "?include_ignored=1" : "";
+    rows = await (await request(api + "/api/grades" + query)).json();
   } catch {
     if (currentTab === "grades") {
       showToast("课程成绩没有读到，请稍后重试。", { type: "error", duration: 3000 });
@@ -1558,7 +1599,7 @@ async function refreshGradesCount() {
   }
   if (requestId !== gradesRequest || !Array.isArray(rows)) return;
   gradesCache = rows.filter((g) => g?.source === "jw" && Number(g.score) > 0);
-  setTabCount("grades", gradesCache.length);
+  setTabCount("grades", gradesCache.filter(g => !g.ignored).length);
   if (currentTab === "grades") renderGradesPanel();
 }
 

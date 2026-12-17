@@ -18,7 +18,20 @@ async function checkGrades() {
       window.scores = [{ source: "yuketang", course: "Old", score: 70 }];
       window.summary = null;
       window.innovation = { source: "jw", items: [], fetched_at: null, status: "idle" };
-      window.fetch = async (url) => {
+      window.ignoredScores = new Set();
+      window.fetch = async (url, options) => {
+        if (options.method === "POST" && url.endsWith("/api/ignore")) {
+          const data = JSON.parse(options.body);
+          if (data.kind !== "score" || data.source !== "jw") return Response.json({}, { status: 400 });
+          window.ignoredScores.add(data.course);
+          return Response.json({ ignored: 0 });
+        }
+        if (options.method === "DELETE" && url.includes("/api/ignore?")) {
+          const query = new URLSearchParams(url.split("?")[1]);
+          if (query.get("kind") !== "score" || query.get("source") !== "jw") return Response.json({}, { status: 400 });
+          window.ignoredScores.delete(query.get("course"));
+          return Response.json({ removed: 1 });
+        }
         let data = [];
         if (url.endsWith("/api/adapters")) data = [{ platform: "yuketang", logged_in: true }];
         if (url.endsWith("/api/ignore")) data = { items: [] };
@@ -37,8 +50,10 @@ async function checkGrades() {
           ];
           data = { platform: "yuketang", synced: 0 };
         }
-        if (url.endsWith("/api/grades")) {
-          data = window.scores;
+        if (url.split("?")[0].endsWith("/api/grades")) {
+          data = url.endsWith("?include_ignored=1")
+            ? window.scores.map(score => ({ ...score, ignored: window.ignoredScores.has(score.course) }))
+            : window.scores.filter(score => !window.ignoredScores.has(score.course));
           if (window.delayNext) {
             window.delayNext = false;
             await new Promise((resolve) => { window.finishRequest = resolve; });
@@ -106,7 +121,8 @@ async function checkGrades() {
     assert.equal(await innovationCard.locator("img").count(), 0);
     assert.equal(await page.evaluate(() => {
       const card = document.querySelector(".innovation-credits");
-      return card.previousElementSibling.matches(".grade-summary") && card.nextElementSibling.matches(".card-list");
+      return card.previousElementSibling.matches(".grade-summary") && card.nextElementSibling.matches(".grade-actions") &&
+        card.nextElementSibling.nextElementSibling.matches(".card-list");
     }), true);
     await innovationCard.getByText("来自教务创新创业学分查询，获取于 2040-01-01 11:22:33").waitFor();
     const portal = innovationCard.getByRole("link", { name: "去教务查看" });
@@ -126,6 +142,19 @@ async function checkGrades() {
     assert.match(await innovationCard.getByRole("status").innerText(), /暂时无法读取.*上次成功/);
     assert.equal(await innovationCard.getByText("0", { exact: true }).count(), 2);
 
+    const edit = page.locator(".grade-actions button");
+    const newGrade = page.locator(".grade-card").filter({ hasText: "New" });
+    await edit.click();
+    await newGrade.getByRole("button", { name: "忽略" }).click();
+    await newGrade.getByRole("button", { name: "恢复" }).waitFor();
+    await edit.click();
+    await newGrade.waitFor({ state: "hidden" });
+    await check(1, ['<img src=x onerror="window.gradeXss=true">']);
+    await page.evaluate(() => refreshGradesCount());
+    assert.equal(await newGrade.count(), 0);
+    await edit.click();
+    await newGrade.getByRole("button", { name: "恢复" }).waitFor();
+    assert.equal(await newGrade.getAttribute("class"), "card grade-card grade-ignored");
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 720 });
       assert.equal(await page.evaluate(() =>
@@ -134,6 +163,10 @@ async function checkGrades() {
           card.scrollWidth <= card.clientWidth && card.getBoundingClientRect().right <= innerWidth)
       ), true, `grades overflow at ${width}px`);
     }
+    await newGrade.getByRole("button", { name: "恢复" }).click();
+    await newGrade.getByRole("button", { name: "忽略" }).waitFor();
+    await edit.click();
+    await check(2, ["New", '<img src=x onerror="window.gradeXss=true">']);
     await page.setViewportSize({ width: 1380, height: 900 });
     await page.evaluate(async () => {
       window.innovationHttpStatus = null;

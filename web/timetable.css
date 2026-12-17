@@ -509,3 +509,23 @@ button.tt-course.is-live { box-shadow: inset 0 0 0 2px var(--blue); }
   #tt-times { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tt-empty { padding: 60px 16px; }
 }
+#tt-entry-form .tt-entry-note { display: grid; gap: 4px; min-width: 0; }
+.tt-entry-note textarea { width: 100%; min-width: 0; }
+.tt-block-labels {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-height: 0;
+  overflow: hidden;
+}
+.tt-block-note {
+  position: relative;
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: #485269;
+}
+.tt-detail-note { white-space: pre-wrap; overflow-wrap: anywhere; }

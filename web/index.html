@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=20261217aj">
-  <link rel="stylesheet" href="timetable.css?v=20261217aj">
-  <script src="app.js?v=20261217aj" defer></script>
-  <script src="timetable.js?v=20261217aj" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261217ak">
+  <link rel="stylesheet" href="timetable.css?v=20261217ak">
+  <script src="app.js?v=20261217ak" defer></script>
+  <script src="timetable.js?v=20261217ak" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -221,10 +221,10 @@
       <div class="header-actions">
         <button type="button" class="primary" id="sync-button" hidden>全部同步</button>
         <span class="sync-elapsed" id="sync-elapsed" aria-live="off" hidden></span>
-        <button type="button" class="secondary" id="export-calendar">导出日历</button>
         <button type="button" class="secondary" data-import>手动导入</button>
       </div>
       <div id="tt-actions">
+        <button type="button" id="schedule-export">导出日程</button>
         <button type="button" class="primary" id="schedule-add">新建日程</button>
         <button type="button" id="tt-edit-mode" aria-pressed="false"><span>编辑日程表</span></button>
         <button type="button" id="tt-settings" aria-label="学期设置">
@@ -381,7 +381,6 @@
               </button>
             </div>
           </form>
-          <p class="agent-note">Agent 只通过本应用接口改数据，先预览后确认，key 只存本机（全局共用一份配置）。</p>
         </div>
       </section>
     </div>
@@ -521,6 +520,7 @@
         <label>课程代码<input name="kch" placeholder="选填" maxlength="256"></label>
         <label>学分<input name="credit" placeholder="选填" inputmode="decimal" maxlength="256"></label>
       </div>
+      <label class="tt-entry-note">备注<textarea name="note" maxlength="1000" rows="2"></textarea></label>
       <p class="tt-note" id="tt-edit-note" hidden></p>
       <p class="tt-error" role="alert" hidden></p>
       <button type="submit" class="primary">保存</button>

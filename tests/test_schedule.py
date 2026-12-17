@@ -432,3 +432,55 @@ def test_agent_schedule_read_apply_dry_run_rollback_and_auth(agent):
     assert local_preview.status_code == 200
     assert local_preview.json()['applied'] is False
     assert [row['title'] for row in store.list_schedule_events()] == ['重叠答辩']
+
+
+def test_schedule_export_uses_real_dates_and_leaves_legacy_route_available(api):
+    client, store = api
+    url = '/api/export/schedule.ics'
+    assert client.get(url).status_code == 409
+    assert '第一周周一' in client.get(url).json()['detail']
+    store.set_term_settings(dict(manual=True, start='2026-09-07', weeks=16))
+    store.add_timetable_entry(dict(day=2, start=1, end=2, name='课程,甲', weeks='1,3',
+                                   room='A;101', teacher='甲', note='带教材'))
+    store.create_schedule_event(dict(title='带\\资料', start_at='2026-09-09T00:30:00Z',
+                                     end_at='2026-09-09T01:15:00Z', note='第一行\n第二行'))
+    store.upsert(dict(id='fixed', source='jw', type='exam', title='固定考试', course='课程',
+                      start_at='2026-09-10T01:00:00Z', url='https://example.invalid/exam'))
+    store.upsert(dict(id='end', source='jw', type='exam', title='固定结束',
+                      start_at='2026-09-11T14:00:00', due_at='2026-09-11T15:00:00', url='ftp://example.invalid'))
+    store.upsert(dict(id='floating', source='jw', type='exam', title='时间未定', due_at='2026-09-12T09:00:00'))
+    store.upsert(dict(id='homework', source='manual', type='homework', title='作业', due_at='2026-09-12T09:00:00'))
+
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers['content-type'] == 'text/calendar; charset=utf-8'
+    assert response.headers['content-disposition'] == 'attachment; filename="study-inbox-schedule.ics"'
+    assert all(len(line) <= 75 for line in response.content.split(b'\r\n'))
+    text = response.text.replace('\r\n ', '')
+    assert text.startswith('BEGIN:VCALENDAR\r\nVERSION:2.0\r\n')
+    assert 'TZID:Asia/Shanghai\r\n' in text
+    assert text.count('BEGIN:VEVENT') == 5
+    for time in ('20260908T080000', '20260922T080000', '20260909T083000', '20260910T090000', '20260911T140000'):
+        assert 'DTSTART;TZID=Asia/Shanghai:' + time in text
+    for time in ('20260908T094000', '20260909T091500', '20260910T110000', '20260911T150000'):
+        assert 'DTEND;TZID=Asia/Shanghai:' + time in text
+    assert r'SUMMARY:课程\,甲' in text and r'LOCATION:A\;101' in text
+    assert r'DESCRIPTION:甲\n带教材' in text and r'DESCRIPTION:第一行\n第二行' in text
+    assert r'SUMMARY:带\\资料' in text
+    assert text.count('BEGIN:VALARM') == 3
+    assert 'URL:https://example.invalid/exam' in text and 'URL:ftp:' not in text
+    assert '时间未定' not in text and '作业' not in text
+    uids = [line for line in text.splitlines() if line.startswith('UID:')]
+    assert len(set(uids)) == 5
+    assert uids == [line for line in client.get(url).text.splitlines() if line.startswith('UID:')]
+    assert '作业' in client.get('/api/export/ics').text
+
+
+def test_schedule_export_rejects_missing_period_times(api, monkeypatch):
+    client, store = api
+    monkeypatch.setattr(store, 'get_term_with_calendar', lambda: {
+        'manual': True, 'start': '2026-09-07', 'times': [], 'duration': 45,
+    })
+    result = client.get('/api/export/schedule.ics')
+    assert result.status_code == 409
+    assert '上课时间' in result.json()['detail']

@@ -1,6 +1,6 @@
 //! Read-only timetable extraction and atomic replacement of imported rows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -395,14 +395,28 @@ fn replace(db: &mut Connection, rows: Vec<Row>) -> rusqlite::Result<usize> {
     let txn = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Native imports share the Python fingerprint so deleted rows stay deleted after a migration.
     let mut count_keys = HashSet::new();
+    let slot = |row: &Value| {
+        ["day", "start", "end", "name", "weeks", "room", "teacher"].map(|key| row[key].clone())
+    };
+    let mut notes_by_ref = HashMap::new();
+    let mut notes_by_slot = HashMap::new();
+    for row in crate::store::rows(&txn, "SELECT day,start,end,name,weeks,room,teacher,kch,source_ref,note
+            FROM timetable WHERE source <> 'manual' AND note IS NOT NULL ORDER BY id")
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(err))?
+    {
+        let reference = row["source_ref"].as_str().map(str::to_owned)
+            .unwrap_or_else(|| crate::local_write::timetable_ref(row.as_object().unwrap()));
+        notes_by_ref.insert(reference, row["note"].clone());
+        notes_by_slot.insert(slot(&row), row["note"].clone());
+    }
     {
         let mut ignored =
             txn.prepare("SELECT 1 FROM ignored WHERE kind = 'timetable' AND ref = ?1")?;
         let mut delete_loose = txn.prepare("DELETE FROM timetable WHERE source <> 'manual'
                       AND day=?1 AND start=?2 AND end=?3 AND name=?4 AND weeks=?5 AND room=?6 AND teacher=?7")?;
         let mut insert = txn.prepare("INSERT INTO timetable
-            (day, start, end, name, weeks, room, teacher, kch, credit, source, updated_at, source_ref)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'import',?10,?11)")?;
+            (day, start, end, name, weeks, room, teacher, kch, credit, source, updated_at, source_ref, note)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'import',?10,?11,?12)")?;
         txn.execute("DELETE FROM timetable WHERE source = 'import'", [])?;
         let mut accepted = Vec::with_capacity(rows.len());
         for row in rows {
@@ -421,6 +435,9 @@ fn replace(db: &mut Connection, rows: Vec<Row>) -> rusqlite::Result<usize> {
             }
         }
         for (row, source_ref) in accepted {
+            let row = Value::Object(row);
+            let note = notes_by_ref.get(&source_ref).or_else(|| notes_by_slot.get(&slot(&row)))
+                .unwrap_or(&row["note"]);
             insert.execute(params![
                 row["day"].as_i64(),
                 row["start"].as_i64(),
@@ -432,7 +449,8 @@ fn replace(db: &mut Connection, rows: Vec<Row>) -> rusqlite::Result<usize> {
                 row["kch"].as_str(),
                 row["credit"].as_str(),
                 stamp,
-                source_ref
+                source_ref,
+                note.as_str()
             ])?;
             count_keys.insert(
                 ["day", "start", "end", "name", "room", "kch", "credit"]
@@ -1132,10 +1150,10 @@ pub(crate) mod tests {
             id INTEGER PRIMARY KEY, day INTEGER NOT NULL, start INTEGER NOT NULL,
             end INTEGER NOT NULL, name TEXT NOT NULL CHECK(name <> 'bad'), weeks TEXT NOT NULL,
             room TEXT NOT NULL, teacher TEXT NOT NULL, kch TEXT, credit TEXT, source TEXT,
-            updated_at TEXT, source_ref TEXT);
+            updated_at TEXT, source_ref TEXT, note TEXT);
             CREATE TABLE ignored(kind TEXT, ref TEXT);
-            INSERT INTO timetable(day,start,end,name,weeks,room,teacher,source)
-               VALUES(1,1,2,'语文','3周','A302','Z','manual'),(1,1,2,'语文','3周','A302','Z','jwgl');").unwrap();
+            INSERT INTO timetable(day,start,end,name,weeks,room,teacher,source,note)
+               VALUES(1,1,2,'语文','3周','A302','Z','manual',NULL),(1,1,2,'语文','3周','A302','Z','jwgl','带课本');").unwrap();
         let original = json!({"day":1, "start":1, "end":2,"weeks":"3周","room":"A302","teacher":"Z","name":"语文",
             "alternates":[{"teacher":"Y","weeks":"4周"}]});
         assert_eq!(replace(&mut db, parse_json(original).unwrap()).unwrap(), 1);
@@ -1144,6 +1162,9 @@ pub(crate) mod tests {
                |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap()
         };
         assert_eq!(counts(&db), (1, 0, 2));
+        let notes: String = db.query_row("SELECT note FROM timetable WHERE source='import' AND weeks='3周'",
+            [], |row| row.get(0)).unwrap();
+        assert_eq!(notes, "带课本");
         let rejected = json!({"day":2, "start":2,"weeks":"每周","name":"bad"});
         assert!(replace(&mut db, parse_json(rejected).unwrap()).is_err());
         assert_eq!(counts(&db), (1, 0, 2));

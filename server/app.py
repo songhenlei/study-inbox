@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -32,7 +32,7 @@ from core.store import (
     normalize_date_hint,
     normalize_due,
 )
-from core.timetable import parse_json, parse_pdf, timetable_entries
+from core.timetable import _weeks, parse_json, parse_pdf, timetable_entries
 from adapters.registry import ADAPTERS, describe as describe_adapters
 from server.agent_api import create_agent_router
 from server.agent_api_v2 import create_agent_v2_router
@@ -344,8 +344,20 @@ def tasks(request: Request):
 
 
 @app.get('/api/grades')
-def grades():
-    raw, _ = _cached_json_bytes('grades', lambda: store.list_scores(source='jw'))
+def grades(include_ignored: str | None = None):
+    editing = include_ignored == '1'
+
+    def build():
+        hidden = store.ignored()
+        rows = store.list_scores(source='jw')
+        def ignored(row):
+            return ('score', f"jw|{row['course']}") in hidden
+
+        if editing:
+            return [dict(row, ignored=ignored(row)) for row in rows]
+        return [row for row in rows if not ignored(row)]
+
+    raw, _ = _cached_json_bytes('grades', build, extra_key=editing)
     return Response(content=raw, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 
@@ -583,12 +595,117 @@ def delete_task(task_id: str):
 def paste(body: PasteInput):
     return {'draft': parse(body.text)}
 
+def _ics_text(text: str | None) -> str:
+    return (text or '').replace('\r\n', '\n').replace('\r', '\n').replace('\\', '\\\\').replace(';', '\\;').replace(',', '\\,').replace('\n', '\\n')
+
+
+def _ics_fold(line: str) -> str:
+    parts = []
+    start = size = 0
+    for i, char in enumerate(line):
+        width = len(char.encode('utf-8'))
+        if size + width > 75:
+            parts.append(line[start:i])
+            start, size = i, 1  # Continuation lines begin with one space.
+        size += width
+    parts.append(line[start:])
+    return '\r\n '.join(parts)
+
+
+@app.get('/api/export/schedule.ics')
+def export_schedule():
+    term = store.get_term_with_calendar()
+    start = term['start'] if term['manual'] else term['calendar']['start'] or term['start']
+    if not start:
+        raise HTTPException(409, '请先在学期设置里填写开学第一周周一')
+    first = date.fromisoformat(start)
+    first -= timedelta(days=first.weekday())
+    try:
+        times = [time.fromisoformat(value) for value in term['times']]
+        duration = timedelta(minutes=term['duration'])
+        if not times or duration <= timedelta():
+            raise ValueError
+    except (TypeError, ValueError):
+        raise HTTPException(409, '请先在学期设置里填写有效的上课时间和节次时长') from None
+
+    lines = [
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Study Inbox//CN',
+        'CALSCALE:GREGORIAN', 'X-WR-CALNAME:Study Inbox 日程表',
+        'BEGIN:VTIMEZONE', 'TZID:Asia/Shanghai', 'BEGIN:STANDARD',
+        'DTSTART:19910915T020000', 'TZOFFSETFROM:+0800', 'TZOFFSETTO:+0800',
+        'END:STANDARD', 'END:VTIMEZONE',
+    ]
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+
+    def event(uid, title, start_at, end_at, *, location=None, note=None, url=None, alarm=False):
+        summary = _ics_text(title)
+        lines.extend([
+            'BEGIN:VEVENT', f'UID:{_ics_text(uid)}@study-inbox.local', f'DTSTAMP:{stamp}',
+            f'DTSTART;TZID=Asia/Shanghai:{start_at:%Y%m%dT%H%M%S}',
+            f'DTEND;TZID=Asia/Shanghai:{end_at:%Y%m%dT%H%M%S}', f'SUMMARY:{summary}',
+        ])
+        if location:
+            lines.append(f'LOCATION:{_ics_text(location)}')
+        if note:
+            lines.append(f'DESCRIPTION:{_ics_text(note)}')
+        if url and not any(c.isspace() for c in url):
+            try:
+                parsed = urlparse(url)
+                if parsed.scheme in ('http', 'https') and parsed.hostname:
+                    lines.append(f'URL:{url}')
+            except ValueError:
+                pass  # An invalid link can still be shown as escaped description text.
+        if alarm:
+            lines.extend(['BEGIN:VALARM', 'TRIGGER:-PT24H', 'ACTION:DISPLAY', f'DESCRIPTION:{summary}', 'END:VALARM'])
+        lines.append('END:VEVENT')
+
+    for row in store.list_timetable():
+        try:
+            weeks = _weeks(row['weeks'])
+        except ValueError:
+            continue
+        if row['end'] > len(times):
+            raise HTTPException(409, '请先在学期设置里补全课程使用的节次时间')
+        for week in weeks:
+            day = first + timedelta(days=(week - 1) * 7 + row['day'] - 1)
+            event(f"course-{row['id']}-{day:%Y%m%d}", row['name'],
+                  datetime.combine(day, times[row['start'] - 1]),
+                  datetime.combine(day, times[row['end'] - 1]) + duration,
+                  location=row['room'], note='\n'.join(filter(None, (row['teacher'], row['note']))))
+
+    for row in store.list_schedule_events():
+        event(f"schedule-{row['id']}", row['title'], datetime.fromisoformat(row['start_at']),
+              datetime.fromisoformat(row['end_at']), location=row['location'], note=row['note'], alarm=True)
+
+    for row in store.list():
+        if row['type'] != 'exam' or not row['start_at']:
+            continue
+        try:
+            start_at = datetime.fromisoformat(normalize_due(row['start_at']))
+        except ValueError:
+            continue
+        try:
+            due = normalize_due(row['due_at'])
+        except ValueError:
+            due = None
+        end_at = datetime.fromisoformat(due) if due else start_at
+        if end_at <= start_at:
+            end_at = start_at + timedelta(hours=2)
+        event(f"task-{row['id']}", row['title'], start_at, end_at,
+              note='\n'.join(filter(None, (row['course'], row['source'], row['url']))),
+              url=row['url'], alarm=True)
+
+    lines.append('END:VCALENDAR')
+    return Response(
+        content='\r\n'.join(map(_ics_fold, lines)) + '\r\n',
+        media_type='text/calendar; charset=utf-8',
+        headers={'Content-Disposition': 'attachment; filename="study-inbox-schedule.ics"'},
+    )
+
+
 @app.get('/api/export/ics')
 def export_ics():
     """导出为 iCalendar，可直接导入手机日历/Outlook。只导出有截止时间的条目。"""
-    def esc(text: str | None) -> str:
-        return (text or '').replace('\r\n', '\n').replace('\r', '\n').replace('\\', '\\\\').replace(';', '\\;').replace(',', '\\,').replace('\n', '\\n')
-
     lines = [
         'BEGIN:VCALENDAR',
         'VERSION:2.0',
@@ -605,17 +722,17 @@ def export_ics():
         if not due or task.get('status') == 'done':
             continue
         stamp = due.replace('-', '').replace(':', '')
-        summary = esc(task.get('title'))
+        summary = _ics_text(task.get('title'))
         course = task.get('course')
         if course:
-            summary = f'{summary}（{esc(course)}）'
+            summary = f'{summary}（{_ics_text(course)}）'
         lines += [
             'BEGIN:VEVENT',
-            f"UID:{esc(task['id'])}@study-inbox.local",
+            f"UID:{_ics_text(task['id'])}@study-inbox.local",
             f'DTSTAMP:{now_stamp}',
             f'DTSTART;TZID=Asia/Shanghai:{stamp}',
             f'SUMMARY:{summary}',
-            f"DESCRIPTION:{esc(task.get('source'))} · {esc(task.get('url'))}",
+            f"DESCRIPTION:{_ics_text(task.get('source'))} · {_ics_text(task.get('url'))}",
         ]
         if task.get('url') and not any(c in task['url'] for c in '\r\n'):
             lines.append(f"URL:{task['url']}")
@@ -646,6 +763,7 @@ def adapters_list():
         ]
 
 class IgnoreInput(BaseModel):
+    kind: str | None = None
     task_id: str | None = None
     course: str | None = None
     source: str | None = None
@@ -667,7 +785,7 @@ def delete_item(body: IgnoreInput):
 
 def _visible_ignored():
     # 「已忽略」面板只支持恢复作业和课程，不能把课表指纹显示为单条作业。
-    return [item for item in store.ignored_list() if item['kind'] != 'timetable']
+    return [item for item in store.ignored_list() if item['kind'] not in ('timetable', 'score')]
 
 
 @app.get('/api/ignore')
@@ -677,7 +795,9 @@ def list_ignored():
 
 @app.post('/api/ignore')
 def add_ignored(body: IgnoreInput):
-    if body.task_id:
+    if body.kind == 'score':
+        accepted = store.ignore('score', _score_ignore_ref(body.source, body.course))
+    elif body.task_id:
         accepted = store.ignore('task', body.task_id)
     elif body.course and body.source:
         accepted = store.ignore('course', f'{body.source}|{body.course}')
@@ -689,9 +809,18 @@ def add_ignored(body: IgnoreInput):
     return {'ignored': len(_visible_ignored())}
 
 
+def _score_ignore_ref(source: str | None, course: str | None) -> str:
+    if source != 'jw' or not course or not course.strip() or '\x00' in course:
+        raise HTTPException(400, '忽略成绩需要教务来源和课程名')
+    return f'jw|{course.strip()}'
+
+
 @app.delete('/api/ignore')
-def drop_ignored(task_id: str | None = None, course: str | None = None, source: str | None = None):
-    if task_id:
+def drop_ignored(task_id: str | None = None, course: str | None = None, source: str | None = None,
+                 kind: str | None = None):
+    if kind == 'score':
+        removed = store.unignore('score', _score_ignore_ref(source, course))
+    elif task_id:
         removed = store.unignore('task', task_id)
     elif course and source:
         removed = store.unignore('course', f'{source}|{course}')

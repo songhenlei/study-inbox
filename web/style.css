@@ -2718,13 +2718,6 @@ a.online-open-hint:hover {
   flex-shrink: 0;
 }
 .agent-send-btn .nav-icon { width: 15px; height: 15px; }
-.agent-note {
-  color: var(--label-secondary);
-  margin: 0;
-  font-size: var(--f12);
-  text-align: center;
-}
-
 /* Config Dialog & Shared Form Helpers */
 .agent-dialog-lead {
   margin-top: 8px;
@@ -2825,3 +2818,6 @@ a.online-open-hint:hover {
   .agent-send-btn { width: 38px; padding: 0; justify-content: center; }
   .agent-config-badge { max-width: 96px; }
 }
+.grade-actions { display: flex; justify-content: flex-end; margin-block: 8px; }
+.grade-ignored .card-content { opacity: .65; }
+.grade-card > button { margin: 0 12px 10px; }

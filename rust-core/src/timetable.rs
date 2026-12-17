@@ -8,7 +8,7 @@ use crate::{Result, store};
 
 pub fn list(db: &Connection) -> Result<Value> {
     let rows = store::rows(db, "
-        SELECT id, day, start, end, name, weeks, room, teacher, kch, credit, source, updated_at
+        SELECT id, day, start, end, name, weeks, room, teacher, kch, credit, note, source, updated_at
         FROM timetable ORDER BY day, start, end, id")?;
     let mut entries: Vec<Value> = Vec::new();
     let mut positions = HashMap::new();
@@ -24,7 +24,7 @@ pub fn list(db: &Connection) -> Result<Value> {
         } else {
             let entry = entries[pos].as_object_mut().ok_or("expected timetable entry")?;
             let alternate = json!({
-                "weeks": weeks, "teacher": row["teacher"], "week_numbers": numbers
+                "weeks": weeks, "teacher": row["teacher"], "week_numbers": numbers, "note": row["note"]
             });
             for (key, value) in [("alternates", alternate), ("alternate_ids", row["id"].clone())] {
                 entry

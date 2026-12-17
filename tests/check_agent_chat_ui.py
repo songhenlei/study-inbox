@@ -218,6 +218,7 @@ def run_checks(browser):
 
     page.route("**/*", route_mock)
     page.goto(ORIGIN + "/web/")
+    assert page.locator(".agent-note").count() == 0
     loc = page.locator
 
     # 1. Open Agent tab: check unconfigured banner, badge, session list, relative times, and auto-selected first session
