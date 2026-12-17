@@ -352,3 +352,10 @@ python adapters/jw.py --cookies .cache/jw-cookies.json --out <repo-external-tmp>
 - 读取页面「当前所有课程」的平均学分绩点 `gpa`，以及「要求学分」`required_credits`、「获得学分」`earned_credits`、「未获得学分」`missing_credits`。数值保留教务显示的小数位，`scope` 为「当前所有课程」。
 - `GET /api/academic-summary` 返回 `source: "jw"`、`source_label: "教务官方"` 和 `summary`。摘要含 `fetched_at`（抓取成功时间）与 `updated_at`（本机入库时间），均为北京时间。首次未获取时 `summary` 为 `null`，后续读取失败保留上次成功值与原时间。
 - 课程成绩页展示教务快照，数据非实时，最终以教务系统为准。系统不自行计算汇总值。`/api/grades` 仍返回单科数组，雨课堂成绩仅作为平台参考。
+
+## 创新创业获得学分（N4780）
+
+- 使用已有教务会话，只读表单 POST `https://jwglxt.zstu.edu.cn/jwglxt/xmfzgl/xshdfzcx_cxXshdfzcxIndex.html?gnmkdm=N4780&doType=query`。每页 `queryModel.showCount=20`，`queryModel.currentPage` 从 1 起按 `totalCount` 翻页。最多读取 10 页（200 行）。超限或分页不完整时保留上次成功快照。
+- `GET /api/innovation-credits` 只读返回 `source`、`fetched_at`（上次成功获取的北京时间）、`status` 与 `items`。条目字段映射为 `category`（`xmlbmc`）、`required`（`zgfzyq`）、`earned`（`sjyxfz`）、`returned`（`thfzcz`）。保留原始字符串和数值，缺失字段为 `null`。
+- 首次获取前为 `idle`，时间为空，条目为空。完整查询为 `ok`，完整空列表清空旧记录。失败时状态为 `error`、`needs_reauth` 或 `needs_vpn`，已缓存的内容与成功获取时间可继续读取。
+- 成绩页展示教务认定分值汇总，独立二课活动与志愿工时不在数据范围内。

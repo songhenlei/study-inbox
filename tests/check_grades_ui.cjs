@@ -17,11 +17,16 @@ async function checkGrades() {
     await page.evaluate(() => {
       window.scores = [{ source: "yuketang", course: "Old", score: 70 }];
       window.summary = null;
+      window.innovation = { source: "jw", items: [], fetched_at: null, status: "idle" };
       window.fetch = async (url) => {
         let data = [];
         if (url.endsWith("/api/adapters")) data = [{ platform: "yuketang", logged_in: true }];
         if (url.endsWith("/api/ignore")) data = { items: [] };
         if (url.endsWith("/api/academic-summary")) data = { source: "jw", summary: window.summary };
+        if (url.endsWith("/api/innovation-credits")) {
+          if (window.innovationHttpStatus) return Response.json({}, { status: window.innovationHttpStatus });
+          data = window.innovation;
+        }
         if (url.endsWith("/api/sync/yuketang")) {
           window.scores = [
             { source: "jw", course: "New", score: 75, max_score: 100, gpa: "2.50", credit: "2.0", gpa_credit: "5.00" },
@@ -53,6 +58,9 @@ async function checkGrades() {
     await page.getByText("教务暂未公布课程成绩").waitFor();
     const summaryCard = page.locator('[aria-label="教务官方学业汇总"]');
     assert.equal(await summaryCard.count(), 0);
+    const innovationCard = page.getByRole("region", { name: "创新创业 / 二课学分" });
+    await innovationCard.getByText("教务暂无创新创业/二课学分记录").waitFor();
+    assert.equal(await innovationCard.getByRole("status").count(), 0);
 
     await page.evaluate(() => {
       window.summary = {
@@ -82,6 +90,42 @@ async function checkGrades() {
     assert.equal(await page.locator('[aria-label="成绩与绩点来源说明"]').count(), 0);
     assert.equal(await page.getByText("平台成绩（非教务官方，仅供参考）").count(), 0);
 
+    const category = '<img src=x onerror="window.gradeXss=true">';
+    await page.evaluate(async (text) => {
+      window.innovation = {
+        source: "jw", fetched_at: "2040-01-01T11:22:33", status: "ok",
+        items: [{ category: "合成项目类别", required: "9.00", earned: 0, returned: "0" },
+                { category: text, required: "", earned: null }],
+      };
+      await refreshInnovationCredits();
+    }, category);
+    assert.deepEqual(await innovationCard.getByRole("columnheader").allTextContents(),
+      ["项目类别", "最高分值要求", "有效分值", "退回分值"]);
+    assert.deepEqual(await innovationCard.locator("td").allTextContents(),
+      ["合成项目类别", "9.00", "0", "0", category, "—", "—", "—"]);
+    assert.equal(await innovationCard.locator("img").count(), 0);
+    assert.equal(await page.evaluate(() => {
+      const card = document.querySelector(".innovation-credits");
+      return card.previousElementSibling.matches(".grade-summary") && card.nextElementSibling.matches(".card-list");
+    }), true);
+    await innovationCard.getByText("来自教务创新创业学分查询，获取于 2040-01-01 11:22:33").waitFor();
+    const portal = innovationCard.getByRole("link", { name: "去教务查看" });
+    assert.match(await portal.getAttribute("href"), /gnmkdm=N4780&layout=default$/);
+    assert.equal(await portal.getAttribute("rel"), "noopener noreferrer");
+    await page.evaluate(async () => {
+      window.innovation.status = "needs_reauth";
+      await refreshInnovationCredits();
+    });
+    assert.match(await innovationCard.getByRole("status").innerText(), /重新登录.*上次成功/);
+    assert.deepEqual(await innovationCard.locator("tbody tr").first().locator("td").allTextContents(),
+      ["合成项目类别", "9.00", "0", "0"]);
+    await page.evaluate(async () => {
+      window.innovationHttpStatus = 503;
+      await refreshInnovationCredits();
+    });
+    assert.match(await innovationCard.getByRole("status").innerText(), /暂时无法读取.*上次成功/);
+    assert.equal(await innovationCard.getByText("0", { exact: true }).count(), 2);
+
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 720 });
       assert.equal(await page.evaluate(() =>
@@ -91,6 +135,22 @@ async function checkGrades() {
       ), true, `grades overflow at ${width}px`);
     }
     await page.setViewportSize({ width: 1380, height: 900 });
+    await page.evaluate(async () => {
+      window.innovationHttpStatus = null;
+      window.innovation.status = "ok";
+      window.innovation.items = [];
+      await refreshInnovationCredits();
+    });
+    await innovationCard.getByText("教务暂无创新创业/二课学分记录").waitFor();
+    assert.equal(await innovationCard.getByRole("status").count(), 0);
+    await page.evaluate(async () => {
+      serverNative = true;
+      window.innovationHttpStatus = 404;
+      await refreshInnovationCredits();
+      serverNative = false;
+      window.innovationHttpStatus = null;
+    });
+    assert.equal(await innovationCard.getByRole("status").count(), 0);
     await page.evaluate(() => {
       window.summary.earned_credits = "200";
       return refreshGradesCount();
@@ -120,6 +180,7 @@ async function checkGrades() {
     await page.locator('.side-item[data-tab="homework"]').click();
     await page.evaluate(() => { window.finishRequest(); return window.pending; });
     await check(1, []);
+    assert.equal(await innovationCard.count(), 0);
     await page.evaluate(() => {
       window.delayNext = true;
       window.pending = refreshGradesCount();

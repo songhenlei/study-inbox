@@ -720,6 +720,12 @@ class Store:
                 fetched_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )''')
+            db.execute('''CREATE TABLE IF NOT EXISTS innovation_credits (
+                source TEXT PRIMARY KEY,
+                items_json TEXT NOT NULL,
+                fetched_at TEXT,
+                status TEXT NOT NULL
+            )''')
             timetable_schema = '''CREATE TABLE IF NOT EXISTS timetable (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 day INTEGER NOT NULL CHECK(day BETWEEN 1 AND 7),
@@ -1792,6 +1798,34 @@ class Store:
         with self.connect() as db:
             row = db.execute('SELECT * FROM academic_summaries WHERE source = ?', (source,)).fetchone()
         return dict(row) if row is not None else None
+
+    def replace_innovation(self, source: str, rows: list[dict], *, complete: bool,
+                           fetched_at: str | None = None, status: str = 'error') -> None:
+        """记录本次结果，仅在完整时替换上一次成功快照。"""
+        with self.connect() as db:
+            if complete:
+                fields = ('category', 'required', 'earned', 'returned')
+                items = [{field: row.get(field) for field in fields} for row in rows]
+                db.execute('''INSERT INTO innovation_credits (source, items_json, fetched_at, status)
+                              VALUES (?, ?, ?, 'ok')
+                              ON CONFLICT(source) DO UPDATE SET
+                                  items_json = excluded.items_json, fetched_at = excluded.fetched_at, status = 'ok'
+                              WHERE innovation_credits.fetched_at IS NULL
+                                 OR excluded.fetched_at >= innovation_credits.fetched_at''',
+                           (source, json.dumps(items, ensure_ascii=False), fetched_at or now()))
+            else:
+                db.execute('''INSERT INTO innovation_credits (source, items_json, fetched_at, status)
+                              VALUES (?, '[]', NULL, ?)
+                              ON CONFLICT(source) DO UPDATE SET status = excluded.status''',
+                           (source, status))
+
+    def list_innovation(self, source: str = 'jw') -> dict:
+        with self.connect() as db:
+            row = db.execute('SELECT items_json, fetched_at, status FROM innovation_credits WHERE source = ?',
+                             (source,)).fetchone()
+        if row is None:
+            return {'items': [], 'fetched_at': None, 'status': 'idle'}
+        return {'items': json.loads(row['items_json']), 'fetched_at': row['fetched_at'], 'status': row['status']}
 
     def list_scores(self, source: str | None = None) -> list[dict]:
         query = (

@@ -1376,6 +1376,8 @@ function triggerInboxFadeIn() {
 let gradesCache = [];
 let academicSummary = null;
 let gradesRequest = 0;
+let innovationCredits = { items: [], status: "loading" };
+let innovationRequest = 0;
 
 function formatMetric(value, decimals = 1) {
   const num = Number(value);
@@ -1423,8 +1425,63 @@ function renderAcademicSummary() {
   return summary;
 }
 
+function renderInnovationCredits() {
+  const card = element("section", "", "card grade-summary innovation-credits");
+  card.setAttribute("aria-label", "创新创业 / 二课学分");
+  card.append(element("h2", "创新创业 / 二课学分", "grade-summary-label"));
+  const { items, fetched_at, status } = innovationCredits;
+  const messages = {
+    loading: "正在读取教务创新创业学分…",
+    needs_reauth: "教务登录已失效，请重新登录后同步。",
+    needs_vpn: "无法连接教务，请接入校园网或开启零信任（aTrust）后同步。",
+    error: "暂时无法读取教务创新创业学分，请稍后重试。",
+  };
+  if (Object.hasOwn(messages, status)) {
+    const message = messages[status] + (status !== "loading" && fetched_at ? " 当前显示上次成功获取的数据。" : "");
+    const notice = element("p", message, "innovation-notice");
+    notice.setAttribute("role", "status");
+    card.append(notice);
+  }
+  if (items.length) {
+    const fields = [
+      ["category", "项目类别"], ["required", "最高分值要求"],
+      ["earned", "有效分值"], ["returned", "退回分值"],
+    ];
+    const table = element("table", "", "innovation-table");
+    const heading = table.createTHead().insertRow();
+    for (const [, label] of fields) {
+      const cell = element("th", label);
+      cell.scope = "col";
+      heading.append(cell);
+    }
+    const body = table.createTBody();
+    for (const item of items) {
+      const row = body.insertRow();
+      for (const [key] of fields) {
+        const value = item[key];
+        row.append(element("td", value == null || String(value).trim() === "" ? "—" : String(value)));
+      }
+    }
+    card.append(table);
+  } else if (fetched_at || status === "idle" || status === "ok") {
+    card.append(element("p", "教务暂无创新创业/二课学分记录", "innovation-notice"));
+  }
+  const provenance = fetched_at
+    ? `来自教务创新创业学分查询，获取于 ${fetched_at.replace("T", " ")}`
+    : "来自教务创新创业学分查询";
+  const meta = element("div", "", "grade-summary-meta innovation-meta");
+  const link = element("a", "去教务查看");
+  link.href = "https://jwglxt.zstu.edu.cn/jwglxt/xmfzgl/xshdfzcx_cxXshdfzcxIndex.html?gnmkdm=N4780&layout=default";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  meta.append(element("div", provenance), element("div", "此处为教务学分汇总，范围限于教务认定的分值，不含独立活动或志愿工时记录。"), link);
+  card.append(meta);
+  return card;
+}
+
 function renderGradesPanel() {
   const nodes = academicSummary ? [renderAcademicSummary()] : [];
+  nodes.push(renderInnovationCredits());
   if (!gradesCache.length) {
     inbox.replaceChildren(...nodes, statePanel("教务暂未公布课程成绩", "", "empty"));
     return;
@@ -1468,9 +1525,28 @@ async function refreshAcademicSummary(requestId) {
   }
 }
 
+async function refreshInnovationCredits() {
+  const requestId = ++innovationRequest;
+  try {
+    const data = await (await request(api + "/api/innovation-credits")).json();
+    if (data?.source !== "jw" || !Array.isArray(data.items)) throw new Error("Invalid innovation credits");
+    if (requestId !== innovationRequest) return;
+    innovationCredits = data;
+  } catch (error) {
+    if (requestId !== innovationRequest) return;
+    const unavailable = error.status === 404 && (serverNative || serverDemo || isFilePreview);
+    const status = unavailable ? "idle" : error.status === 401 ? "needs_reauth" : "error";
+    innovationCredits = { ...innovationCredits, status };
+  }
+  if (currentTab === "grades") renderGradesPanel();
+}
+
 async function refreshGradesCount() {
   const requestId = ++gradesRequest;
-  if (currentTab === "grades") refreshAcademicSummary(requestId);
+  if (currentTab === "grades") {
+    refreshAcademicSummary(requestId);
+    refreshInnovationCredits();
+  }
   let rows;
   try {
     rows = await (await request(api + "/api/grades")).json();
@@ -3309,6 +3385,7 @@ function connectEventStream() {
 async function syncPlatform(platform) {
   const response = await fetch(api + "/api/sync/" + encodeURIComponent(platform), { method: "POST", signal: AbortSignal.timeout(240000) });
   if (!response.ok) {
+    if (platform === "jw" && currentTab === "grades") refreshInnovationCredits();
     const body = await response.json().catch(() => null);
     const detail = body?.detail;
     throw new Error(detail ? Array.from(typeof detail === "string" ? detail : JSON.stringify(detail)).slice(0, 120).join("") : "HTTP " + response.status);

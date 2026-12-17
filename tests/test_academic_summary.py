@@ -72,7 +72,8 @@ def test_fetch_academic_summary_single_read(status, url, html, success):
         assert result is None
 
 
-def test_fetch_all_keeps_other_results_when_summary_times_out(monkeypatch, tmp_path):
+@pytest.mark.parametrize("innovation_status", ["ok", "needs_vpn"])
+def test_fetch_all_keeps_other_results_when_summary_times_out(monkeypatch, tmp_path, innovation_status):
     session = Mock()
     session.get.side_effect = requests.Timeout
     monkeypatch.setattr(jw, "_ensure_jw_session", lambda *a, **kw: ("2040", "3"))
@@ -80,13 +81,24 @@ def test_fetch_all_keeps_other_results_when_summary_times_out(monkeypatch, tmp_p
         "start": "2040-09-03", "end": "2041-01-20", "weeks": 20,
     })
     scores = [{"kcmc": "合成课程", "cj": "83", "xf": "0.5", "jd": "3.8", "xfjd": "1.9"}]
-    monkeypatch.setattr(jw, "_post_jw_json", lambda _, url, *a, **kw: {
-        "items": scores if url == jw.SCORE_API_URL else [],
-    })
+
+    def post(_, url, *args, **kwargs):
+        if url == jw.INNOVATION_API_URL:
+            if innovation_status == "needs_vpn":
+                raise requests.Timeout
+            return {"totalCount": 1, "items": [{"xmlbmc": "合成类别", "zgfzyq": "8", "sjyxfz": 0, "thfzcz": "0"}]}
+        return {"items": scores if url == jw.SCORE_API_URL else []}
+
+    monkeypatch.setattr(jw, "_post_jw_json", post)
     cookie = tmp_path / "cookies.json"
     cookie.write_text("[]", encoding="utf-8")
     result = jw.fetch_all(cookie, session=session)
     assert result["academic_summary"] is None
+    assert result["innovation_status"] == innovation_status
+    assert result["innovation_complete"] is (innovation_status == "ok")
+    assert result["innovation"] == (
+        [{"category": "合成类别", "required": "8", "earned": 0, "returned": "0"}] if innovation_status == "ok" else []
+    )
     assert result["scores"] == jw.parse_scores(scores)
     assert result["scores"]
     assert result["tasks"] == result["timetable"] == []
