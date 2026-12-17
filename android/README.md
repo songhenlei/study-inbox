@@ -60,18 +60,22 @@
 
 ## 在这台开发机上编译
 
-工具链在主仓库，不在这个 worktree 里：
+工具链在主仓库的 `android\.gradle\tools` 下：
 
 ```powershell
 $env:JAVA_HOME='<repo>\android\.gradle\tools\jdk17'
 $env:ANDROID_HOME='<repo>\android\.gradle\tools\sdk'
 $env:GRADLE_USER_HOME='<repo>\android\.gradle\home\.gradle'
-cd <repo>-android-b\android
-& '<repo>\android\.gradle\tools\gradle-8.9\bin\gradle.bat' :core:test :app:assembleDebug
+$env:TEMP=$env:TMP='<repo>\.cache\tmp'   # 需可写
+cd <repo>\android
+& '<repo>\android\.gradle\tools\gradle-8.9\bin\gradle.bat' --offline "-Dkotlin.compiler.execution.strategy=in-process" :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
 Debug APK 在 `android/app/build/outputs/apk/debug/app-debug.apk`。明文 HTTP 仍由 `network_security_config.xml` 允许，只用于连自己的电脑。
 
-## 本次实际跑过的检查
+## 本次实际跑过的检查（2026-12-17）
 
-构建结果见同一次提交说明和 `<repo-external-tmp>\sync-probe\IMPL-BY.md`。没有真机或模拟器，没有用真实账号登录任何平台。
+- `:core:test` **43 项** + `:app:testDebugUnitTest` **4 项**全过，`:app:assembleDebug` 成功（APK 最近一次 28,347,413 字节；调试 APK 不入库，本机在 `android/dist/study-inbox-debug.apk`）。
+- Windows 上的 Android 15 模拟器（emulator 37.3.10 + `system-images;android-35;google_apis;x86_64`，WHPX）验收通过：安装/启动、收件箱/平台/已忽略/设置四页、本地 SQLite 与冷重启持久化、五平台只读同步（易班 3、雨课堂 34 仅本地 course、教务 4、MOOC 0、学习通 25）、手机↔电脑双向同步（含 PC `done→todo`）、登录页 UI（易班不误报、安全区、视口/文案）均通过。教务 WebView 登录页在模拟器里白屏（宿主 aTrust 不覆盖模拟器网络），已登录态直接抓 API 正常。
+- **没有真机验收**，也没有在模拟器里输入真实平台密码（用本机有效 cookie 注入）；模拟器与测试服务已停、cookie 已清空。
+- 证据：`<repo-external-tmp>\emu-acceptance\复验-报告.md`（及 `报告.md`、`da3-*`、`20~24-login-*`）；早先构建记录 `<repo-external-tmp>\sync-probe\IMPL-BY.md`。

@@ -6,16 +6,18 @@
 
 学习事务收件箱：把学习通 / 易班优课 / 雨课堂 / 教务 / 中国大学 MOOC 的作业、考试、通知、网课、课表、成绩收进本机清单；只读、跳回原平台，不代做、不代考、不签到。启动与架构见 [docs/启动-Rust网关.md](docs/启动-Rust网关.md)。
 
-## 当前并行工作流（2026-12-17）
+## 当前状态（2026-12-17 13:1x 收口）
 
-| 工作流 | 负责 | 目录/文件 |
-|---|---|---|
-| Android 端 | Grok | `android/**`、`docs/安卓-适配方案.md`、`docs/android-*.md` |
-| iOS 网页端 | 主会话（DSH） | `web/**` 的移动端部分、`docs/ios-web.md` |
-| Agent 可编辑接口 | 主会话（DSH） | `server/agent_api.py`、`core/store.py`、`docs/agent-api.md`（v1 已合入 `5d97b6d`） |
-| 桌面壳 / Rust / 适配器 | 主会话（DSH） | `rust-core/**`、`adapters/**`、`server/**` |
+2026-12-17 的并行工作（Android B + DE/DE2 修复、PC 设备同步、Web 学期/SSE、JW 学业汇总、Windows 打包、日程表与 Agent 页）**均已合并进 main 并推送**；当前没有并行 agent 在工作。新任务仍按下面的规则另开分支/worktree、只改自己的范围、由主会话合并。各领域入口：
 
-状态表和规则以 [docs/并行工作.md](docs/并行工作.md) 为准，本文件只重复硬规则。
+| 领域 | 目录/文档 |
+|---|---|
+| Android | `android/**`、`android/README.md`、`docs/android-*.md`、`docs/安卓-适配方案.md` |
+| Web/桌面 | `web/**`（改 `?v=`）、`rust-core/**`、`docs/启动-Rust网关.md`、`docs/应用壳-WebView2.md` |
+| 后端/接口 | `server/**`、`core/**`、`adapters/**`、`docs/agent-api*.md`、`docs/agent-assistant.md`、`docs/device-sync.md` |
+| 共享文档 | `docs/进展.md`（只追加）、`docs/并行工作.md`、`docs/decisions.md`、`docs/README.md` |
+
+状态表和规则以 [docs/并行工作.md](docs/并行工作.md) 为准，本文件只重复硬规则。当前测试：Python 378 passed, 1 skipped；Rust 55；Android core 43 + app 4。
 
 ## 硬规则
 

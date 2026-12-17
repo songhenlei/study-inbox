@@ -24,8 +24,8 @@
 4. 隐藏进程先请求 `http://127.0.0.1:8789/api/health`。已经是自己的服务（正文里有 `ok`）就执行 `start "" http://127.0.0.1:8789/web/` 并退出，不会再抢日志文件。
 5. 否则把网关的标准输出接到 `pythonw -m rust-core.launcher --worker-pipe`：
    - 网关听 `127.0.0.1:8789`（可用 `STUDY_INBOX_PORT` 改）。
-   - 网关直接读 SQLite，回答 6 个 GET：`/api/health`、`/api/tasks`、`/api/online-courses`、`/api/grades`、`/api/timetable`、`/api/calendar`，并托管 `/web/`。
-   - 其余 `/api/*`（同步、登录、打开链接、忽略、删除、导入、导出、SSE）反代到 Python worker。worker 端口默认 **8790**（`STUDY_INBOX_WORKER_PORT`）。网关把这个端口写到管道，由 launcher 拉起 uvicorn。不是每次扫描一个空闲端口。
+   - 网关直接读 SQLite，回答 6 个 GET：`/api/health`、`/api/tasks`、`/api/online-courses`、`/api/grades`、`/api/timetable`、`/api/calendar`，并托管 `/web/`；另在网关内处理 Agent 页后端 `/api/assistant/config|chat|confirm|cancel`（见 `docs/agent-assistant.md`）。
+   - 其余 `/api/*`（同步、登录、打开链接、忽略、删除、导入、导出、SSE、`/api/schedule`、Agent v2 等）反代到 Python worker。worker 端口默认 **8790**（`STUDY_INBOX_WORKER_PORT`）。网关把这个端口写到管道，由 launcher 拉起 uvicorn。不是每次扫描一个空闲端口。
    - 网关用 `cmd.exe /c start "" <url>` 打开**默认浏览器**。
 6. 网关文件不存在，或上面的启动失败，才退回 Python：`python -m rust-core.launcher`（没有 `rust-core/launcher.py` 时是 `python -m server.launch`），仍是本机 8789。
 

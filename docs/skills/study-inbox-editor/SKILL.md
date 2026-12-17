@@ -1,6 +1,6 @@
 ---
 name: study-inbox-editor
-description: 通过 Study Inbox Agent API v2（/api/agent/v2）与 CLI 安全查询和批量编辑学习事务收件箱中的课表、课程、作业/考试/通知任务、忽略列表、永久屏蔽与学期/节次设置。
+description: 通过 Study Inbox Agent API v2（/api/agent/v2）与 CLI 安全查询和批量编辑学习事务收件箱中的课表、课程、日程、作业/考试/通知任务、忽略列表、永久屏蔽与学期/节次设置。
 ---
 
 # Study Inbox 编辑器（`study-inbox-editor`）
@@ -15,6 +15,7 @@ description: 通过 Study Inbox Agent API v2（/api/agent/v2）与 CLI 安全查
 - 编辑课表/课程：加课、改教室/教师/周次/学分/课程名、删课、整门课批量修改或删除、把教务/导入排课转为持久 `manual` 排课、导入课表文本/JSON、清空课表；
 - 编辑任务：自然语言解析任务草稿、新增手动任务、修改任务标题/类型/课程/开考或截止时间/日期提示/状态（含标完成/取消完成）/链接、幂等 upsert、忽略或恢复任务、彻底删除；
 - 管理忽略与屏蔽：忽略/恢复单条任务或整门课、**恢复已删除排课的 `timetable` 指纹**、彻底删除整门课、解除 `deleted` 永久屏蔽；
+- 日程（`schedule_events`，实际起止时钟时间）：查询、新增、修改标题/起止时间/地点/备注、删除；
 - 修改学期与作息时间：设置开学第一周周一、总周数、12 节上课开始时间、每节时长，或一键切回跟随教务校历。
 
 ### 明确拒绝（红线）
@@ -50,7 +51,7 @@ description: 通过 Study Inbox Agent API v2（/api/agent/v2）与 CLI 安全查
    - 首次调用先读 `GET /api/agent/v2/manifest`（CLI：`study-inbox-agent.py manifest --json`），确认端点、字段白名单与操作名。
    - 若返回 `404`，降级调用 `GET /api/agent/v1/manifest`，告知用户服务端仅支持 v1 课表编辑。
 2. **读现状（获取精确 ID 与 `revision`）**
-   - 按目标资源调用 `GET /api/agent/v2/state`、`/timetable`、`/courses`、`/tasks?include_ignored=true`、`/ignore`、`/settings`。
+   - 按目标资源调用 `GET /api/agent/v2/state`、`/timetable`、`/schedule`、`/courses`、`/tasks?include_ignored=true`、`/ignore`、`/settings`。
    - 记录当前 `revision`、目标记录精确 `id` 与 `source`（区分 `manual` 与平台同步来源）。
 3. **预演（`dry_run: true`）**
    - 构造 `operations` 与 `expected_revision`，调用 `POST /api/agent/v2/apply`（保持 `dry_run: true`；CLI 默认不加 `--commit` 即预演）。
@@ -65,6 +66,16 @@ description: 通过 Study Inbox Agent API v2（/api/agent/v2）与 CLI 安全查
 ---
 
 ## 4. 常用场景与操作模板
+
+### 场景 S：日程（实际时钟时间；先 dry_run 再 `--commit`）
+- 读：`GET /api/agent/v2/schedule` 返回 `{revision, count, events:[{id,title,start_at,end_at,location,note,source,created_at,updated_at}]}`。
+- 操作（与其它 ops 同一 `apply` 批次，整批原子）：
+```json
+{"op": "schedule.add", "title": "答疑", "start_at": "2026-12-17T15:00:00", "end_at": "2026-12-17T16:00:00", "location": "图书馆", "note": ""}
+{"op": "schedule.update", "id": 3, "title": "答疑（改）", "start_at": "2026-12-17T15:30:00", "end_at": "2026-12-17T16:30:00"}
+{"op": "schedule.delete", "id": 3}
+```
+- 时间为北京时间 naive ISO（`YYYY-MM-DDTHH:MM:SS`）；`end_at > start_at`，最长 31 天；`source` 由服务端设置（Agent 写入为 `agent`）。日程表 UI 的 7 天 × 06:00–24:00 真实时钟轴会读取这里。
 
 ### 场景 A：课表增 / 改 / 删与整门课改名
 ```json

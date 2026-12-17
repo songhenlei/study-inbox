@@ -15,7 +15,8 @@
 | [启动-Rust网关.md](启动-Rust网关.md) | 正常启动、端口表、浏览器分别开在哪 | ⭐ |
 | [交付说明.md](交付说明.md) | 给同学/新电脑：打包、启动、验证 | ⭐ |
 | [agent-api.md](agent-api.md) | Agent 改课表/课程的接口（`/api/agent/v1`） | ⭐ |
-| [agent-api-v2.md](agent-api-v2.md) | Agent 全量可编辑接口（`/api/agent/v2`）、学期设置与 CLI | ⭐ |
+| [agent-api-v2.md](agent-api-v2.md) | Agent 全量可编辑接口（`/api/agent/v2`，含日程）、学期设置与 CLI | ⭐ |
+| [agent-assistant.md](agent-assistant.md) | Agent 页后端（Rust 网关 `/api/assistant/*`）：OpenAI 兼容、工具白名单、逻辑沙箱、预览确认与 key 配置 | ⭐ |
 | [device-sync.md](device-sync.md) | 手机↔电脑任务同步（`/api/device/sync`、平台归属） | ⭐ |
 | [android-local-sync.md](android-local-sync.md) | B 方案规格：Android 手机适配器 + 本地库 + 双向同步 | 🚧 |
 | [skills/study-inbox-editor/SKILL.md](skills/study-inbox-editor/SKILL.md) | Study Inbox Agent Skill 草案（操作流程、红线与 CLI 示例） | ⭐ |

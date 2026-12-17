@@ -11,7 +11,7 @@
 2. **双击桌面图标「Study Inbox」**（快捷方式经 `wscript → start-app.vbs → 隐藏 cmd` 拉起 `rust-core\bin\study-inbox-app.exe`，避免无签名 exe 的启动安全提示；不建议在升权终端里直接运行 exe，WebView2 会报 0x80070005），即可直接打开独立的原生桌面应用窗口（基于系统 WebView2，不依赖默认浏览器，关闭窗口自动清理本应用拉起的服务）。
    - 如需命令行启动、局域网/手机访问或演示模式，仍可运行 `start.cmd` / `start.cmd lan` / `start.cmd demo`。
 3. 在「设置」中选择要连接的平台，逐个点「登录」，在弹出的独立登录窗口用自己的账号登录。
-4. 打开「课表」→「导入课表」，选择教务系统导出的文字版 PDF 或「粘贴文本」，再点「确认导入」。
+4. 打开「日程表」→「导入课表」，选择教务系统导出的文字版 PDF 或「粘贴文本」，再点「确认导入」。
 
 命令行入口 `start.cmd` 在后台启动网关与隐藏 worker，默认浏览器打开 http://127.0.0.1:8789/web/，用 `stop.cmd` 退出。平台登录使用独立 Edge 登录窗，状态保存在本机。
 
@@ -19,7 +19,7 @@
 
 文档地图见 [`docs/README.md`](docs/README.md)；当前状态与时间线见 [`docs/进展.md`](docs/进展.md) 顶部；并行分工与目录边界见 [`docs/并行工作.md`](docs/并行工作.md)。
 
-**数据保存在本机。** 登录状态在 `.cache/`（cookie 是明文 JSON，没有应用层加密），事项、课表、成绩、网课在 `server/tasks.sqlite3`。应用不会上传这些文件。分享项目时排除 `.cache/`、`.venv/`、`server/tasks.sqlite3*`。
+**数据保存在本机。** 登录状态在 `.cache/`（cookie 是明文 JSON，没有应用层加密），事项、课表、成绩、网课、日程在 `server/tasks.sqlite3`；Agent 页的模型 key 在 `.cache/assistant-config.json`（明文、本机）。应用不会上传这些文件。分享项目时排除 `.cache/`、`.venv/`、`server/tasks.sqlite3*`。
 
 **教务系统公网 IP 返回 483（仅限内网）。** 同步教务需要校园网或学校零信任 VPN（aTrust）。2026-12-15 曾记录过公网直连，当天晚上起已经不行，不要再按「免 VPN」操作。
 
@@ -54,7 +54,7 @@ start.cmd
 
 面向本机或授权远程 LLM / CLI Agent 提供：
 - `/api/agent/v1`（课表与课程编辑，保持兼容）：见 [`docs/agent-api.md`](docs/agent-api.md)；
-- `/api/agent/v2`（全量接口：课表/课程/作业与考试任务/忽略与课表指纹/永久屏蔽/学期设置；默认 `dry_run` 预演、跨资源单事务原子写入、持久化 `revision` 乐观锁与非回环 Token 鉴权；成绩/网课进度/凭据严格只读）：见 [`docs/agent-api-v2.md`](docs/agent-api-v2.md)；
+- `/api/agent/v2`（全量接口：课表/课程/日程/作业与考试任务/忽略与课表指纹/永久屏蔽/学期设置；默认 `dry_run` 预演、跨资源单事务原子写入、持久化 `revision` 乐观锁与非回环 Token 鉴权；成绩/网课进度/凭据严格只读）：见 [`docs/agent-api-v2.md`](docs/agent-api-v2.md)；
 - 命令行工具 [`scripts/study-inbox-agent.py`](scripts/study-inbox-agent.py) 与 Skill [`docs/skills/study-inbox-editor/SKILL.md`](docs/skills/study-inbox-editor/SKILL.md)（已装到本机 skills）。
 
 手机↔电脑任务同步（Android **B** 方案）见 [`docs/device-sync.md`](docs/device-sync.md) 与规格 [`docs/android-local-sync.md`](docs/android-local-sync.md)；Android 端 B 版已合入 main（App 内登录/手机适配器/本地库，单元测试与 APK 构建通过；**Android 15 模拟器验收通过 2026-12-17**：四页/本地库/五平台同步/双向同步/登录页，教务 WebView 白屏属环境限制；**未真机**），详见 [`docs/进展.md`](docs/进展.md)。
@@ -86,7 +86,7 @@ python -m venv .venv
 3. iPhone 用 Safari 打开该地址，可用「添加到主屏幕」。安卓可安装 `android/README.md` 里的原生客户端（B 版：手机自己登录平台/本地库；可选填 `http://<电脑 IP>:8789` 做手机↔电脑同步）。
 4. 电脑和手机在同一个 Tailscale 账号下时，若本机能跑通 `tailscale ip -4`，窗口会多打一行 Tailscale 地址。
 
-手机端可以看作业、考试、网课、课表、成绩、已忽略，并做忽略、删除和手动导入。登录按钮在远程页面上不可用。点开原平台链接会在手机浏览器打开，不带电脑上的 cookie。「全部同步」打的是电脑上的服务。用完执行 `stop.cmd`。公网来源的写请求会被拒绝，但同一局域网里的设备能读到本机数据。iOS 网页端的真机验收清单和 PWA 待办见 [`docs/ios-web.md`](docs/ios-web.md)（**尚未在真机 Safari 验收**）。
+手机端可以看作业、考试、网课、日程表、成绩、已忽略，并做忽略、删除和手动导入。登录按钮在远程页面上不可用。点开原平台链接会在手机浏览器打开，不带电脑上的 cookie。「全部同步」打的是电脑上的服务。用完执行 `stop.cmd`。公网来源的写请求会被拒绝，但同一局域网里的设备能读到本机数据。iOS 网页端的真机验收清单和 PWA 待办见 [`docs/ios-web.md`](docs/ios-web.md)（**尚未在真机 Safari 验收**）。
 
 ## 无真实账号的演示
 
