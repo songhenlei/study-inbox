@@ -1,4 +1,4 @@
-package org.studyinbox.mobile.ui
+﻿package org.studyinbox.mobile.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -66,7 +66,7 @@ fun SettingsScreen(
             }
             if (data.online && !data.loading) Text("日程、成绩和网课已刷新", style = MaterialTheme.typography.bodySmall)
             data.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            TextButton(onClick = onWeb) { Text("网页版（备用）") }
+            TextButton(onClick = onWeb) { Text("电脑版（备用）") }
         }
         SettingsSection("Agent") {
             Text("通过共享文件夹，让外部工具整理学习任务。", style = MaterialTheme.typography.bodySmall)

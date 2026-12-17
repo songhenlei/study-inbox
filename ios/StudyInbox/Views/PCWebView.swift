@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 import WebKit
 
 @MainActor
@@ -81,7 +81,7 @@ struct PCWebView: View {
                     }
                 }
             }
-            .navigationTitle("网页版（备用）")
+            .navigationTitle("电脑版（备用）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

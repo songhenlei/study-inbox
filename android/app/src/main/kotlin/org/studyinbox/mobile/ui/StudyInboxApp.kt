@@ -1,4 +1,4 @@
-package org.studyinbox.mobile.ui
+﻿package org.studyinbox.mobile.ui
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.RowScope
@@ -243,7 +243,7 @@ private fun titleFor(route: String) = when (route) {
     "settings" -> "设置"
     "schedule" -> "日程表"
     "grades" -> "课程成绩"
-    "pc" -> "网页版（备用）"
+    "pc" -> "电脑版（备用）"
     "bridge" -> "外部 Agent（文件桥）"
     else -> "学习"
 }

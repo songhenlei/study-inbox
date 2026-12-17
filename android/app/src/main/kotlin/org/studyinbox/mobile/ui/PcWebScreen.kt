@@ -1,4 +1,4 @@
-package org.studyinbox.mobile.ui
+﻿package org.studyinbox.mobile.ui
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
@@ -140,7 +140,7 @@ fun PcWebScreen(address: String, token: String, export: () -> Unit) {
         if (failed) {
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("无法打开网页版，请检查电脑地址和网络。")
+                    Text("无法打开电脑版界面，请检查电脑地址和网络。")
                     Button(onClick = {
                         failed = false
                         loading = true

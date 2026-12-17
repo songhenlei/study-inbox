@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var model: InboxModel
@@ -173,7 +173,7 @@ struct SettingsView: View {
             Divider()
             Button { showingWeb = true } label: {
                 HStack {
-                    Label("网页版（备用）", systemImage: "safari")
+                    Label("电脑版（备用）", systemImage: "safari")
                     Spacer()
                     chevron
                 }
