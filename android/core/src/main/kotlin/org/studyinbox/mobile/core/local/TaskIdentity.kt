@@ -1,6 +1,12 @@
 package org.studyinbox.mobile.core.local
 
 import java.security.MessageDigest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import org.studyinbox.mobile.core.StudyTask
+import org.studyinbox.mobile.core.apiJson
+import org.studyinbox.mobile.core.text
 
 /**
  * 与 `core/store.py` 的 `make_id` 一致。
@@ -42,3 +48,32 @@ object TaskIdentity {
         append('"')
     }
 }
+
+internal fun TaskTables.rememberAgentIdentity(task: StudyTask) {
+    if (!task.nativeId.isNullOrBlank() ||
+        task.id != TaskIdentity.makeId(task.source, null, task.title, task.course, task.type)
+    ) return
+    meta.putIfAbsent(agentIdentityKey(task.source, task.id), buildJsonObject {
+        put("title", task.title)
+        put("course", task.course)
+        put("type", task.type)
+    }.toString())
+}
+
+internal fun TaskTables.restoreAgentIdentity(task: StudyTask): StudyTask {
+    val raw = meta[agentIdentityKey(task.source, task.id)] ?: return task
+    val fields = apiJson.parseToJsonElement(raw).jsonObject
+    return task.copy(title = checkNotNull(fields.text("title")), course = fields.text("course"),
+        type = checkNotNull(fields.text("type")))
+}
+
+internal fun TaskTables.discardAgentEdits(source: String, id: String) {
+    ops.removeAll { it.platform == source && it.taskId == id && it.op == AgentFileBridge.AGENT_QUEUE }
+    forgetAgentIdentity(source, id)
+}
+
+internal fun TaskTables.forgetAgentIdentity(source: String, id: String) {
+    meta.remove(agentIdentityKey(source, id))
+}
+
+private fun agentIdentityKey(source: String, id: String) = "bridge.identity.$source.$id"
