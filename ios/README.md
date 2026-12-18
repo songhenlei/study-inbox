@@ -1,4 +1,4 @@
-# 课帆 CourseSail · iPhone 原生客户端 v3
+﻿# 课帆 CourseSail · iPhone 原生客户端 v3
 
 适用于 iOS 17 及以上版本。底部有学习、日程表、课程成绩、Agent 和设置五个入口。无需连接电脑即可登录平台并在手机上同步任务。
 
@@ -36,6 +36,6 @@ xcodebuild test -project ios/StudyInbox.xcodeproj -scheme StudyInbox \
   -destination 'platform=iOS Simulator,name=<可用 iPhone 名称>' CODE_SIGNING_ALLOWED=NO
 ```
 
-iOS 原生 v3 与 12-18 审计修复已合入 main。GitHub Actions run `50265570201`（`work/ios/20261218-final-ci`）编译并通过 44 项 XCTest。用户 12-17 17:44 在 iPhone 侧载 v3 并验证五平台抓取成功，12-18 最终品牌 IPA 待真机复验。44 项由 v3 基线 25 项和审计新增 19 项组成，覆盖写入鉴权、导入与刷新竞争、登录、任务状态、日程时间与重叠、SQLite 读取失败保护、Agent 凭据与确认冲突。网络用例使用模拟传输。
+iOS 原生 v3 与 12-18 审计修复已合入 main。GitHub Actions run `50274599946`（`work/ios/20261218-final-ci`）编译并通过 45 项 XCTest。用户 12-17 17:44 在 iPhone 侧载 v3 并验证五平台抓取成功，12-18 最终品牌 IPA 待真机复验。44 项由 v3 基线 25 项和审计新增 19 项组成，覆盖写入鉴权、导入与刷新竞争、登录、任务状态、日程时间与重叠、SQLite 读取失败保护、Agent 凭据与确认冲突。网络用例使用模拟传输。
 
-最终未签名 IPA 为 `下载目录\CourseSail-final-unsigned.ipa`（1,271,856 字节，SHA256 `E74B7DD81F5EE48FC303984B6BC1C13267A77BBF232895FD41EABF6A60ED6B88`）。[侧载指南](SIDELOAD.md)
+最终未签名 IPA 为 `下载目录\CourseSail-final-unsigned.ipa`（1,272,505 字节，SHA256 `787B4D0A715DC4ACC36E66A1B1256F78CE4A4EA85BB683003D9570C77DC20441`）。[侧载指南](SIDELOAD.md)

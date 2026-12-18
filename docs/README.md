@@ -1,4 +1,4 @@
-# 文档索引
+﻿# 文档索引
 
 > 2026-12-18 审计收口。先看 **现状** 和 **并行工作** 两页，其余按需翻。
 > 状态标记：⭐ 现在有效 / 🚧 计划中 / 🕘 历史快照（只当记录，不要照它操作） / 🗂 调研资料。
@@ -59,7 +59,7 @@
 | [Rust迁移-夜间接力.md](Rust迁移-夜间接力.md)、[Rust平台适配-第一轮.md](Rust平台适配-第一轮.md) | Rust 独立模式与适配器离线验收 | ⭐/🕘 视章节 |
 | [移动端 v3 规格](mobile-v3-网页同构.md) | 与电脑版对齐的界面、操作与验收 | ⭐ |
 | [Android 原生客户端](../android/README.md) | 安装、构建与模拟器验证 | ⭐ |
-| [iOS 原生客户端](../ios/README.md) | v3 使用、XcodeGen 与 44 项 XCTest | ⭐ |
+| [iOS 原生客户端](../ios/README.md) | v3 使用、XcodeGen 与 45 项 XCTest | ⭐ |
 | [iOS 侧载指南](../ios/SIDELOAD.md) | 最终 IPA、签名安装与真机复验 | ⭐ |
 | [课帆 CourseSail 品牌](../brand/README.md)、[Android 图标验收](android-品牌图标.md) | 双帆图标、设计与导出 | ⭐ |
 

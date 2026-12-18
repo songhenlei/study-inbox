@@ -1,4 +1,4 @@
-# study-inbox 仓库协作约定（给编码 Agent）
+﻿# study-inbox 仓库协作约定（给编码 Agent）
 
 先读：[docs/README.md](docs/README.md) → [docs/并行工作.md](docs/并行工作.md) → [docs/进展.md](docs/进展.md) 顶部。
 
@@ -18,7 +18,7 @@
 | 后端/接口 | `server/**`、`core/**`、`adapters/**`、`docs/agent-api*.md`、`docs/agent-assistant.md`、`docs/device-sync.md` |
 | 共享文档 | `docs/进展.md`（只追加）、`docs/并行工作.md`、`docs/decisions.md`、`docs/README.md` |
 
-状态表和规则见 [并行工作](docs/并行工作.md)。最终验证为 pytest **459 passed, 1 skipped**，Rust **69 项**（桌面壳 8 + 网关 61），Android **core 66 + app 4**，iOS **44 项 XCTest**（GitHub Actions run `50265570201`），Web 四资源 `?v=20261218c`。`check_grades_ui.cjs`、`check_schedule_ui.py`、`check_agent_chat_ui.py`（12 组）、`check_audit_web_ui.py`（11 组）均通过。iOS 原生 v3 与 12-18 审计修复已合入 main。GitHub Actions run `50265570201`（`work/ios/20261218-final-ci`）编译并通过 44 项 XCTest。用户 12-17 17:44 在 iPhone 侧载 v3 并验证五平台抓取成功，12-18 最终品牌 IPA 待真机复验。最终 Android APK 为 28,823,154 字节，真机按用户决定略过。
+状态表和规则见 [并行工作](docs/并行工作.md)。最终验证为 pytest **465 passed, 1 skipped**，Rust **69 项**（桌面壳 8 + 网关 61），Android **core 67 + app 4**，iOS **45 项 XCTest**（GitHub Actions run `50274599946`），Web 四资源 `?v=20261218d`。`check_grades_ui.cjs`、`check_schedule_ui.py`、`check_agent_chat_ui.py`（12 组）、`check_audit_web_ui.py`（11 组）均通过。iOS 原生 v3 与 12-18 审计修复已合入 main。GitHub Actions run `50274599946`（`work/ios/20261218-final-ci`）编译并通过 45 项 XCTest。用户 12-17 17:44 在 iPhone 侧载 v3 并验证五平台抓取成功，12-18 最终品牌 IPA 待真机复验。最终 Android APK 为 28,934,220 字节，真机按用户决定略过。
 
 ## 硬规则
 

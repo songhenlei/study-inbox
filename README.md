@@ -1,4 +1,4 @@
-# 课帆 CourseSail
+﻿# 课帆 CourseSail
 
 <img align="right" src="web/icons/coursesail-128.png" width="88" height="88" alt="课帆的双帆与书页图标">
 
@@ -63,7 +63,7 @@ start.cmd
 - `/api/agent/v2`（全量接口：课表/课程/日程/作业与考试任务/忽略与课表指纹/永久屏蔽/学期设置；默认 `dry_run` 预演、跨资源单事务原子写入、持久化 `revision` 乐观锁与非回环 Token 鉴权；成绩/网课进度/凭据严格只读）：见 [`docs/agent-api-v2.md`](docs/agent-api-v2.md)；
 - 命令行工具 [`scripts/study-inbox-agent.py`](scripts/study-inbox-agent.py) 与 Skill [`docs/skills/study-inbox-editor/SKILL.md`](docs/skills/study-inbox-editor/SKILL.md)（已装到本机 skills）。
 
-手机端为原生 v3。[Android 客户端](android/README.md)支持手机登录、本地库和[可选电脑同步](docs/device-sync.md)。Android 原生 v3 与 12-18 审计修复已合入 main。Android 15 模拟器已用合成后端复验，真机验收按用户决定略过。[iOS 客户端](ios/README.md)提供[侧载指南](ios/SIDELOAD.md)。iOS 原生 v3 与 12-18 审计修复已合入 main。GitHub Actions run `50265570201`（`work/ios/20261218-final-ci`）编译并通过 44 项 XCTest。用户 12-17 17:44 在 iPhone 侧载 v3 并验证五平台抓取成功，12-18 最终品牌 IPA 待真机复验。
+手机端为原生 v3。[Android 客户端](android/README.md)支持手机登录、本地库和[可选电脑同步](docs/device-sync.md)。Android 原生 v3 与 12-18 审计修复已合入 main。Android 15 模拟器已用合成后端复验，真机验收按用户决定略过。[iOS 客户端](ios/README.md)提供[侧载指南](ios/SIDELOAD.md)。iOS 原生 v3 与 12-18 审计修复已合入 main。GitHub Actions run `50274599946`（`work/ios/20261218-final-ci`）编译并通过 45 项 XCTest。用户 12-17 17:44 在 iPhone 侧载 v3 并验证五平台抓取成功，12-18 最终品牌 IPA 待真机复验。
 
 成绩页另提供只读接口 `GET /api/academic-summary`：教务官方平均学分绩点（GPA）与已获/要求/未获学分，来自教务「学生学业情况查询」页面；页面不自行计算累计绩点。
 
@@ -152,6 +152,6 @@ samples/      合成样例（不含真实数据）
 
 ## 测试
 
-2026-12-18 审计收口（最终验证）：pytest **459 passed, 1 skipped**，Rust **69 项**（桌面壳 8 + 网关 61），Android **core 66 + app 4**，iOS **44 项 XCTest**（GitHub Actions run `50265570201`），Web 四资源 `?v=20261218c`。`check_grades_ui.cjs`、`check_schedule_ui.py`、`check_agent_chat_ui.py`（12 组）、`check_audit_web_ui.py`（11 组）均通过。pytest 跳过项为 `tests/test_timetable.py::test_sample_pdf`（需要有效的 `STUDY_INBOX_SAMPLE_PDF`）。当前提交以 `git log -1` 为准，历史 hash 说明见 [进展](docs/进展.md)。
+2026-12-18 审计收口（最终验证）：pytest **465 passed, 1 skipped**，Rust **69 项**（桌面壳 8 + 网关 61），Android **core 67 + app 4**，iOS **45 项 XCTest**（GitHub Actions run `50274599946`），Web 四资源 `?v=20261218d`。`check_grades_ui.cjs`、`check_schedule_ui.py`、`check_agent_chat_ui.py`（12 组）、`check_audit_web_ui.py`（11 组）均通过。pytest 跳过项为 `tests/test_timetable.py::test_sample_pdf`（需要有效的 `STUDY_INBOX_SAMPLE_PDF`）。当前提交以 `git log -1` 为准，历史 hash 说明见 [进展](docs/进展.md)。
 
 Windows 最终分发包待主会话重打，`final4` 和 `fixed.zip` 为 12-17 历史包。[分发包与验收记录](docs/Windows-打包验收-2026-12-17.md)
