@@ -11,7 +11,7 @@ class AgentFileBridgeTest {
     private val now = "2026-12-17T16:00:00"
     private val book = LocalTaskBook(MemoryPersistence())
     private val bridge = AgentFileBridge(book)
-    private val id = TaskIdentity.makeId("manual", null, "高数 📝", "微积分", "homework")
+    private val id = "manual:bridge:" + TaskIdentity.makeId("manual", null, "高数 📝", "微积分", "homework")
     private val add = """{"op":"task.add","entry":{"title":" 高数 📝 ","type":"homework","course":"微积分","due_at":"2026-12-20T15:59Z"}}"""
 
     @Test
@@ -169,7 +169,7 @@ class AgentFileBridgeTest {
         assertTrue(requests[0].body!!.contains("task.upsert"))
         assertTrue(requests[0].body!!.contains(id))
         assertTrue(requests.dropLast(1).all { it.url.endsWith("/api/agent/v2/apply") })
-        assertTrue(requests.last().url.endsWith("/api/tasks/$id"))
+        assertTrue(requests.last().url.endsWith("/api/tasks/" + java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")))
         assertTrue(requests.all { it.headers == pcTokenHeaders("test") })
     }
 
@@ -186,6 +186,16 @@ class AgentFileBridgeTest {
         assertEquals(-1, result.errors.single().index)
     }
 
+    @Test
+    fun taskAddUsesBridgeNamespaceDifferentFromPcManualHash() {
+        val pcManualId = TaskIdentity.makeId("manual", null, "高数 📝", "微积分", "homework")
+        assertTrue(run(add).ok)
+        val state = apiJson.parseToJsonElement(bridge.state(now, emptyList())) as JsonObject
+        val task = state.rows("tasks").single()
+        assertEquals(id, task.text("id"))
+        assertNotEquals(pcManualId, task.text("id"))
+        assertTrue(task.text("id")?.startsWith("manual:bridge:") == true)
+    }
     private fun run(operations: String, dryRun: Boolean = false) =
         bridge.execute("""{"version":1,"dry_run":$dryRun,"operations":[$operations]}""", now)
 
