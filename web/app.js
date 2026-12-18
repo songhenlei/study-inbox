@@ -3283,11 +3283,22 @@ async function login({ platform, logged_in }) {
   pending.set(platform, state);
   loginErrors.delete(platform);
   renderConnections();
+  const fail = message => {
+    pending.delete(platform);
+    loginErrors.set(platform, message);
+    renderConnections();
+    showToast(message, { type: "error", duration: 3000 });
+  };
   try {
-    const response = await fetch(api + "/api/login/" + encodeURIComponent(platform), {
+    const loginUrl = api + "/api/login/" + encodeURIComponent(platform);
+    const response = await fetch(loginUrl, {
       method: "POST", signal: AbortSignal.timeout(10000)
     });
-    if (!response.ok || !(await response.json())?.started) throw new Error();
+    const result = await response.json();
+    if (!response.ok || !result.started) {
+      fail(result.detail || "无法启动登录，请重试");
+      return;
+    }
     state.started = true;
     renderConnections();
     const deadline = Date.now() + 300000;
@@ -3297,14 +3308,22 @@ async function login({ platform, logged_in }) {
       if (checking || !pending.has(platform)) return;
       if (Date.now() >= deadline) {
         clearInterval(poll);
-        pending.delete(platform);
-        loginErrors.set(platform, "登录超时，请重试");
-        renderConnections();
-        showToast("登录超时，请重试。", { type: "error", duration: 3000 });
+        fail("登录超时，请重试");
         return;
       }
       checking = true;
       try {
+        const response = await fetch(loginUrl + "/status?attempt=" + result.attempt, {
+          cache: "no-store", signal: AbortSignal.timeout(5000)
+        });
+        if (!response.ok && response.status !== 404) return;
+        const status = await response.json();
+        if (response.status === 404 || status.state === "failed") {
+          clearInterval(poll);
+          fail(status.detail);
+          return;
+        }
+        if (status.state !== "succeeded" && !state.confirmedByUser) return;
         const list = await readAdapters();
         const item = list.find(entry => entry.platform === platform);
         // An existing cookie can stay present throughout a re-login.
@@ -3327,10 +3346,7 @@ async function login({ platform, logged_in }) {
     state.checkNow = checkOnce;
     poll = setInterval(checkOnce, 3000);
   } catch {
-    pending.delete(platform);
-    loginErrors.set(platform, "无法启动登录，请重试");
-    renderConnections();
-    showToast("无法启动登录，请重试。", { type: "error", duration: 3000 });
+    fail("无法启动登录，请重试");
   }
 }
 

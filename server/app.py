@@ -944,25 +944,65 @@ def open_in_app_browser(body: OpenInput):
     return {'started': True, 'platform': body.platform}
 
 
+_login_lock = Lock()
+_login_processes: dict[str, subprocess.Popen] = {}
+_login_errors = {
+    2: '登录窗口已关闭，请重新打开并完成登录',
+    3: '登录超时，请重新打开窗口并完成登录',
+}
+
+
+def _login_error(code: int) -> str:
+    return _login_errors.get(
+        code, f'登录窗口运行失败（退出码 {code}），请检查 Edge、安装依赖和平台网络后重试',
+    )
+
+
+@app.get('/api/login/{platform}/status')
+def login_status(platform: str, attempt: int):
+    with _login_lock:
+        process = _login_processes.get(platform)
+        if process is None or process.pid != attempt:
+            raise HTTPException(404, '登录进程已失效，请重新登录')
+        code = process.poll()
+    if code is None:
+        return {'state': 'waiting'}
+    if code == 0:
+        return {'state': 'succeeded'}
+    return {'state': 'failed', 'detail': _login_error(code)}
+
+
 @app.post('/api/login/{platform}')
 def login_platform(platform: str):
-    """开一个可见浏览器让用户扫码/输密码；进程独立，接口立刻返回。"""
+    """启动本机登录窗口，短暂观察早退，之后由状态接口跟踪。"""
     cfg = ADAPTERS.get(platform)
     if cfg is None:
         raise HTTPException(404, f'unknown platform: {platform}')
     tmp = ROOT / '.cache' / 'tmp'
     env = os.environ.copy()
     env['TMP'] = env['TEMP'] = str(tmp)
+    with _login_lock:
+        previous = _login_processes.get(platform)
+        if previous is not None and previous.poll() is None:
+            return {'started': True, 'platform': platform, 'attempt': previous.pid}
+        try:
+            tmp.mkdir(parents=True, exist_ok=True)
+            process = subprocess.Popen(
+                [sys.executable, str(ROOT / 'adapters' / 'login.py'), '--platform', platform,
+                 '--minutes', '4'],
+                cwd=str(ROOT), env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            raise HTTPException(502, '无法启动登录窗口，请检查 Python 安装和目录权限') from None
+        _login_processes[platform] = process
     try:
-        tmp.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen(
-            [sys.executable, str(ROOT / 'adapters' / 'login.py'), '--platform', platform],
-            cwd=str(ROOT), env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-    except OSError:
-        raise HTTPException(502, '无法启动登录窗口') from None
-    return {'started': True, 'platform': platform}
+        code = process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        code = None
+    if code not in (None, 0):
+        raise HTTPException(502, _login_error(code))
+    return {'started': True, 'platform': platform, 'attempt': process.pid}
 
 @app.post('/api/sync/{platform}')
 def sync_platform(platform: str):
