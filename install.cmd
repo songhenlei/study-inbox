@@ -72,7 +72,7 @@ if exist "%~dp0start-app.vbs" if exist "%~dp0rust-core\bin\study-inbox-app.exe" 
       "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($lnk);" ^
       "$s.TargetPath=Join-Path $env:SystemRoot 'System32\wscript.exe'; $vbs=Join-Path $root 'start-app.vbs';" ^
       "$q=[char]34; $s.Arguments=('//B //Nologo ' + $q + $vbs + $q); $s.WorkingDirectory=$root;" ^
-      "$s.WindowStyle=1; $s.Description=$name; $icon=Join-Path $root 'web\icons\coursesail.ico';" ^
+      "$s.WindowStyle=1; $s.Description=$name; $iconDir=Join-Path $env:LOCALAPPDATA 'CourseSail'; New-Item -ItemType Directory -Force -Path $iconDir | Out-Null; $icon=Join-Path $iconDir 'coursesail.ico'; Copy-Item (Join-Path $root 'web\icons\coursesail.ico') $icon -Force;" ^
       "$s.IconLocation=($icon + ',0'); $s.Save(); Write-Host ('Desktop shortcut: ' + $lnk)"
     if errorlevel 1 echo WARNING: Desktop shortcut was not created. You can still run start.cmd.
 ) else (
