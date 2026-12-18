@@ -89,7 +89,9 @@ class AgentFileBridge(private val book: LocalTaskBook) {
             val entry = fields(operation["entry"])
             val task = patch(StudyTask("", "manual", type = "", title = "", status = "todo",
                 sourceState = "manual", createdAt = now), entry, now)
-            val id = TaskIdentity.makeId(task.source, null, task.title, task.course, task.type)
+            // 文件和 Agent 的新增任务：在内容哈希前加 bridge 命名空间，避免与电脑端
+            // 由同名同内容算出的 manual 任务 ID 相撞而被 task.upsert 误更新。
+            val id = "manual:bridge:" + TaskIdentity.makeId(task.source, null, task.title, task.course, task.type)
             require(tables.tasks.none { it.id == id }) { "任务已存在，请用 task.update" }
             require(!TaskRules.blocked(task.copy(id = id), tables.deleted.map { it.kind to it.ref }.toSet())) {
                 "任务或所属课程已彻底删除"
