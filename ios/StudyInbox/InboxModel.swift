@@ -25,6 +25,7 @@ final class InboxModel: ObservableObject {
     func syncAll(overview: OverviewModel) async {
         guard !busy else { return }
         _ = await sync()
+        guard !Task.isCancelled else { return }
         let address = UserDefaults.standard.string(forKey: "pcAddress") ?? ""
         if !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let token = UserDefaults.standard.string(forKey: "pcToken") ?? ""
@@ -32,12 +33,15 @@ final class InboxModel: ObservableObject {
         }
     }
 
-    init() {
+    init(databaseURL: URL? = nil) {
         do {
-            let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                        appropriateFor: nil, create: true)
-            store = try TaskStore(url: directory.appendingPathComponent("study_inbox.db"))
-            if let store { state = try store.load() }
+            let url = try databaseURL ?? FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+            ).appendingPathComponent("study_inbox.db")
+            let opened = try TaskStore(url: url)
+            // save() replaces all tables. Never enable writes from an empty state after a failed decode.
+            state = try opened.load()
+            store = opened
         } catch { message = "无法读取本地数据库 · " + error.localizedDescription }
     }
 
@@ -54,6 +58,7 @@ final class InboxModel: ObservableObject {
     }
 
     func recordLogin(_ platform: Platform) async -> Bool {
+        guard store != nil else { return false }
         let cookies = await WebSession.cookies()
         guard SavedCookies.save(cookies, for: platform) else {
             message = "无法保存平台登录信息"
@@ -70,18 +75,20 @@ final class InboxModel: ObservableObject {
         return false
     }
 
-    func clear(_ platform: Platform) async {
-        guard !busy else { return }
+    @discardableResult
+    func clear(_ platform: Platform) async -> Bool {
+        guard !busy else { return false }
         busy = true
         defer { busy = false }
         guard save({
             $0.meta["login." + platform.id] = "no"
             $0.meta["state." + platform.id] = "未登录"
             $0.meta["issue." + platform.id] = nil
-        }) else { return }
+        }) else { return false }
         loggedIn.remove(platform)
         SavedCookies.clear(platform)
         await WebSession.clear(platform)
+        return true
     }
 
     func edit(_ task: StudyTask, _ operation: String, status: String? = nil) {
@@ -154,10 +161,12 @@ final class InboxModel: ObservableObject {
                         try await push(platform, address: address)
                         if !save({ $0.meta[key] = status + " · 电脑已同步" }) { success = false }
                     } catch {
+                        if Task.isCancelled { return false }
                         success = false
+                        let reason = (error as? PCClientError)?.errorDescription ?? "电脑同步失败，请稍后重试"
                         _ = save {
                             $0.meta[key] = status + " · 电脑同步失败，待下次重试"
-                            $0.meta[issueKey] = "手机已更新，连接电脑失败"
+                            $0.meta[issueKey] = "手机已更新，\(reason)"
                         }
                     }
                 }

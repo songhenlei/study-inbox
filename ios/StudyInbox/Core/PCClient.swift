@@ -25,7 +25,13 @@ enum PCClientError: LocalizedError, Equatable {
             return "连接验证失败，请检查设置中的同步令牌"
         case let .serverError(status, detail):
             if let detail, !detail.isEmpty { return detail }
-            return "电脑服务返回错误（HTTP \(status)）"
+            switch status {
+            case 409: return "电脑数据有变动，请刷新后重试"
+            case 413: return "发送的数据过大，电脑无法接收"
+            case 422: return "电脑无法处理这些数据，请检查内容"
+            case 503: return "电脑服务暂时不可用，请稍后重试"
+            default: return "电脑服务返回错误（HTTP \(status)）"
+            }
         case .timeout:
             return "连接电脑超时，请检查网络后重试"
         case .network:
@@ -33,7 +39,7 @@ enum PCClientError: LocalizedError, Equatable {
         case .invalidResponse:
             return "电脑返回的数据格式无效"
         case .pdfTooLarge:
-            return "文件过大，请选择不超过 10 MB 的 PDF"
+            return "上传内容超过 10 MB，请压缩 PDF 后重试"
         case .unreadablePDF:
             return "无法读取 PDF，请确认文件已下载后重新选择"
         case .writeInProgress:
@@ -43,6 +49,7 @@ enum PCClientError: LocalizedError, Equatable {
 }
 
 enum PCClient {
+    typealias Transport = (URLRequest) async throws -> (Data, HTTPURLResponse)
     static let maxPDFBytes = 10 * 1024 * 1024
 
     static func rootURL(from address: String) throws -> URL {
@@ -51,6 +58,7 @@ enum PCClient {
         guard let components = URLComponents(string: raw.contains("://") ? raw : "http://" + raw),
               let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = components.host, !host.isEmpty,
+              components.port.map({ (1...65535).contains($0) }) ?? true,
               components.user == nil, components.password == nil,
               components.query == nil, components.fragment == nil,
               ["", "/"].contains(components.path),
@@ -67,18 +75,30 @@ enum PCClient {
 
     static func applyToken(_ token: String, to request: inout URLRequest) {
         let secret = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !secret.isEmpty else { return }
+        guard !secret.isEmpty, secret.rangeOfCharacter(from: .controlCharacters) == nil else { return }
         request.setValue(secret, forHTTPHeaderField: "X-Study-Inbox-Agent-Token")
         request.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
     }
 
-    static func fetchOverview(address: String, token: String) async throws -> OverviewResponse {
+    static func sendWrite(_ request: URLRequest, transport: Transport) async throws -> (Data, HTTPURLResponse) {
+        // Avoid sending a PDF or task snapshot to a LAN endpoint that cannot authenticate it.
+        let host = request.url?.host?.lowercased() ?? ""
+        if !["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) {
+            guard let token = request.value(forHTTPHeaderField: "X-Study-Inbox-Agent-Token"), !token.isEmpty,
+                  request.value(forHTTPHeaderField: "Authorization") == "Bearer " + token else {
+                throw PCClientError.unauthorized
+            }
+        }
+        return try await transport(request)
+    }
+
+    static func fetchOverview(address: String, token: String, transport: Transport = perform) async throws -> OverviewResponse {
         let root = try rootURL(from: address)
         var request = URLRequest(url: root.appendingPathComponent("api/device/overview"), timeoutInterval: 10)
         request.httpMethod = "GET"
         applyToken(token, to: &request)
 
-        let (data, http) = try await perform(request, token: token)
+        let (data, http) = try await transport(request)
         if http.statusCode == 404 {
             throw PCClientError.outdatedServer
         }
@@ -97,7 +117,8 @@ enum PCClient {
     static func timetableImportRequest(data: Data, filename: String, address: String, token: String) throws -> URLRequest {
         let root = try rootURL(from: address)
         guard data.count <= maxPDFBytes else { throw PCClientError.pdfTooLarge }
-        guard !data.isEmpty, filename.lowercased().hasSuffix(".pdf") else { throw PCClientError.unreadablePDF }
+        guard data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil,
+              filename.lowercased().hasSuffix(".pdf") else { throw PCClientError.unreadablePDF }
         // Preserve UTF-8 names, escaping only quoted-string delimiters and control characters.
         let name = filename.components(separatedBy: .controlCharacters).joined(separator: "_")
             .replacingOccurrences(of: "\\", with: "\\\\")
@@ -106,8 +127,11 @@ enum PCClient {
         var body = Data("--\(boundary)\r\n".utf8)
         body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\n".utf8))
         body.append(Data("Content-Type: application/pdf\r\n\r\n".utf8))
+        let trailer = Data("\r\n--\(boundary)--\r\n".utf8)
+        // The PC limits the complete multipart body, including the UTF-8 filename.
+        guard body.count + data.count + trailer.count <= maxPDFBytes else { throw PCClientError.pdfTooLarge }
         body.append(data)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        body.append(trailer)
 
         var request = URLRequest(url: root.appendingPathComponent("api/timetable/import"), timeoutInterval: 60)
         request.httpMethod = "POST"
@@ -132,13 +156,15 @@ enum PCClient {
         return result.count
     }
 
-    static func importTimetablePDF(data: Data, filename: String, address: String, token: String) async throws -> Int {
+    static func importTimetablePDF(data: Data, filename: String, address: String, token: String,
+                                   transport: Transport = perform) async throws -> Int {
         let request = try timetableImportRequest(data: data, filename: filename, address: address, token: token)
-        let (response, http) = try await perform(request, token: token)
+        let (response, http) = try await sendWrite(request, transport: transport)
         return try timetableImportCount(http, data: response, token: token)
     }
 
-    static func setGradeIgnored(course: String, ignored: Bool, address: String, token: String) async throws {
+    static func setGradeIgnored(course: String, ignored: Bool, address: String, token: String,
+                                transport: Transport = perform) async throws {
         let root = try rootURL(from: address)
         var request: URLRequest
         if ignored {
@@ -156,16 +182,19 @@ enum PCClient {
                 URLQueryItem(name: "source", value: "jw"),
                 URLQueryItem(name: "course", value: course)
             ]
+            // FastAPI decodes a literal plus in a query as a space (e.g. C++).
+            comps.percentEncodedQuery = comps.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
             guard let url = comps.url else { throw PCClientError.invalidAddress }
             request = URLRequest(url: url, timeoutInterval: 10)
             request.httpMethod = "DELETE"
         }
         applyToken(token, to: &request)
-        let (data, http) = try await perform(request, token: token)
+        let (data, http) = try await sendWrite(request, transport: transport)
         try validateStatus(http, data: data, token: token)
     }
 
-    static func createSchedule(_ input: ScheduleWriteInput, address: String, token: String) async throws -> ScheduleEvent {
+    static func createSchedule(_ input: ScheduleWriteInput, address: String, token: String,
+                               transport: Transport = perform) async throws -> ScheduleEvent {
         let root = try rootURL(from: address)
         var request = URLRequest(url: root.appendingPathComponent("api/schedule"), timeoutInterval: 10)
         request.httpMethod = "POST"
@@ -173,7 +202,7 @@ enum PCClient {
         request.httpBody = try JSONEncoder().encode(input)
         applyToken(token, to: &request)
 
-        let (data, http) = try await perform(request, token: token)
+        let (data, http) = try await sendWrite(request, transport: transport)
         try validateStatus(http, data: data, token: token)
         guard let event = try? JSONDecoder().decode(ScheduleEvent.self, from: data) else {
             throw PCClientError.invalidResponse
@@ -181,7 +210,8 @@ enum PCClient {
         return event
     }
 
-    static func updateSchedule(id: Int, _ input: ScheduleWriteInput, address: String, token: String) async throws -> ScheduleEvent {
+    static func updateSchedule(id: Int, _ input: ScheduleWriteInput, address: String, token: String,
+                               transport: Transport = perform) async throws -> ScheduleEvent {
         let root = try rootURL(from: address)
         var request = URLRequest(url: root.appendingPathComponent("api/schedule/\(id)"), timeoutInterval: 10)
         request.httpMethod = "PATCH"
@@ -189,7 +219,7 @@ enum PCClient {
         request.httpBody = try JSONEncoder().encode(input)
         applyToken(token, to: &request)
 
-        let (data, http) = try await perform(request, token: token)
+        let (data, http) = try await sendWrite(request, transport: transport)
         try validateStatus(http, data: data, token: token)
         guard let event = try? JSONDecoder().decode(ScheduleEvent.self, from: data) else {
             throw PCClientError.invalidResponse
@@ -197,45 +227,54 @@ enum PCClient {
         return event
     }
 
-    static func deleteSchedule(id: Int, address: String, token: String) async throws {
+    static func deleteSchedule(id: Int, address: String, token: String, transport: Transport = perform) async throws {
         let root = try rootURL(from: address)
         var request = URLRequest(url: root.appendingPathComponent("api/schedule/\(id)"), timeoutInterval: 10)
         request.httpMethod = "DELETE"
         applyToken(token, to: &request)
 
-        let (data, http) = try await perform(request, token: token)
+        let (data, http) = try await sendWrite(request, transport: transport)
         try validateStatus(http, data: data, token: token)
     }
 
-    static func exportScheduleICS(address: String, token: String) async throws -> Data {
+    static func exportScheduleICS(address: String, token: String, transport: Transport = perform) async throws -> Data {
         let root = try rootURL(from: address)
         var request = URLRequest(url: root.appendingPathComponent("api/export/schedule.ics"), timeoutInterval: 15)
         request.httpMethod = "GET"
         applyToken(token, to: &request)
 
-        let (data, http) = try await perform(request, token: token)
+        let (data, http) = try await transport(request)
         try validateStatus(http, data: data, token: token)
-        guard !data.isEmpty else { throw PCClientError.invalidResponse }
+        guard data.starts(with: "BEGIN:VCALENDAR".utf8),
+              data.range(of: Data("END:VCALENDAR".utf8)) != nil else { throw PCClientError.invalidResponse }
         return data
     }
 
-    private static func perform(_ request: URLRequest, token: String) async throws -> (Data, HTTPURLResponse) {
+    static func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = request.timeoutInterval
         config.timeoutIntervalForResource = max(request.timeoutInterval, 15)
         let session = URLSession(configuration: config, delegate: PCNoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
+            let result: (Data, URLResponse)
+            do {
+                result = try await session.data(for: request)
+            } catch let error as URLError where error.code == .networkConnectionLost && request.url?.path == "/api/device/sync" {
+                // Only device sync supports replay after a lost response.
+                try Task.checkCancellation()
+                result = try await session.data(for: request)
+            }
+            guard let http = result.1 as? HTTPURLResponse else {
                 throw PCClientError.invalidResponse
             }
-            return (data, http)
+            return (result.0, http)
         } catch let error as PCClientError {
             throw error
         } catch let error as URLError where error.code == .timedOut {
             throw PCClientError.timeout
         } catch {
+            try Task.checkCancellation()
             throw PCClientError.network
         }
     }
@@ -259,15 +298,22 @@ enum PCClient {
             raw = str
         } else if let dict = object["detail"] as? [String: Any], let msg = dict["message"] as? String {
             raw = msg
+        } else if let dict = object["detail"] as? [String: Any], dict["code"] as? String == "permanently_deleted" {
+            raw = "该项目已在电脑上永久删除，请刷新数据"
+        } else if let errors = object["detail"] as? [[String: Any]] {
+            raw = errors.first?["msg"] as? String
         } else {
             raw = nil
         }
         guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        if text.range(of: #"(?i)(authorization|x-study-inbox-agent-token|cookie|x-api-key)\s*:"#, options: .regularExpression) != nil {
+            return nil
+        }
         let trimmedSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedSecret.isEmpty {
             text = text.replacingOccurrences(of: trimmedSecret, with: "[已隐藏]")
         }
-        return text
+        return String(text.prefix(240))
     }
 }
 

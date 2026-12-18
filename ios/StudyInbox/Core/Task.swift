@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-struct StudyTask: Codable, Identifiable {
+struct StudyTask: Codable, Identifiable, Equatable {
     var id: String
     var source: String
     var native_id: String?

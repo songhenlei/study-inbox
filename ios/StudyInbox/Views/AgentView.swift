@@ -56,8 +56,11 @@ struct AgentView: View {
                     }
                     .padding()
                 }
-                .onChange(of: agent.messages.count) { _, _ in
+                .onChange(of: agent.messages.count, initial: true) { _, _ in
                     scrollToBottom(proxy: proxy)
+                }
+                .onChange(of: agent.errorMessage) { _, message in
+                    if message != nil { proxy.scrollTo("error-banner", anchor: .bottom) }
                 }
                 .onChange(of: agent.activePlan?.id) { _, _ in
                     scrollToBottom(proxy: proxy)
@@ -81,6 +84,7 @@ struct AgentView: View {
                 Button {
                     if agent.messages.isEmpty && agent.activePlan == nil {
                         agent.clearConversation()
+                        draft = ""
                     } else {
                         confirmClear = true
                     }
@@ -98,7 +102,7 @@ struct AgentView: View {
                 event: nil,
                 defaultDate: TermScheduleLogic.calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date(),
                 defaultHour: 14,
-                isOffline: overview.isOfflineCache || address.isEmpty,
+                isOffline: overview.isOffline || address.isEmpty,
                 onSave: { input in
                     await overview.createSchedule(input, address: address, token: token)
                 },
@@ -111,6 +115,7 @@ struct AgentView: View {
         .confirmationDialog("开始新对话？", isPresented: $confirmClear) {
             Button("清空当前对话", role: .destructive) {
                 agent.clearConversation()
+                draft = ""
             }
         } message: {
             Text("将清空本地保存的对话记录与未确认预览，不会删除任务。")
@@ -201,7 +206,7 @@ struct AgentView: View {
             }
 
             if plan.syncOverwriteRisk {
-                Label("下次同步时，平台可能更新这些任务。", systemImage: "exclamationmark.circle")
+                Label("下次同步可能覆盖平台字段。平台任务的状态、忽略和删除会同步到已连接的电脑。", systemImage: "exclamationmark.circle")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
@@ -211,7 +216,7 @@ struct AgentView: View {
                     agent.confirmActivePlan(inbox: inbox)
                 }
                 .buttonStyle(StudyButtonStyle(primary: true))
-                .disabled(agent.busy)
+                .disabled(agent.busy || inbox.busy)
 
                 Button("取消", role: .cancel) {
                     agent.cancelActivePlan()
@@ -239,7 +244,7 @@ struct AgentView: View {
                 let text = draft
                 draft = ""
                 Task {
-                    await agent.send(text, inbox: inbox, overview: overview)
+                    await agent.send(text, context: AgentToolContext(taskState: inbox.state, cachedOverview: overview.cached))
                 }
             } label: {
                 if !agent.config.isConfigured {
@@ -294,7 +299,7 @@ struct AgentSettingsSheet: View {
                     TextField("模型名称（如 deepseek-chat）", text: $model)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField(agent.config.keySaved ? "API Key 已保存（留空保持不变）" : "API Key", text: $apiKey)
+                    SecureField(agent.config.keySaved ? "同一服务留空保留 API Key" : "API Key", text: $apiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }

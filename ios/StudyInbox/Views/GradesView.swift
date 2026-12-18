@@ -13,7 +13,7 @@ struct GradesView: View {
     }
 
     private var canWrite: Bool {
-        hasPCAddress && !overview.isOfflineCache && !overview.writing
+        hasPCAddress && !overview.isOffline && !overview.writing
     }
 
     private var visibleGrades: [GradeRow] {

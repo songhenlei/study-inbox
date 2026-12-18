@@ -57,7 +57,10 @@ final class AgentModel: ObservableObject {
         self.sessionCache = sessionCache
         self.client = client
         self.config = configStore.loadPublic()
-        self.messages = sessionCache?.load() ?? []
+        let history = sessionCache?.load() ?? []
+        let secrets = configStore.redactionSecrets()
+        self.messages = history.map { $0.redacted(secrets: secrets) }
+        if messages != history { sessionCache?.save(messages) }
     }
 
     func saveConfig(baseURL: String, model: String, inputKey: String) -> String? {
@@ -83,7 +86,7 @@ final class AgentModel: ObservableObject {
         sessionCache?.save([])
     }
 
-    func send(_ rawText: String, inbox: InboxModel, overview: OverviewModel) async {
+    func send(_ rawText: String, context: AgentToolContext) async {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }
         guard config.isConfigured, let apiKey = configStore.readAPIKey(), !apiKey.isEmpty else {
@@ -93,21 +96,26 @@ final class AgentModel: ObservableObject {
 
         busy = true
         errorMessage = nil
+        activePlan = nil
+        pendingPlans.clear()
+        let secrets = configStore.redactionSecrets(apiKey: apiKey)
+        let sanitized = messages.map { $0.redacted(secrets: secrets) }
+        if messages != sanitized { messages = sanitized }
         let priorHistory = messages
-        let userMessage = AgentChatMessage(role: "user", content: text)
+        let userMessage = AgentChatMessage(role: "user", content: text).redacted(secrets: secrets)
         messages.append(userMessage)
         sessionCache?.save(messages)
 
         defer { busy = false }
 
         do {
-            let context = AgentToolContext(taskState: inbox.state, cachedOverview: overview.cached)
             let result = try await client.converse(
-                userMessage: text,
+                userMessage: userMessage.content,
                 history: priorHistory,
                 config: config,
                 apiKey: apiKey,
-                context: context
+                context: context,
+                redacting: secrets
             )
             let assistantMessage = AgentChatMessage(role: "assistant", content: result.reply)
             messages.append(assistantMessage)
@@ -116,13 +124,18 @@ final class AgentModel: ObservableObject {
                 activePlan = pendingPlans.insert(proposal)
             }
         } catch {
-            let safeError = AgentConfigValidator.redact(error.localizedDescription, secrets: [apiKey])
+            guard !Task.isCancelled else { return }
+            let safeError = AgentConfigValidator.redact(error.localizedDescription, secrets: secrets)
             errorMessage = safeError
         }
     }
 
     func confirmActivePlan(inbox: InboxModel) {
         guard let current = activePlan, !busy else { return }
+        guard !inbox.busy else {
+            errorMessage = "正在同步，请稍后确认"
+            return
+        }
         guard let plan = pendingPlans.take(id: current.id) else {
             activePlan = nil
             errorMessage = "预览已过期，请重新让助手生成预览"
@@ -136,7 +149,8 @@ final class AgentModel: ObservableObject {
             messages.append(confirmation)
             sessionCache?.save(messages)
         } catch {
-            errorMessage = "应用变更失败（已回滚）：\(error.localizedDescription)"
+            let reason = AgentConfigValidator.redact(error.localizedDescription, secrets: configStore.redactionSecrets())
+            errorMessage = "未应用变更。\(reason)"
         }
     }
 

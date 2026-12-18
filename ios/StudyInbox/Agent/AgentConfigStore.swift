@@ -16,6 +16,7 @@ enum AgentConfigError: LocalizedError, Equatable {
     case emptyModel
     case invalidKey
     case missingKey
+    case changedService
     case keyLeakedInFields
     case keychainFailed
 
@@ -29,6 +30,8 @@ enum AgentConfigError: LocalizedError, Equatable {
             return "API Key 格式无效（仅允许可见 ASCII 字符）"
         case .missingKey:
             return "请填写 API Key"
+        case .changedService:
+            return "模型服务地址已更换，请重新填写该服务的 API Key"
         case .keyLeakedInFields:
             return "请仅在 API Key 输入框中填写凭据"
         case .keychainFailed:
@@ -131,7 +134,7 @@ enum AgentConfigValidator {
             throw AgentConfigError.missingKey
         }
 
-        if base.contains(resolvedKey) || model.contains(resolvedKey) {
+        if [resolvedKey, existingKey ?? ""].contains(where: { !$0.isEmpty && (base.contains($0) || model.contains($0)) }) {
             throw AgentConfigError.keyLeakedInFields
         }
 
@@ -161,12 +164,12 @@ enum AgentConfigValidator {
         if let host = URL(string: lowerBase)?.host, host == "api.deepseek.com" || host.hasSuffix(".deepseek.com") {
             return true
         }
-        return lowerBase.contains("api.deepseek.com")
+        return false
     }
 
     static func redact(_ text: String, secrets: [String]) -> String {
         var output = text
-        for secret in secrets where !secret.isEmpty {
+        for secret in secrets.sorted(by: { $0.count > $1.count }) where !secret.isEmpty {
             output = output.replacingOccurrences(of: secret, with: "[已隐藏]")
         }
         return output
@@ -195,6 +198,11 @@ final class AgentConfigStore {
         secretStore.readKey()
     }
 
+    func redactionSecrets(apiKey: String? = nil) -> [String] {
+        let token = defaults.string(forKey: "pcToken")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [apiKey ?? readAPIKey(), token].compactMap { $0 }.filter { !$0.isEmpty }
+    }
+
     func save(baseURL: String, model: String, inputKey: String?) throws -> AgentConfig {
         let existingKey = secretStore.readKey()
         let validated = try AgentConfigValidator.validate(
@@ -204,6 +212,14 @@ final class AgentConfigStore {
             existingKey: existingKey
         )
         let keyChanged = (inputKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        if !keyChanged {
+            // A blank key may reuse credentials only within the previously configured origin.
+            guard let previous = defaults.string(forKey: baseURLKey).flatMap({ URL(string: $0) }),
+                  let next = URL(string: validated.baseURL),
+                  previous.scheme?.lowercased() == next.scheme?.lowercased(),
+                  previous.host?.lowercased() == next.host?.lowercased(),
+                  previous.port == next.port else { throw AgentConfigError.changedService }
+        }
         if keyChanged {
             guard secretStore.saveKey(validated.key) else {
                 throw AgentConfigError.keychainFailed

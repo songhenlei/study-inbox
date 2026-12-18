@@ -95,12 +95,14 @@ struct PCWebView: View {
                             Image(systemName: "chevron.left")
                         }
                         .disabled(!controller.canGoBack)
+                        .accessibilityLabel("返回上一页")
 
                         Button {
                             controller.reload(url: url)
                         } label: {
                             Image(systemName: "arrow.clockwise")
                         }
+                        .accessibilityLabel("重新加载")
                     }
                 }
             }

@@ -58,6 +58,7 @@ struct LoginView: View {
     let onSuccess: () async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var ready = false
+    @State private var finishing = false
     @State private var status = "请在平台页面登录"
 
     var body: some View {
@@ -69,6 +70,7 @@ struct LoginView: View {
                     status = message
                 }
                 Button("完成登录") {
+                    finishing = true
                     ready = false
                     Task {
                         await onSuccess()
@@ -76,7 +78,7 @@ struct LoginView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!ready)
+                .disabled(!ready || finishing)
                 .padding(.bottom, 8)
             }
             .navigationTitle(platform.label)
@@ -96,28 +98,69 @@ private struct LoginBrowser: UIViewRepresentable {
         let web = WebSession.webView(platform)
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
+        context.coordinator.observeLogin(in: web)
         web.load(URLRequest(url: platform.login))
         return web
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.stopObserving()
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+        uiView.stopLoading()
+    }
+
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
         let platform: Platform
         let update: (Bool, String) -> Void
         var hopped = false
+        private weak var browser: WKWebView?
+        private var urlObservation: NSKeyValueObservation?
+        private var check: Task<Void, Never>?
 
         init(_ platform: Platform, update: @escaping (Bool, String) -> Void) {
             self.platform = platform
             self.update = update
         }
 
+        // QR login may set a cookie or navigate via history.pushState after didFinish.
+        func observeLogin(in webView: WKWebView) {
+            guard platform == .yuketang else { return }
+            browser = webView
+            WebSession.store.add(self)
+            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.checkBrowser() }
+            }
+        }
+
+        func stopObserving() {
+            check?.cancel()
+            browser = nil
+            urlObservation?.invalidate()
+            if platform == .yuketang { WebSession.store.remove(self) }
+        }
+
+        func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+            checkBrowser()
+        }
+
+        private func checkBrowser() {
+            if let browser, !browser.isLoading { checkLogin(in: browser) }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            checkLogin(in: webView)
+        }
+
+        private func checkLogin(in webView: WKWebView) {
+            check?.cancel()
             guard let url = webView.url else { return }
-            Task {
+            check = Task {
                 let cookies = await WebSession.cookies()
-                guard webView.url == url else { return }
+                guard !Task.isCancelled, webView.url == url else { return }
                 let ready = platform.ready(at: url, cookies: cookies)
                 if ready, platform == .yiban, url.host == "www.yiban.cn", !hopped {
                     hopped = true
@@ -129,12 +172,20 @@ private struct LoginBrowser: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            check?.cancel()
             update(false, "正在打开平台页面")
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             if (error as? URLError)?.code == .cancelled { return }
+            check?.cancel()
             update(false, platform == .jw ? "请连接校园网或零信任" : "页面打开失败，请重试")
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if (error as? URLError)?.code == .cancelled { return }
+            check?.cancel()
+            update(false, "页面加载中断，请关闭后重试")
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

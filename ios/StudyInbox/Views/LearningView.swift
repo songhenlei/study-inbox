@@ -80,14 +80,18 @@ struct LearningView: View {
             items.filter { $0.matches(option, showDone: showDone) }.count
         }
         .onChange(of: filter) { _, option in
-            if option == .unfinished { showDone = false }
+            if option == .unfinished || (category == .exams && option == .week) { showDone = false }
         }
-        Toggle("显示已完成 (\(items.filter { $0.done }.count))", isOn: $showDone)
+        .onChange(of: category) { _, tab in
+            if tab == .exams && filter == .week { showDone = false }
+        }
+        let doneLabel = category == .exams ? "显示已考完" : "显示已完成"
+        Toggle("\(doneLabel) (\(items.filter { $0.done }.count))", isOn: $showDone)
             .font(.footnote.weight(.medium))
             .foregroundStyle(StudyStyle.secondary)
             .padding(.horizontal, 6)
             .onChange(of: showDone) { _, enabled in
-                if enabled && filter == .unfinished { filter = .all }
+                if enabled && (filter == .unfinished || (category == .exams && filter == .week)) { filter = .all }
             }
         Divider().overlay(StudyStyle.separator)
         if visible.isEmpty {
