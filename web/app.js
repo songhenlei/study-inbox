@@ -3490,14 +3490,14 @@ function connectEventStream() {
         const reasons = ssePendingReasons;
         ssePendingReasons = new Set();
         const shouldRefreshTimetable = currentTab === "timetable"
-          && (reasons.has("timetable") || reasons.has("term"))
+          && (reasons.has("timetable") || reasons.has("term") || reasons.has("sync:jw") || reasons.has("revision"))
           && typeof timetable !== "undefined"
           && typeof timetable?.refresh === "function";
         if (shouldRefreshTimetable) {
-          void timetable.refresh({ termChanged: reasons.has("term") });
+          void timetable.refresh({ termChanged: reasons.has("term") || reasons.has("sync:jw") });
         }
         void loadTasks();
-        if (currentTab === "timetable" && reasons.has("schedule") && !shouldRefreshTimetable) {
+        if (currentTab === "timetable" && (reasons.has("schedule") || reasons.has("revision")) && !shouldRefreshTimetable) {
           void timetable.refreshSchedule();
         }
         void checkConnection(true);

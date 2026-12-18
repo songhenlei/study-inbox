@@ -332,17 +332,32 @@ async def events(request: Request, once: int = 0):
             if not once and len(_event_subscribers) < MAX_SSE_SUBSCRIBERS:
                 _event_subscribers.add((loop, queue))
         try:
+            last_version = await run_in_threadpool(lambda: store.version)
             yield f'event: ready\ndata: {json.dumps({"rev": init_rev})}\n\n'
             if once:
                 return
+            idle = 0
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    msg = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    msg = await asyncio.wait_for(queue.get(), timeout=1.0)
+                    idle = 0
                     yield f'event: update\ndata: {json.dumps(msg, ensure_ascii=False)}\n\n'
                 except asyncio.TimeoutError:
-                    yield ': keepalive\n\n'
+                    idle += 1
+                    # 同库的另一个实例（例如 LAN Python 与桌面网关，或两个 worker）
+                    # 写入了数据：它们不会进入本进程的订阅队列，用持久化 revision 补发刷新。
+                    current = await run_in_threadpool(lambda: store.version)
+                    if current != last_version:
+                        last_version = current
+                        idle = 0
+                        yield 'event: update\ndata: ' + json.dumps(
+                            {"reason": "revision", "rev": current}, ensure_ascii=False
+                        ) + '\n\n'
+                    elif idle >= 25:
+                        idle = 0
+                        yield ': keepalive\n\n'
         finally:
             with _events_lock:
                 _event_subscribers.discard((loop, queue))

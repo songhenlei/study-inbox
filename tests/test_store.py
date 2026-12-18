@@ -79,3 +79,12 @@ def test_http(tmp_path, monkeypatch):
         assert client.post('/api/sync/nope').status_code == 404
         ics = client.get('/api/export/ics')
         assert ics.status_code == 200 and 'BEGIN:VCALENDAR' in ics.text
+
+def test_version_is_visible_to_another_store_instance(tmp_path):
+    first = Store(tmp_path / 'shared.db')
+    second = Store(tmp_path / 'shared.db')
+    assert second.version == 0
+    first.upsert({'id': 'manual:cross-instance', 'source': 'manual', 'type': 'homework',
+                  'title': '跨实例版本', 'status': 'todo'})
+    assert first.version >= 1
+    assert second.version == first.version

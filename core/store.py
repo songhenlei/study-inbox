@@ -909,6 +909,11 @@ class Store:
 
     @property
     def version(self) -> int:
+        # 持久化 revision 是跨进程真相；同库另一个 worker/LAN 实例写入后，
+        # 本进程缓存的 _version 可能已过期。读操作统一从 SQLite 读最新值。
+        with self.connect() as db:
+            current = self._read_db_revision(db)
+        self._version = max(self._version, current)
         return self._version
 
     @staticmethod
