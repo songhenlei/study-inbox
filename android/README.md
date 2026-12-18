@@ -64,7 +64,7 @@
 
 「设置 → 连接电脑 → 刷新数据」刷新日程表、课程成绩和网课。手机通过 GET /api/device/overview 获取并保存最近一份对应电脑地址的数据，离线时仍可查看。PDF 用 POST /api/timetable/import 的单文件 multipart 上传。日程、成绩和 ICS 导出请求也沿用两个同步令牌请求头。
 
-「设置 → 连接电脑 → 网页版（备用）」在 App 内打开电脑网页，可使用网页的 Agent、学期设置和更多操作。系统返回键退出 WebView。网页的平台登录弹窗仍在电脑上完成。手机打开原平台任务链接时会使用系统浏览器。
+「设置 → 连接电脑 → 电脑版（备用）」在 App 内打开电脑网页，可使用网页的 Agent、学期设置和更多操作。系统返回键退出 WebView。网页的平台登录弹窗仍在电脑上完成。手机打开原平台任务链接时会使用系统浏览器。
 
 ## 外部 Agent（文件桥）
 
@@ -103,7 +103,13 @@ cd <仓库根>\android
 
 Debug APK 在 `android/app/build/outputs/apk/debug/app-debug.apk`。明文 HTTP 仍由 `network_security_config.xml` 允许，只用于连自己的电脑。
 
-## 早期版本构建与模拟器记录（2026-12-17）
+## 最终构建与模拟器记录（2026-12-18）
+
+Android 原生 v3 与 12-18 审计修复已合入 main。Android 15 模拟器已用合成后端复验，真机验收按用户决定略过。主会话在最终 main 复跑 `:core:test` 66 项和 `:app:testDebugUnitTest` 4 项，`:app:assembleDebug` 成功。最终 APK 为 `下载目录\CourseSail-final-Android.apk`（28,823,154 字节，SHA256 `0F565BBAE64D34B55AA95BA772D190E83FF3E1651DFAFBD17A05FF5DAF9B62B1`）。由于构建非确定性，SHA256 与先前 HD 构建不同，以此处主会话产物为准。
+
+审计阶段模拟器以合成后端复验了 401 与双 token 写鉴权、SAF 导入 PDF（2 条课程）、03:00 日程和切周、旋转后保留草稿、ICS 409 提示及文件桥 `ok=true/applied=1`。HC 修复了按任务标识编辑无 native ID 的任务时丢行的问题。
+
+## 早期版本构建与模拟器记录（2026-12-17，历史）
 
 - `:core:test` **43 项** + `:app:testDebugUnitTest` **4 项**全过，`:app:assembleDebug` 成功（APK 最近一次 28,347,413 字节；调试 APK 不入库，本机在 `android/dist/study-inbox-debug.apk`）。
 - Windows 上的 Android 15 模拟器（emulator 37.3.10 + `system-images;android-35;google_apis;x86_64`，WHPX）验收通过：安装/启动、收件箱/平台/已忽略/设置四页、本地 SQLite 与冷重启持久化、五平台只读同步（易班 3、雨课堂 34 仅本地 course、教务 4、MOOC 0、学习通 25）、手机↔电脑双向同步（含 PC `done→todo`）、登录页 UI（易班不误报、安全区、视口/文案）均通过。教务 WebView 登录页在模拟器里白屏（宿主 aTrust 不覆盖模拟器网络），已登录态直接抓 API 正常。

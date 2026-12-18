@@ -36,4 +36,6 @@ xcodebuild test -project ios/StudyInbox.xcodeproj -scheme StudyInbox \
   -destination 'platform=iOS Simulator,name=<可用 iPhone 名称>' CODE_SIGNING_ALLOWED=NO
 ```
 
-XCTest 共 44 项。v3 基线 25 项已在 CI 通过。本轮新增 19 项，覆盖电脑写入鉴权、导入与刷新竞争、登录和任务状态、日程时间与重叠、SQLite 读取失败保护、Agent 凭据与确认冲突等。网络用例使用模拟传输。本轮在 Windows 上未编译，待 CI 和真机验证。
+iOS 原生 v3 与 12-18 审计修复已合入 main。GitHub Actions run `50265570201`（`work/ios/20261218-final-ci`）编译并通过 44 项 XCTest。用户 12-17 17:44 在 iPhone 侧载 v3 并验证五平台抓取成功，12-18 最终品牌 IPA 待真机复验。44 项由 v3 基线 25 项和审计新增 19 项组成，覆盖写入鉴权、导入与刷新竞争、登录、任务状态、日程时间与重叠、SQLite 读取失败保护、Agent 凭据与确认冲突。网络用例使用模拟传输。
+
+最终未签名 IPA 为 `下载目录\CourseSail-final-unsigned.ipa`（1,271,856 字节，SHA256 `E74B7DD81F5EE48FC303984B6BC1C13267A77BBF232895FD41EABF6A60ED6B88`）。[侧载指南](SIDELOAD.md)

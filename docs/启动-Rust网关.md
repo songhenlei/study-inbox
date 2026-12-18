@@ -57,7 +57,7 @@
 |---|---|
 | 打开收件箱页面 | 默认浏览器，`cmd /c start`（网关、`start.cmd` 热启动、`server/launch.py` 的 `open_page`） |
 | 设置里点「登录」 | 可见 Edge（Playwright `channel=msedge`），配置在 `.cache\profile-<平台>`，cookie 写到 `.cache\<平台>-cookies.json` |
-| 电脑上点作业 / 网课链接 | `adapters/open.py` 再用 Edge 开 `.cache\open-<平台>`，带上已保存的 cookie。目前只接受学习通、易班、MOOC、雨课堂 |
+| 电脑上点作业 / 网课链接 | `adapters/open.py` 再用 Edge 开 `.cache\open-<平台>`，带上已保存的 cookie。支持学习通、易班、MOOC、雨课堂及教务（`jw`）。教务需要校园网或 aTrust，打开失败时页面提示原因并回退系统浏览器 |
 | 手机 / 远程页面上的外链 | 普通 `<a target="_blank">`，不带电脑上的登录态 |
 
 `start.cmd lan`、`start.cmd demo` 以及网关失败后的 Python 路径，打开页面的代码在 `rust-core/launcher.py` 的 `open_when_ready`，Windows 上仍是直接启动 `explorer.exe`。网关、`start.cmd` 热启动和 `server/launch.py` 的 `open_page` 已经改成 `cmd /c start`。这三处和 launcher 不一致，这次没有改代码。

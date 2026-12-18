@@ -63,7 +63,7 @@ start.cmd
 - `/api/agent/v2`（全量接口：课表/课程/日程/作业与考试任务/忽略与课表指纹/永久屏蔽/学期设置；默认 `dry_run` 预演、跨资源单事务原子写入、持久化 `revision` 乐观锁与非回环 Token 鉴权；成绩/网课进度/凭据严格只读）：见 [`docs/agent-api-v2.md`](docs/agent-api-v2.md)；
 - 命令行工具 [`scripts/study-inbox-agent.py`](scripts/study-inbox-agent.py) 与 Skill [`docs/skills/study-inbox-editor/SKILL.md`](docs/skills/study-inbox-editor/SKILL.md)（已装到本机 skills）。
 
-手机↔电脑任务同步（Android **B** 方案）见 [`docs/device-sync.md`](docs/device-sync.md) 与规格 [`docs/android-local-sync.md`](docs/android-local-sync.md)；Android 端 B 版已合入 main（App 内登录/手机适配器/本地库，单元测试与 APK 构建通过；**Android 15 模拟器验收通过 2026-12-17**：四页/本地库/五平台同步/双向同步/登录页，教务 WebView 白屏属环境限制；**未真机**），详见 [`docs/进展.md`](docs/进展.md)。
+手机端为原生 v3。[Android 客户端](android/README.md)支持手机登录、本地库和[可选电脑同步](docs/device-sync.md)。Android 原生 v3 与 12-18 审计修复已合入 main。Android 15 模拟器已用合成后端复验，真机验收按用户决定略过。[iOS 客户端](ios/README.md)提供[侧载指南](ios/SIDELOAD.md)。iOS 原生 v3 与 12-18 审计修复已合入 main。GitHub Actions run `50265570201`（`work/ios/20261218-final-ci`）编译并通过 44 项 XCTest。用户 12-17 17:44 在 iPhone 侧载 v3 并验证五平台抓取成功，12-18 最终品牌 IPA 待真机复验。
 
 成绩页另提供只读接口 `GET /api/academic-summary`：教务官方平均学分绩点（GPA）与已获/要求/未获学分，来自教务「学生学业情况查询」页面；页面不自行计算累计绩点。
 
@@ -89,7 +89,7 @@ python -m venv .venv
 
 1. 如果刚才已经双击过 `start.cmd`，先运行 `stop.cmd`。8789 上已有网关时，`start.cmd lan` 只会发现「已经在运行」，**不会**改成局域网监听。
 2. 运行 `.\start.cmd lan`（或先设 `STUDY_INBOX_LAN=1` 再运行 `python -m server.launch --lan`）。这是 Python 进程，绑定 `0.0.0.0:8789`，窗口会打印局域网地址。防火墙提示时只允许专用网络。
-3. iPhone 用 Safari 打开该地址，可用「添加到主屏幕」。安卓可安装 `android/README.md` 里的原生客户端（B 版：手机自己登录平台/本地库；可选填 `http://<电脑 IP>:8789` 做手机↔电脑同步）。
+3. iPhone 用 Safari 打开该地址，可用「添加到主屏幕」。原生客户端见 [Android](android/README.md) 和 [iOS](ios/README.md)，可选连接电脑同步。
 4. 电脑和手机在同一个 Tailscale 账号下时，若本机能跑通 `tailscale ip -4`，窗口会多打一行 Tailscale 地址。
 
 手机端可以看作业、考试、网课、日程表、成绩、已忽略，并做忽略、删除和手动导入。登录按钮在远程页面上不可用。点开原平台链接会在手机浏览器打开，不带电脑上的 cookie。「全部同步」打的是电脑上的服务。用完执行 `stop.cmd`。公网来源的写请求会被拒绝；同一局域网里的设备能读到本机数据。**写请求鉴权**：浏览器从合法同源页面发起的写请求（带 `Origin`）可用；不带 `Origin` 的写请求（原生客户端、脚本、`curl`）必须携带 `X-Study-Inbox-Agent-Token` 或 `Authorization: Bearer <token>`（token 优先取 `STUDY_INBOX_AGENT_TOKEN`，否则 `.cache/agent-token`），只有本机回环来源免 token。iOS 网页端的真机验收清单和 PWA 待办见 [`docs/ios-web.md`](docs/ios-web.md)（**尚未在真机 Safari 验收**）。
@@ -137,8 +137,10 @@ adapters/     各平台适配器（registry.py 注册）
 core/         归一化 schema、SQLite、粘贴解析、课表
 server/       FastAPI：任务、同步、登录、课表、成绩、网课、忽略/删除、导出
 web/          单页前端（无构建、无 CDN）
-rust-core/    8789 网关。bin/study-inbox-gateway.exe 已入库
-android/      原生 Kotlin 客户端（Jetpack Compose，B 版：手机登录/本地库/可选电脑同步）。说明见 `android/README.md`。APK 不在 git 里
+rust-core/    8789 网关与 WebView2 桌面壳，bin/ 下含 study-inbox-gateway.exe 和 study-inbox-app.exe
+android/      Kotlin / Jetpack Compose 原生客户端，APK 在仓库外
+ios/          SwiftUI 原生客户端、XcodeGen 工程与 XCTest
+scripts/      Agent CLI 等开发工具
 docs/         决策、接口、启动说明、答辩材料
 tests/        pytest。当前测试数与证据见 docs/进展.md 顶部
 samples/      合成样例（不含真实数据）
@@ -150,4 +152,6 @@ samples/      合成样例（不含真实数据）
 
 ## 测试
 
-2026-12-17 20:5x 复跑全量 `pytest tests -q` 为 **431 passed, 1 skipped**（428 基线 + 本次修复新增 3 项回归，见 `docs/进展.md` 顶部；Rust 66 项；Android core 57 + app 4；iOS 25 项 XCTest 已由 GitHub Actions 编译并全过）。跳过的仍是 `tests/test_timetable.py::test_sample_pdf`（未设置环境变量 `STUDY_INBOX_SAMPLE_PDF` 或文件不存在时默认跳过）。分发包和干净目录验收见 [`docs/Windows-打包验收-2026-12-17.md`](docs/Windows-打包验收-2026-12-17.md)；另有 Rust `cargo test` 66 项、Android `:core:test` 57 + `:app:testDebugUnitTest` 4 项通过。
+2026-12-18 审计收口（最终验证）：pytest **459 passed, 1 skipped**，Rust **69 项**（桌面壳 8 + 网关 61），Android **core 66 + app 4**，iOS **44 项 XCTest**（GitHub Actions run `50265570201`），Web 四资源 `?v=20261218c`。`check_grades_ui.cjs`、`check_schedule_ui.py`、`check_agent_chat_ui.py`（12 组）、`check_audit_web_ui.py`（11 组）均通过。pytest 跳过项为 `tests/test_timetable.py::test_sample_pdf`（需要有效的 `STUDY_INBOX_SAMPLE_PDF`）。当前提交以 `git log -1` 为准，历史 hash 说明见 [进展](docs/进展.md)。
+
+Windows 最终分发包待主会话重打，`final4` 和 `fixed.zip` 为 12-17 历史包。[分发包与验收记录](docs/Windows-打包验收-2026-12-17.md)
