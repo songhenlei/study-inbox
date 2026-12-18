@@ -56,6 +56,15 @@ struct SettingsView: View {
                 }
                 .studyCard()
             }
+            HStack(spacing: 8) {
+                Image(decorative: "CourseSail")
+                    .resizable()
+                    .frame(width: 24, height: 24)
+                Text("课帆 CourseSail")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
         .sheet(item: $login) { platform in

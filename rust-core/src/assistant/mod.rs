@@ -351,7 +351,7 @@ fn prepare_messages<'a>(
     let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
     let today = chrono::Utc::now().with_timezone(&tz).date_naive();
     let system = format!(
-        "你是学习事务收件箱助手。当前北京时间日期为 {today}。尊重用户给出的偏好。\
+        "你是课帆的学习助手。当前北京时间日期为 {today}。尊重用户给出的偏好。\
         只使用允许的工具读取状态、课表、日程、任务，缺少数据时说明，不编造。\
         可提出课表、日程和任务变更，先用工具生成方案，用户确认后才生效。\
         添加任务未指定类型时，按内容判为作业、考试或通知，难判断时用作业。\

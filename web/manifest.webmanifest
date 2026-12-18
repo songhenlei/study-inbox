@@ -1,0 +1,22 @@
+{
+  "name": "课帆 CourseSail",
+  "short_name": "课帆",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#007AFF",
+  "background_color": "#F2F2F7",
+  "icons": [
+    {
+      "src": "icons/coursesail-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/coursesail-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

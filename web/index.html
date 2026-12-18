@@ -3,29 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Study Inbox · 学习事务收件箱</title>
-  <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=20261218b">
-  <link rel="stylesheet" href="timetable.css?v=20261218b">
-  <script src="app.js?v=20261218b" defer></script>
-  <script src="timetable.js?v=20261218b" defer></script>
+  <title>课帆 CourseSail</title>
+  <meta name="theme-color" content="#007AFF">
+  <meta name="apple-mobile-web-app-title" content="课帆">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="icon" href="icons/coursesail.ico" type="image/x-icon">
+  <link rel="icon" href="icons/coursesail-16.png" type="image/png" sizes="16x16">
+  <link rel="icon" href="icons/coursesail-32.png" type="image/png" sizes="32x32">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" sizes="180x180">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css?v=20261218c">
+  <link rel="stylesheet" href="timetable.css?v=20261218c">
+  <script src="app.js?v=20261218c" defer></script>
+  <script src="timetable.js?v=20261218c" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
-    <defs>
-      <linearGradient id="brand-blue" x1="0" y1="0" x2=".35" y2="1">
-        <stop stop-color="#49b5ff"/>
-        <stop offset="1" stop-color="#0069f5"/>
-      </linearGradient>
-    </defs>
-    <symbol id="inbox-mark" viewBox="0 0 40 40">
-      <rect width="40" height="40" rx="11" fill="url(#brand-blue)"/>
-      <g fill="none" stroke="white" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
-        <path d="m15 13 3.7 3.7L26 9.4"/>
-        <path d="m11 15-3 8v4.5C8 29.4 9.6 31 11.5 31h17c1.9 0 3.5-1.6 3.5-3.5V23l-3-8"/>
-        <path d="M8 23h7l2.5 3h5l2.5-3h7"/>
-      </g>
-    </symbol>
     <symbol id="icon-homework" viewBox="0 0 24 24">
       <path d="M8 4.5H6A2 2 0 0 0 4 6.5V20a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6.5a2 2 0 0 0-2-2h-2"/>
       <rect x="8" y="2" width="8" height="5" rx="2"/>
@@ -153,6 +146,10 @@
   </svg>
 
   <aside class="sidebar">
+    <div class="sidebar-brand">
+      <img class="brand-mark" src="icons/coursesail-128.png" alt="" width="40" height="40">
+      <span>课帆<small lang="en">CourseSail</small></span>
+    </div>
     <nav class="sidebar-nav" aria-label="主导航">
       <div class="sidebar-group" role="group" aria-labelledby="study-label">
         <h2 class="sidebar-heading" id="study-label">学习</h2>
@@ -210,8 +207,8 @@
       <h1>
         <span id="tab-title">作业</span>
         <span class="mobile-brand">
-          <svg class="brand-mark" aria-hidden="true"><use href="#inbox-mark"/></svg>
-          <span>Study Inbox<small>学习事务收件箱</small></span>
+          <img class="brand-mark" src="icons/coursesail-128.png" alt="" width="40" height="40">
+          <span>课帆<small lang="en">CourseSail</small></span>
         </span>
       </h1>
       <div class="sync" role="status">

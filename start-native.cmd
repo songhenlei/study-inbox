@@ -1,4 +1,5 @@
 @echo off
+title CourseSail - Rust Preview
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
 rem Only use a freshly built native candidate, never the old bundled hybrid EXE.

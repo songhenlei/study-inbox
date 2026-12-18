@@ -1,4 +1,4 @@
-# Study Inbox 桌面应用壳（WebView2）
+# 课帆 CourseSail 桌面应用壳（WebView2）
 
 本文档说明 `rust-core/bin/study-inbox-app.exe`（Windows 原生桌面窗口壳）的架构、启动链、服务归属与退出机制、冷/热启动实测数据、失败处理以及已知限制。
 
@@ -8,14 +8,16 @@
 
 新的桌面应用入口 `study-inbox-app.exe` 基于 **Rust `tao` + `wry`（内嵌 Microsoft Edge WebView2）** 实现：
 
-- 普通权限独立原生窗口，标题为「`Study Inbox · 学习事务收件箱`」，默认逻辑尺寸 `1200×880`（最小 `760×560`），无地址栏、无标签页；
+- 普通权限独立原生窗口，标题为「`课帆 CourseSail`」，默认逻辑尺寸 `1200×880`（最小 `760×560`），无地址栏、无标签页；
 - 使用独立 WebView2 数据目录 `.cache/webview2`，与用户的默认 Edge/Chrome profile 完全隔离，任何路径均**不调用默认浏览器**、不执行 `explorer.exe URL` 或 `cmd /c start URL`；
-- 与现有 Rust 网关同仓构建（`rust-core/Cargo.toml` 新增 `study-inbox-app` 二进制目标），发布版体积约 `1.04 MB`（`1,040,384` 字节），无需 .NET 运行时，仅依赖 Windows 系统自带的 WebView2 Runtime。
+- 与现有 Rust 网关同仓构建（`rust-core/Cargo.toml` 新增 `study-inbox-app` 二进制目标），2026-12-18 品牌版为 `1,075,200` 字节，无需 .NET 运行时，仅依赖 Windows 系统自带的 WebView2 Runtime。
+
+Windows 构建从 [多尺寸 ICO](../web/icons/coursesail.ico) 生成资源，嵌入桌面壳和网关。资源管理器和快捷方式读取第一组图标，窗口和任务栏由 Tao 从同组资源加载。重新生成和编译见[品牌说明](../brand/README.md)。
 
 ## 架构与启动链
 
 ```text
-桌面快捷方式 (Study Inbox.lnk)
+桌面快捷方式 (课帆 CourseSail.lnk)
   ├─ wscript.exe //B //Nologo start-app.vbs   (系统签名宿主，避免 ShellExecute 安全提示)
   │    └─ cmd.exe /d /c (隐藏窗口) → study-inbox-app.exe   (CreateProcess 拉起，不经 Explorer/ShellExecute)
   └─ study-inbox-app.exe (Rust tao + wry, windows_subsystem="windows")
@@ -24,8 +26,8 @@
        ├─ 2. 检测系统 WebView2 Runtime (wry::webview_version)
        │     └─ 缺失 → 弹窗提示安装并退出，不回退浏览器
        ├─ 3. 探测 127.0.0.1:8789 (HTTP /api/health & /api/revision)
-       │     ├─ 已有 Study Inbox 服务 → 直接复用 (owned=false)
-       │     ├─ 被非 Study Inbox 或 Demo 占用 → 弹窗报错并退出，不回退浏览器
+       │     ├─ 已有课帆服务 → 直接复用 (owned=false)
+       │     ├─ 被其他程序或 Demo 占用 → 弹窗报错并退出，不回退浏览器
        │     └─ 端口空闲 → 拉起 study-inbox-gateway.exe --port 8789 --worker-port 8790 --exit-on-stdin-eof (owned=true)
        │                   └─ 网关后台异步拉起隐藏 Python worker (pythonw.exe, 127.0.0.1:8790)
        └─ 4. 创建原生窗口 + WebView2 加载 http://127.0.0.1:8789/web/
@@ -59,7 +61,7 @@
    - `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` 允许 worker 在登录同步时启动的 Chromium/Playwright 沙箱子进程正常脱离 Job，不受权限拦截。
 
 2. **复用已有服务（`owned = false`）**：
-   - 若启动应用前用户已通过 `start.cmd`、`start.cmd lan` 或直接运行 `study-inbox-gateway.exe` 启动了 `8789` 上的 Study Inbox 服务，本应用仅连接该服务打开窗口；
+   - 若启动应用前用户已通过 `start.cmd`、`start.cmd lan` 或直接运行 `study-inbox-gateway.exe` 启动了 `8789` 上的课帆服务，本应用仅连接该服务打开窗口；
    - 关闭应用窗口时只退出窗口进程本身，**绝不停止**外部网关与 worker。
 
 3. **热启动（应用窗口已打开时再次点击图标）**：
@@ -73,7 +75,7 @@
 |---|---|---|
 | 参数/项目目录错误 | `1` | 弹窗说明原因并退出 |
 | 缺少 WebView2 Runtime | `2` | 弹窗提示安装 Microsoft Edge WebView2 Runtime，不启动网关、不开浏览器 |
-| `8789` 被非 Study Inbox 或 Demo 占用 | `3` | 弹窗显示具体探测原因（如 HTTP 404 / 非 HTTP 协议 / Demo 模式），提示关闭占用进程或改用 `--port` |
+| `8789` 被其他程序或 Demo 占用 | `3` | 弹窗显示具体探测原因（如 HTTP 404 / 非 HTTP 协议 / Demo 模式），提示关闭占用进程或改用 `--port` |
 | 网关缺失或启动超时/提前退出 | `4` | 清理已拉起子进程，弹窗提示查看 `.cache/tmp/gateway.log` |
 | 窗口或 WebView2 初始化失败 | `5` | 若为本进程拉起的网关则立即停止并释放端口，弹窗报错 |
 

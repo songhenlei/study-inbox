@@ -153,7 +153,7 @@ pub fn verify_worker(stream: TcpStream) -> Result<TcpStream> {
     if json["ok"] != true || value(&headers, "X-Study-Inbox-Gateway").is_some()
         || value(&headers, "X-Study-Inbox-Demo").is_some()
     {
-        return Err("expected a non-demo Study Inbox worker".into());
+        return Err("expected a non-demo CourseSail worker".into());
     }
     if value(&headers, "X-Study-Inbox-Worker") == Some("1") {
         return Ok(stream);

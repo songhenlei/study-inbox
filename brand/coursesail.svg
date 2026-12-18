@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <title>课帆 CourseSail</title>
+  <defs>
+    <linearGradient id="sea" x1=".17" y1="0" x2=".83" y2="1">
+      <stop stop-color="#17ADFF"/>
+      <stop offset=".49" stop-color="#007AFF"/>
+      <stop offset="1" stop-color="#1647D9"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#D2FFFF"/>
+      <stop offset="1" stop-color="#66DCFF"/>
+    </linearGradient>
+  </defs>
+  <rect id="tile" width="128" height="128" rx="30" fill="url(#sea)"/>
+  <g id="sails">
+    <path fill="url(#paper)" d="M20 66C27 49 41 35 60 25C63 23.5 65 25 63 29C55 43 49 60 48 76Q37 71 23 71C20 71 18.5 69 20 66Z"/>
+    <path fill="#FFF" d="M56 82C57 56 69 32 86 17C89 14.5 92 16 91 20C87 37 91 51 102 63C104.5 66 103 68 99 68Q76 68 56 82Z"/>
+    <path fill="#FFF" d="M15 83C13 79.5 15 77.5 19 78Q40 78 55 91Q76 75 110 75C114 75 115 77.5 112 81L103 93Q101 96 97 96Q75 96 58 107Q55 109 52 107Q41 100 28 99Q24 99 22 96Z"/>
+  </g>
+</svg>

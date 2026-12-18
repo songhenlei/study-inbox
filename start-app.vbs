@@ -1,5 +1,5 @@
 Option Explicit
-' Study Inbox desktop launcher.
+' CourseSail desktop launcher.
 ' Run the app through a hidden cmd.exe (Windows-signed host) so CreateProcess,
 ' not Explorer/ShellExecute, starts the exe: avoids the SmartScreen / "Open File
 ' - Security Warning" publisher prompts for this locally built unsigned app.
@@ -10,7 +10,7 @@ root = fso.GetParentFolderName(WScript.ScriptFullName)
 sh.CurrentDirectory = root
 exePath = root & "\rust-core\bin\study-inbox-app.exe"
 If Not fso.FileExists(exePath) Then
-    MsgBox "Study Inbox launcher cannot find:" & vbCrLf & exePath, 16, "Study Inbox"
+    MsgBox "CourseSail launcher cannot find:" & vbCrLf & exePath, 16, "CourseSail"
     WScript.Quit 1
 End If
 ' No extra arguments: keep the exact command a double-click has always used.

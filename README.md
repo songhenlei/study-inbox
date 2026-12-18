@@ -1,14 +1,20 @@
-# study-inbox · 学习事务收件箱
+# 课帆 CourseSail
 
-把散落在学习通、易班优课、雨课堂、中国大学 MOOC、教务系统里的**作业、考试、通知、网课进度、课表和教务官方成绩**，
+<img align="right" src="web/icons/coursesail-128.png" width="88" height="88" alt="课帆的双帆与书页图标">
+
+**五个平台，一张学习清单。**
+
+课帆把散落在学习通、易班优课、雨课堂、中国大学 MOOC、教务系统里的**作业、考试、通知、网课进度、课表和教务官方成绩**，
 收进一个本机列表：按截止时间整理，打开官方入口；不支持直达时回课程页。自考型考试只给出官方考试入口/须知页，需要用户自己点击，不自动开考、不代考；固定场次考试只给考试通知。
+
+> 课帆旧称 Study Inbox（学习事务收件箱）。在原目录升级无需迁移数据。重新运行 `install.cmd` 会创建新快捷方式，保留旧快捷方式。仓库、命令、程序文件名和数据目录沿用 `study-inbox` 的原有约定。[查看图标和设计说明](brand/README.md)
 
 ## 快速开始（给别人用）
 
 准备好 Windows、[Python 3.10 或更高版本](https://www.python.org/downloads/windows/) 和 [Microsoft Edge](https://www.microsoft.com/edge)。把压缩包完整解压到自己能写入的文件夹。首次安装需要联网，无需另装 Git、Node.js 或 Playwright 浏览器。
 
-1. 双击 `install.cmd`，等窗口提示安装完成。脚本会在桌面创建快捷方式「Study Inbox」。
-2. **双击桌面图标「Study Inbox」**（快捷方式经 `wscript → start-app.vbs → 隐藏 cmd` 拉起 `rust-core\bin\study-inbox-app.exe`，避免无签名 exe 的启动安全提示；不建议在升权终端里直接运行 exe，WebView2 会报 0x80070005），即可直接打开独立的原生桌面应用窗口（基于系统 WebView2，不依赖默认浏览器，关闭窗口自动清理本应用拉起的服务）。
+1. 双击 `install.cmd`，等窗口提示安装完成。脚本会在桌面创建快捷方式「课帆 CourseSail」。
+2. **双击桌面图标「课帆 CourseSail」**（快捷方式经 `wscript → start-app.vbs → 隐藏 cmd` 拉起 `rust-core\bin\study-inbox-app.exe`，避免无签名 exe 的启动安全提示；不建议在升权终端里直接运行 exe，WebView2 会报 0x80070005），即可直接打开独立的原生桌面应用窗口（基于系统 WebView2，不依赖默认浏览器，关闭窗口自动清理本应用拉起的服务）。
    - 如需命令行启动、局域网/手机访问或演示模式，仍可运行 `start.cmd` / `start.cmd lan` / `start.cmd demo`。
 3. 在「设置」中选择要连接的平台，逐个点「登录」，在弹出的独立登录窗口用自己的账号登录。
 4. 打开「日程表」→「导入课表」，选择教务系统导出的文字版 PDF 或「粘贴文本」，再点「确认导入」。
@@ -63,7 +69,7 @@ start.cmd
 
 ## 手动启动（开发用）
 
-日常使用直接双击桌面图标「Study Inbox」（快捷方式指向 `wscript.exe //B //Nologo start-app.vbs`，由它隐藏 cmd 拉起 `rust-core\bin\study-inbox-app.exe`）即可打开原生 WebView2 桌面应用窗口，自动管理本机 8789 网关与隐藏 Python worker（8790），架构与退出机制见 `docs/应用壳-WebView2.md`。`start.cmd` 仍保留作为传统网关/LAN/Demo 启动入口；下方命令仍可单独用 8788 做开发。
+日常使用直接双击桌面图标「课帆 CourseSail」（快捷方式指向 `wscript.exe //B //Nologo start-app.vbs`，由它隐藏 cmd 拉起 `rust-core\bin\study-inbox-app.exe`）即可打开原生 WebView2 桌面应用窗口，自动管理本机 8789 网关与隐藏 Python worker（8790），架构与退出机制见 `docs/应用壳-WebView2.md`。`start.cmd` 仍保留作为传统网关/LAN/Demo 启动入口；下方命令仍可单独用 8788 做开发。
 
 ```powershell
 python -m venv .venv

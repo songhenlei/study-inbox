@@ -31,7 +31,7 @@ mod windows_app {
     use tao::dpi::LogicalSize;
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoop};
-    use tao::platform::windows::WindowExtWindows;
+    use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
     use tao::window::WindowBuilder;
     use wry::{WebContext, WebViewBuilder, webview_version};
 
@@ -41,7 +41,7 @@ mod windows_app {
         InstanceAcquire, SingleInstance, activate_window, find_window_by_title, show_error_dialog,
     };
 
-    const WINDOW_TITLE: &str = "Study Inbox · 学习事务收件箱";
+    const WINDOW_TITLE: &str = "课帆 CourseSail";
     const DEFAULT_PORT: u16 = 8789;
     const DEFAULT_WORKER_PORT: u16 = 8790;
 
@@ -115,7 +115,7 @@ mod windows_app {
                 }
             }
         }
-        Err("未找到 Study Inbox 项目目录（缺少 web/index.html 或 server/app.py）".to_string())
+        Err("未找到课帆项目目录（缺少 web/index.html 或 server/app.py）".to_string())
     }
 
     fn resolve_tmp(root: &Path) -> PathBuf {
@@ -197,7 +197,7 @@ mod windows_app {
         let config = match parse_args() {
             Ok(c) => c,
             Err(e) => {
-                report_error(None, false, "Study Inbox · 参数错误", &e);
+                report_error(None, false, "课帆 · 参数错误", &e);
                 return 1;
             }
         };
@@ -205,7 +205,7 @@ mod windows_app {
         let root = match project_root() {
             Ok(r) => r,
             Err(e) => {
-                report_error(None, config.no_dialog, "Study Inbox · 启动失败", &e);
+                report_error(None, config.no_dialog, "课帆 · 启动失败", &e);
                 return 1;
             }
         };
@@ -247,37 +247,37 @@ mod windows_app {
             Ok(v) => v,
             Err(e) => {
                 let msg = format!(
-                    "未检测到 Microsoft Edge WebView2 Runtime，无法打开 Study Inbox 桌面窗口。\n\n\
+                    "未检测到 Microsoft Edge WebView2 Runtime，无法打开课帆桌面窗口。\n\n\
                      请安装 Microsoft Edge WebView2 Runtime 后重试（本应用不会自动回退到系统浏览器）。\n\n\
                      技术信息：{e}"
                 );
-                report_error(Some(tmp), config.no_dialog, "Study Inbox · 缺少 WebView2 Runtime", &msg);
+                report_error(Some(tmp), config.no_dialog, "课帆 · 缺少 WebView2 Runtime", &msg);
                 return 2;
             }
         };
 
-        // 3. Ensure Study Inbox service on target port (reuse if already running; own if started here).
+        // 3. Ensure CourseSail service on target port (reuse if already running; own if started here).
         let started = Instant::now();
         let service = match ensure_service(root, tmp, config.port, config.worker_port) {
             Ok(svc) => svc,
             Err(ServiceError::PortConflict(reason)) => {
                 let msg = format!(
-                    "端口 {} 已被其他非 Study Inbox 程序占用，无法启动。\n\n\
+                    "端口 {} 已被其他程序占用，课帆无法启动。\n\n\
                      检测结果：{reason}\n\n\
                      请先关闭占用 127.0.0.1:{} 的程序后重试，或使用 --port 指定其他端口（本应用不会回退到默认浏览器）。",
                     config.port, config.port
                 );
-                report_error(Some(tmp), config.no_dialog, "Study Inbox · 端口被占用", &msg);
+                report_error(Some(tmp), config.no_dialog, "课帆 · 端口被占用", &msg);
                 return 3;
             }
             Err(err) => {
                 let msg = format!(
-                    "无法启动 Study Inbox 本机服务（端口 {}）。\n\n\
+                    "无法启动课帆本机服务（端口 {}）。\n\n\
                      详情：{err}\n\n\
                      本应用不会自动回退到系统浏览器，请检查后重试。",
                     config.port
                 );
-                report_error(Some(tmp), config.no_dialog, "Study Inbox · 服务启动失败", &msg);
+                report_error(Some(tmp), config.no_dialog, "课帆 · 服务启动失败", &msg);
                 return 4;
             }
         };
@@ -301,15 +301,14 @@ mod windows_app {
         let mut service_opt = Some(service);
         let event_loop = EventLoop::new();
 
-        let mut builder = WindowBuilder::new()
+        let builder = WindowBuilder::new()
             .with_title(WINDOW_TITLE)
             .with_inner_size(LogicalSize::new(1200.0, 880.0))
             .with_min_inner_size(LogicalSize::new(760.0, 560.0))
             .with_resizable(true)
-            .with_visible(true);
-        if let Some(ic) = brand_icon() {
-            builder = builder.with_window_icon(Some(ic));
-        }
+            .with_visible(true)
+            .with_window_icon(brand_icon(32))
+            .with_taskbar_icon(brand_icon(64));
 
         let window = match builder.build(&event_loop) {
             Ok(w) => w,
@@ -320,7 +319,7 @@ mod windows_app {
                 report_error(
                     Some(tmp),
                     config.no_dialog,
-                    "Study Inbox · 窗口创建失败",
+                    "课帆 · 窗口创建失败",
                     &format!("无法创建桌面窗口：{e}"),
                 );
                 return 5;
@@ -352,11 +351,11 @@ mod windows_app {
                     s.shutdown();
                 }
                 let msg = format!(
-                    "WebView2 初始化失败，无法打开 Study Inbox 界面。\n\n\
+                    "WebView2 初始化失败，无法打开课帆界面。\n\n\
                      详情：{e}\n\n\
                      请确认 Microsoft Edge WebView2 Runtime 正常可用（本应用不会回退到默认浏览器）。"
                 );
-                report_error(Some(tmp), config.no_dialog, "Study Inbox · WebView2 初始化失败", &msg);
+                report_error(Some(tmp), config.no_dialog, "课帆 · WebView2 初始化失败", &msg);
                 return 5;
             }
         };

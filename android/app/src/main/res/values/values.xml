@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">学习收件箱</string>
+    <string name="app_name">课帆</string>
     <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowBackground">#F4F7FC</item>
+        <item name="android:windowBackground">#F2F2F7</item>
         <item name="android:fontFamily">sans</item>
     </style>
 </resources>

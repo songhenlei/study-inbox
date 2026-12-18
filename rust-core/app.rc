@@ -1,0 +1,23 @@
+#pragma code_page(65001)
+1 ICON "../web/icons/coursesail.ico"
+
+1 VERSIONINFO
+ FILEVERSION 0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "FileDescription", "课帆 CourseSail"
+            VALUE "ProductName", "课帆 CourseSail"
+            VALUE "ProductVersion", "0.1.0"
+            VALUE "FileVersion", "0.1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

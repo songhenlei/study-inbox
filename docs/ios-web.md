@@ -5,7 +5,7 @@
 
 ## 目标
 
-- iPhone Safari 通过 HTTPS（Tailscale）或同一 Wi-Fi 打开 Study Inbox 网页。
+- iPhone Safari 通过 HTTPS（Tailscale）或同一 Wi-Fi 打开课帆 CourseSail 网页。
 - 页面：作业 / 考试 / 网课 / 日程表 / 成绩 / 已忽略 / 设置。
 - 手机端允许的本地操作可用：忽略/恢复/彻底删除、手动导入、日程表编辑里的复制/添加；平台登录与带电脑 cookie 的平台页仍只在电脑端。
 - 能「添加到主屏幕」，打开后是全屏网页（standalone），不是普通浏览器标签的缩小版。
@@ -19,7 +19,7 @@
 | Host / Origin | LAN 模式放行私网 IPv4 和 `*.ts.net`，持续拒绝公网来源 | 代码在 `server/app.py`；测试 `tests/test_lan_mode.py` |
 | 响应式布局 | 375/390 宽有移动布局、底部 tab、`viewport-fit=cover`、底部 `env(safe-area-inset-bottom)` | `web/index.html`、`web/style.css`；390×844 headless 验证过作业页/日程表/编辑模式 |
 | 远程查看模式 | 手机打开时 `isRemoteViewer=true`：隐藏平台登录/带 cookie 打开，停止自动同步轮询；外链是普通 `<a target="_blank">` | `web/app.js` |
-| PWA | **没有** manifest / apple-touch-icon / theme-color / standalone 配置 | 待做 |
+| PWA | 2026-12-18 已配置课帆 manifest、apple-touch-icon、theme-color 和 standalone | 仍待真机验收 |
 | Rust 网关 | 网关只接受 `127.0.0.1`/`localhost` 的 Host；`tailscale serve` 直接指到 8789 网关会 400 | 手机预览目前走 Python LAN 实例（例如 8792），不是网关 |
 | 真机 | 未在真实 iPhone Safari 上验收 | 需要用户手机 + Tailscale 在线 |
 
@@ -45,7 +45,7 @@ tailscale serve --bg --https=8443 http://127.0.0.1:8792
 6. 输入框聚焦是否触发 Safari 自动放大（字号 <16px 会放大）、键盘是否遮住输入框。
 7. 关闭电脑侧服务/切后台再回来，页面缓存和错误提示是否符合预期。
 
-### P0 · PWA 外观
+### P0 · PWA 外观复验
 
 - `web/manifest.webmanifest`：`display: standalone`、`start_url`、`display`、主题/背景色、192/512 图标。
 - `apple-touch-icon`、`apple-mobile-web-app-capable`、`apple-mobile-web-app-status-bar-style`、`theme-color`。
