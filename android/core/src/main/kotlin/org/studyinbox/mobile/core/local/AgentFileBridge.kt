@@ -56,7 +56,9 @@ class AgentFileBridge(private val book: LocalTaskBook) {
         var index = -1
         var dryRun = false
         try {
-            require(body.length <= MAX_BYTES) { "操作文件超过 2 MiB" }
+            require(body.length <= MAX_BYTES && body.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) {
+                "操作文件超过 2 MiB"
+            }
             val root = apiJson.parseToJsonElement(body) as? JsonObject ?: errorInput("操作文件必须是 JSON 对象")
             dryRun = when (root["dry_run"]) {
                 null, JsonPrimitive(false) -> false
@@ -102,7 +104,7 @@ class AgentFileBridge(private val book: LocalTaskBook) {
         val id = operation.string("id")?.trim()?.takeIf { it.isNotEmpty() && '\u0000' !in it }
             ?: errorInput("id 必须是非空字符串")
         val position = tables.tasks.indexOfFirst { it.id == id }
-        require(position >= 0) { "未找到任务 $id" }
+        require(position >= 0) { "未找到指定任务，请重新导出状态并核对 id" }
         val task = tables.tasks[position]
         val platformSync = PlatformCatalog.get(task.source) != null && task.type in PcTaskTypes.v1
         val manual = task.source == "manual"

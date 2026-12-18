@@ -22,6 +22,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -32,7 +34,7 @@ import org.studyinbox.mobile.core.local.TaskRules
 import java.time.LocalDate
 
 @Composable
-fun OverviewHeader(state: PcOverviewState, refresh: () -> Unit, connected: Boolean, compactOffline: Boolean = false) {
+fun OverviewHeader(state: PcOverviewState, refresh: () -> Unit, connected: Boolean) {
     if (!connected) {
         Text(PC_ADDRESS_REQUIRED, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
         return
@@ -41,14 +43,17 @@ fun OverviewHeader(state: PcOverviewState, refresh: () -> Unit, connected: Boole
         val label = when {
             state.loading -> "正在刷新数据…"
             state.online -> null
-            state.snapshot != null && compactOffline -> "离线 · 显示上次数据"
-            state.snapshot != null -> listOfNotNull("离线 · 显示上次数据", state.error).joinToString("\n")
-            else -> state.error ?: "暂无数据"
+            state.snapshot != null -> "离线 · 显示上次数据"
+            else -> if (state.error == null) "暂无数据" else null
         }
         Box(Modifier.weight(1f)) {
             if (label != null) Text(label, style = MaterialTheme.typography.bodySmall)
         }
         TextButton(onClick = refresh, enabled = !state.loading) { Text("刷新数据") }
+    }
+    state.error?.let {
+        Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall)
     }
     if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
 }
@@ -183,7 +188,8 @@ fun ScheduleScreen(state: PcOverviewState, vm: StudyInboxAndroidViewModel, expor
     val monday = LocalDate.parse(selected)
     val overview = state.snapshot
     val canEdit = state.online && !state.loading
-    var draft by remember { mutableStateOf<JsonObject?>(null) }
+    val draftJson by vm.scheduleDraft.collectAsStateWithLifecycle()
+    val draft = remember(draftJson) { draftJson?.let { Json.parseToJsonElement(it) as JsonObject } }
     val blocks = remember(overview, monday) { overview?.weekBlocks(monday).orEmpty() }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -197,11 +203,11 @@ fun ScheduleScreen(state: PcOverviewState, vm: StudyInboxAndroidViewModel, expor
             Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleSmall,
         )
         Row(Modifier.padding(horizontal = 8.dp)) {
-            TextButton(onClick = { draft = buildJsonObject {
+            TextButton(onClick = { vm.editSchedule(buildJsonObject {
                 val date = if (monday == thisMonday) today else monday
                 put("start_at", "${date}T09:00")
                 put("end_at", "${date}T10:00")
-            } }, enabled = canEdit) { Text("新建日程") }
+            }) }, enabled = canEdit) { Text("新建日程") }
             Button(onClick = importPdf, enabled = !state.loading, shape = MaterialTheme.shapes.small) { Text("导入日程表") }
             var more by remember { mutableStateOf(false) }
             Box {
@@ -219,7 +225,7 @@ fun ScheduleScreen(state: PcOverviewState, vm: StudyInboxAndroidViewModel, expor
         if (overview != null) {
             if (blocks.isEmpty()) Text("本周暂无课程、日程或固定时间考试", Modifier.padding(horizontal = 16.dp))
             WeekGrid(monday, blocks) { block ->
-                if (block.kind == "schedule") draft = block.row
+                if (block.kind == "schedule") vm.editSchedule(block.row)
             }
             val weekSchedule = overview.schedule.filter { row ->
                 val from = scheduleDateTime(row.text("start_at"))?.toLocalDate()
@@ -230,7 +236,7 @@ fun ScheduleScreen(state: PcOverviewState, vm: StudyInboxAndroidViewModel, expor
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("本周日程", style = MaterialTheme.typography.titleMedium)
                     weekSchedule.forEach { row ->
-                        TextButton(onClick = { draft = row }) {
+                        TextButton(onClick = { vm.editSchedule(row) }) {
                             Text("${row.shown("title")} · ${row.shown("start_at").replace('T', ' ')}")
                         }
                     }
@@ -239,11 +245,13 @@ fun ScheduleScreen(state: PcOverviewState, vm: StudyInboxAndroidViewModel, expor
         }
     }
     draft?.let { row ->
-        ScheduleEditor(row, canEdit, state.loading, state.error, close = { draft = null }, save = { id, fields ->
-            vm.overviewAction(write = { saveSchedule(id, fields) }) { ok -> if (ok) draft = null }
-        }, remove = { id ->
-            vm.overviewAction(write = { deleteSchedule(id) }) { ok -> if (ok) draft = null }
-        })
+        key(draftJson) {
+            ScheduleEditor(row, canEdit, state.loading, state.error, close = { vm.editSchedule(null) }, save = { id, fields ->
+                vm.overviewAction(write = { saveSchedule(id, fields) }) { ok -> if (ok) vm.editSchedule(null) }
+            }, remove = { id ->
+                vm.overviewAction(write = { deleteSchedule(id) }) { ok -> if (ok) vm.editSchedule(null) }
+            })
+        }
     }
 }
 
@@ -263,16 +271,18 @@ private fun WeekGrid(monday: LocalDate, blocks: List<WeekBlock>, onOpen: (WeekBl
         }
     }
     val hourHeight = 64.dp
-    val gridHeight = hourHeight * 18
+    val firstHour = minOf(6, (blocks.minOfOrNull { it.start } ?: 360) / 60)
+    val hours = 24 - firstHour
+    val gridHeight = hourHeight * hours
     val laneWidth = 112.dp
     val line = MaterialTheme.colorScheme.outlineVariant
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp)) {
         Column(Modifier.width(48.dp)) {
             Spacer(Modifier.height(40.dp))
             Box(Modifier.height(gridHeight + 18.dp)) {
-                for (hour in 6..24) {
+                for (hour in firstHour..24) {
                     Text("${hour.toString().padStart(2, '0')}:00",
-                        Modifier.offset(y = hourHeight * (hour - 6)), style = MaterialTheme.typography.labelSmall)
+                        Modifier.offset(y = hourHeight * (hour - firstHour)), style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -284,8 +294,8 @@ private fun WeekGrid(monday: LocalDate, blocks: List<WeekBlock>, onOpen: (WeekBl
                     Modifier.height(40.dp).padding(4.dp), style = MaterialTheme.typography.labelLarge)
                 Box(Modifier.width(width).height(gridHeight).clip(RoundedCornerShape(2.dp))) {
                     Canvas(Modifier.matchParentSize()) {
-                        for (hour in 0..18) {
-                            val y = hour * size.height / 18
+                        for (hour in 0..hours) {
+                            val y = hour * size.height / hours
                             drawLine(line, Offset(0f, y), Offset(size.width, y))
                         }
                         drawLine(line, Offset(0f, 0f), Offset(0f, size.height))
@@ -300,7 +310,7 @@ private fun WeekGrid(monday: LocalDate, blocks: List<WeekBlock>, onOpen: (WeekBl
                         val shape = RoundedCornerShape(6.dp)
                         val note = block.row.text("note")
                         Column(Modifier
-                            .offset(x = laneWidth * lane + 2.dp, y = hourHeight * ((block.start - 360) / 60f))
+                            .offset(x = laneWidth * lane + 2.dp, y = hourHeight * ((block.start - firstHour * 60) / 60f))
                             .width(laneWidth - 4.dp)
                             .height(hourHeight * ((block.end - block.start) / 60f))
                             .clip(shape)
@@ -329,13 +339,13 @@ private fun ScheduleEditor(
     save: (Int?, JsonObject) -> Unit, remove: (Int) -> Unit,
 ) {
     val id = row.text("id")?.toIntOrNull()
-    var title by remember { mutableStateOf(row.text("title").orEmpty()) }
-    var start by remember { mutableStateOf(row.text("start_at").orEmpty()) }
-    var end by remember { mutableStateOf(row.text("end_at").orEmpty()) }
-    var location by remember { mutableStateOf(row.text("location").orEmpty()) }
-    var note by remember { mutableStateOf(row.text("note").orEmpty()) }
-    var deleting by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var title by rememberSaveable { mutableStateOf(row.text("title").orEmpty()) }
+    var start by rememberSaveable { mutableStateOf(row.text("start_at").orEmpty()) }
+    var end by rememberSaveable { mutableStateOf(row.text("end_at").orEmpty()) }
+    var location by rememberSaveable { mutableStateOf(row.text("location").orEmpty()) }
+    var note by rememberSaveable { mutableStateOf(row.text("note").orEmpty()) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = { if (!loading) close() },
         title = { Text(if (deleting) "删除这条日程？" else if (id == null) "新建日程" else "日程详情") },

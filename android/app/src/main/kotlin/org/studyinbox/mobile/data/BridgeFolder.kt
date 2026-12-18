@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import java.nio.charset.CharacterCodingException
 import org.studyinbox.mobile.core.local.AgentFileBridge
 
 class BridgeFolder(context: Context) {
@@ -39,29 +40,47 @@ class BridgeFolder(context: Context) {
                 require(bytes.size() + count <= AgentFileBridge.MAX_BYTES) { "操作文件超过 2 MiB" }
                 bytes.write(buffer, 0, count)
             }
-            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString()
+            try {
+                Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString()
+            } catch (error: CharacterCodingException) {
+                throw IllegalArgumentException("操作文件必须使用 UTF-8 编码", error)
+            }
         }
     }
 
     fun write(name: String, body: String) {
         val tree = checkNotNull(folder) { "请先选择共享文件夹" }
         val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        val uri = find(tree, name) ?: DocumentsContract.createDocument(
+        val existing = find(tree, name)
+        val uri = existing ?: DocumentsContract.createDocument(
             resolver, root, if (name.endsWith(".json")) "application/json" else "text/plain", name,
         ) ?: error("文件夹无法创建 $name")
-        checkNotNull(resolver.openOutputStream(uri, "wt")) { "无法写入 $name" }.use {
-            it.write(body.toByteArray(Charsets.UTF_8))
+        try {
+            // Providers may suffix the name on a collision. The other app reads a fixed name.
+            if (existing == null) {
+                check(find(tree, name) == uri) { "共享文件夹无法按约定文件名创建 $name" }
+            }
+            checkNotNull(resolver.openOutputStream(uri, "wt")) { "无法写入 $name" }.use {
+                it.write(body.toByteArray(Charsets.UTF_8))
+            }
+        } catch (error: Exception) {
+            if (existing == null) runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+            throw error
         }
     }
 
     private fun find(tree: Uri, name: String): Uri? {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        return checkNotNull(resolver.query(children, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME),
-            null, null, null)) { "无法读取共享文件夹" }.use { cursor ->
+        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
+        return checkNotNull(resolver.query(children, columns, null, null, null)) { "无法读取共享文件夹" }.use { cursor ->
+            var match: Uri? = null
             while (cursor.moveToNext()) {
-                if (cursor.getString(1) == name) return@use DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0))
+                if (cursor.getString(1) != name) continue
+                check(match == null) { "共享文件夹中有多个名为 $name 的文件" }
+                check(cursor.getString(2) != Document.MIME_TYPE_DIR) { "$name 是文件夹，请移走后重试" }
+                match = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0))
             }
-            null
+            match
         }
     }
 

@@ -1,6 +1,11 @@
 package org.studyinbox.mobile.core
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -24,6 +29,7 @@ import org.studyinbox.mobile.core.local.TaskIdentity
 import org.studyinbox.mobile.core.local.TaskRules
 import org.studyinbox.mobile.core.sync.DeviceSyncClient
 import org.studyinbox.mobile.core.sync.FetchResult
+import org.studyinbox.mobile.core.sync.PcSettings
 import org.studyinbox.mobile.core.sync.PhoneInboxModel
 import org.studyinbox.mobile.core.sync.PlatformFetcher
 import org.studyinbox.mobile.core.sync.PlatformSessions
@@ -31,6 +37,51 @@ import org.studyinbox.mobile.core.sync.PlatformSessions
 class LocalSyncTest {
     private val now = "2026-12-17T09:00:00"
     private val millis = java.time.LocalDateTime.parse(now).toInstant(java.time.ZoneOffset.ofHours(8)).toEpochMilli()
+
+    @Test
+    fun latePcProbeCannotRestoreAnOldAddressOrAttachTheNewToken() = runBlocking {
+        val oldAddress = "http://192.0.2.1:9000"
+        val oldStarted = CompletableDeferred<Unit>()
+        val releaseOld = CountDownLatch(1)
+        var settings = PcSettings(oldAddress, "old-test")
+        val transport = object : HttpTransport {
+            override fun execute(request: HttpRequest): HttpResponse {
+                if (request.url == "$oldAddress/api/health") {
+                    assertEquals("Bearer old-test", request.headers["Authorization"])
+                    oldStarted.complete(Unit)
+                    check(releaseOld.await(10, TimeUnit.SECONDS))
+                }
+                return HttpResponse(200, """{"ok":true}""")
+            }
+        }
+        val model = PhoneInboxModel(
+            LocalTaskBook(MemoryPersistence()), FakeSessions(), FakeFetcher(FetchResult.Tasks(emptyList())),
+            transport, { settings }, "android-test",
+        )
+        val oldProbe = launch { model.onPcChanged() }
+        try {
+            withTimeout(5_000) { oldStarted.await() }
+            settings = PcSettings("", "new-test")
+            model.onPcChanged()
+        } finally {
+            releaseOld.countDown()
+        }
+        oldProbe.join()
+        assertEquals("", model.state.value.baseUrl)
+        assertEquals("new-test", model.state.value.agentToken)
+        assertEquals(Connection.LocalOnly, model.state.value.connection)
+    }
+
+    @Test
+    fun jwExpiresPathScopedSessionWithoutChangingLoginDetection() {
+        val target = "https://jwglxt.zstu.edu.cn/jwglxt/"
+        val lines = PlatformCatalog.cookieExpirations("jw")
+        assertTrue((target to "JSESSIONID=; Max-Age=0; Path=/jwglxt") in lines)
+        assertTrue(("https://sso.zstu.edu.cn/" to "SOURCEID_TGC=; Max-Age=0; Path=/") in lines)
+        assertTrue(lines.none { (_, header) -> header.endsWith("Domain=.zstu.edu.cn") })
+        assertFalse(PlatformCatalog.sessionReady("jw", "https://sso.zstu.edu.cn/login",
+            "JSESSIONID=value; SOURCEID_TGC=value; SESSION=value"))
+    }
 
     @Test
     fun makeIdMatchesPython() {
@@ -305,8 +356,7 @@ class LocalSyncTest {
             sessions = sessions,
             fetcher = fetcher,
             transport = transport,
-            pcUrl = { "http://192.168.1.8:8789" },
-            pcToken = { "secret" },
+            pcSettings = { PcSettings("http://192.168.1.8:8789", "secret") },
             deviceId = "android-test",
             clockMillis = { millis },
         )
@@ -333,8 +383,7 @@ class LocalSyncTest {
         val transport = RecordingTransport { throw TransportException(TransportKind.REFUSED) }
         val model = PhoneInboxModel(
             book, sessions, fetcher, transport,
-            pcUrl = { "http://192.168.1.8:8789" },
-            pcToken = { "secret" },
+            pcSettings = { PcSettings("http://192.168.1.8:8789", "secret") },
             deviceId = "android-test",
             clockMillis = { millis },
         )
@@ -391,8 +440,7 @@ class LocalSyncTest {
                 ),
             ),
             transport = transport,
-            pcUrl = { "http://127.0.0.1:8787" },
-            pcToken = { "secret" },
+            pcSettings = { PcSettings("http://127.0.0.1:8787", "secret") },
             deviceId = "android-test",
             clockMillis = { millis },
         )
@@ -418,8 +466,7 @@ class LocalSyncTest {
             FakeSessions(),
             FakeFetcher(FetchResult.Failure("error", "不应抓取")),
             transport,
-            pcUrl = { "" },
-            pcToken = { "" },
+            pcSettings = { PcSettings("", "") },
             deviceId = "android-test",
             clockMillis = { millis },
         )

@@ -88,7 +88,12 @@ class DeviceOverviewClient(
             "Content-Disposition: form-data; name=\"file\"; filename=\"$name\"\r\n" +
             "Content-Type: application/pdf\r\n\r\n").toByteArray()
         val suffix = "\r\n--$boundary--\r\n".toByteArray()
-        val body = ByteArray(prefix.size + pdf.size + suffix.size)
+        // Both desktop implementations cap the whole multipart request.
+        val bodySize = prefix.size + pdf.size + suffix.size
+        if (bodySize > TIMETABLE_PDF_LIMIT) {
+            throw ApiException(ApiErrorKind.CONFIG, "加上上传信息后超过 10 MB，请选择更小的 PDF")
+        }
+        val body = ByteArray(bodySize)
         prefix.copyInto(body)
         pdf.copyInto(body, prefix.size)
         suffix.copyInto(body, prefix.size + pdf.size)
@@ -137,7 +142,8 @@ class DeviceOverviewClient(
                 response.status == 422 && path == TIMETABLE_IMPORT -> "无法识别日程，请选择教务 PDF 文件"
                 response.status == 503 && path == TIMETABLE_IMPORT -> "电脑暂时无法导入日程，请稍后重试"
                 response.status == 404 && path == "/api/device/overview" -> "电脑端版本太旧，请更新电脑端"
-                response.status in setOf(401, 403) -> "电脑拒绝了请求，请检查同步令牌和电脑连接"
+                response.status == 401 && token.isBlank() -> "请在设置 → 连接电脑填写同步令牌后重试"
+                response.status in setOf(401, 403) -> "电脑拒绝了请求，请检查设置中的同步令牌和电脑连接"
                 else -> ApiParser.messageForStatus(response.status, response.body)
             }
             throw ApiException(ApiErrorKind.HTTP, message, response.status)
@@ -166,7 +172,7 @@ fun DeviceOverview.termWeek(monday: LocalDate): Int {
         }
         date
     }
-    return ChronoUnit.WEEKS.between(first, monday).toInt() + 1
+    return ChronoUnit.WEEKS.between(weekMonday(first), monday).toInt() + 1
 }
 
 fun DeviceOverview.weekBlocks(monday: LocalDate): List<WeekBlock> = buildList {
@@ -183,7 +189,7 @@ fun DeviceOverview.weekBlocks(monday: LocalDate): List<WeekBlock> = buildList {
         return time.hour * 60 + time.minute
     }
     fun addBlock(kind: String, row: JsonObject, day: Int, from: Int, until: Int) {
-        val start = from.coerceAtLeast(360)
+        val start = from.coerceAtLeast(0)
         val end = until.coerceAtMost(1440)
         if (day in 0..6 && end > start) add(WeekBlock(kind, row, day, start, end))
     }

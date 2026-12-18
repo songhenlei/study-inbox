@@ -47,12 +47,23 @@ class DeviceOverviewTest {
         val course = blocks.single { it.kind == "course" }
         assertEquals(listOf(0, 480, 585), listOf(course.day, course.start, course.end))
         assertEquals("分周备注", course.row.text("note"))
-        val event = blocks.single { it.kind == "schedule" }
+        val events = blocks.filter { it.kind == "schedule" }
+        val event = events.first()
+        val nextDay = events.last()
+        assertEquals(0, nextDay.start)
+        assertEquals(1, nextDay.day)
         assertEquals(listOf(0, 1410, 1440), listOf(event.day, event.start, event.end))
         assertEquals("自定义备注", event.row.text("note"))
         val exam = blocks.single { it.kind == "exam" }
         assertEquals(listOf(3, 540, 660), listOf(exam.day, exam.start, exam.end))
         assertTrue(overview.weekBlocks(monday.plusWeeks(1)).isEmpty())
+    }
+
+    @Test
+    fun automaticTermStartsOnTheWeekOfItsCalendarDate() {
+        val overview = DeviceOverview.decode(fixture.replace("2026-12-07", "2026-12-08"), "now")
+        assertEquals(1, overview.termWeek(LocalDate.parse("2026-12-07")))
+        assertEquals(2, overview.termWeek(LocalDate.parse("2026-12-14")))
     }
 
     @Test
@@ -72,6 +83,7 @@ class DeviceOverviewTest {
         assertEquals(fields.toString(), requests[2].body)
         assertTrue(requests.all { it.headers["X-Study-Inbox-Agent-Token"] == "test-token" &&
             it.headers["Authorization"] == "Bearer test-token" })
+        assertTrue(requests.none { request -> request.headers.keys.any { it.equals("Origin", ignoreCase = true) } })
         assertFalse(requests.first().retryConnectionFailure)
     }
 
@@ -118,7 +130,8 @@ class DeviceOverviewTest {
     @Test
     fun rejectsNonPdfOversizeAndMissingAddressAndMapsNetworkFailure() {
         val pdf = "%PDF-1.7".toByteArray()
-        for (bytes in listOf("text".toByteArray(), ByteArray(TIMETABLE_PDF_LIMIT + 1))) {
+        val oversizedMultipart = pdf.copyOf(TIMETABLE_PDF_LIMIT)
+        for (bytes in listOf("text".toByteArray(), ByteArray(TIMETABLE_PDF_LIMIT + 1), oversizedMultipart)) {
             assertEquals(ApiErrorKind.CONFIG,
                 assertThrows(ApiException::class.java) { client.importTimetable("test.pdf", bytes) }.kind)
         }
@@ -132,6 +145,31 @@ class DeviceOverviewTest {
         assertEquals(ApiErrorKind.NETWORK, assertThrows(ApiException::class.java) {
             DeviceOverviewClient(broken, "http://127.0.0.1:8789", "").importTimetable("test.pdf", pdf)
         }.kind)
+    }
+
+    @Test
+    fun lanWriteRejectionDistinguishesMissingTokenFromRejectedToken() {
+        val transport = object : HttpTransport {
+            override fun execute(request: HttpRequest): HttpResponse {
+                return if (request.headers.isEmpty()) {
+                    HttpResponse(401, """{"detail":{"code":"unauthorized"}}""")
+                } else {
+                    assertEquals(pcTokenHeaders("wrong-token"), request.headers)
+                    HttpResponse(403, """{"detail":{"code":"forbidden"}}""")
+                }
+            }
+        }
+        val fields = buildJsonObject { put("title", "示例日程") }
+        val missing = assertThrows(ApiException::class.java) {
+            DeviceOverviewClient(transport, "http://192.168.1.8:8789", " ").saveSchedule(null, fields)
+        }
+        assertEquals(401, missing.status)
+        assertEquals("请在设置 → 连接电脑填写同步令牌后重试", missing.message)
+        val rejected = assertThrows(ApiException::class.java) {
+            DeviceOverviewClient(transport, "http://192.168.1.8:8789", "wrong-token").saveSchedule(null, fields)
+        }
+        assertEquals(403, rejected.status)
+        assertTrue(rejected.message.orEmpty().contains("请检查设置中的同步令牌"))
     }
 
     companion object {

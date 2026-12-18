@@ -109,6 +109,26 @@ class AgentFileBridgeTest {
     }
 
     @Test
+    fun rejectsOversizedUtf8BeforeProcessingOperations() {
+        val padding = "界".repeat(AgentFileBridge.MAX_BYTES / 3 + 1)
+        val result = run(add + "," + action("task.ignore", padding))
+
+        assertFalse(result.ok)
+        assertEquals(BridgeError(-1, "操作文件超过 2 MiB"), result.errors.single())
+        assertEquals(0, book.taskCount())
+    }
+
+    @Test
+    fun missingTaskReceiptStaysSmallAndIdentifiesOperation() {
+        val result = run(add + "," + action("task.ignore", "x".repeat(8192)))
+
+        assertFalse(result.ok)
+        assertEquals(1, result.errors.single().index)
+        assertTrue(result.json().length < 512)
+        assertEquals(0, book.taskCount())
+    }
+
+    @Test
     fun platformFlagsAndStatusUseDeviceV1AndAgentEditsStayQueuedSeparately() {
         val platformId = "jw:exam-1"
         book.upsertIncoming(listOf(StudyTask(platformId, "jw", "exam-1", "exam", "旧标题", status = "todo")), now)

@@ -66,7 +66,7 @@ fun LearningScreen(
     }
     val onlineCount = online.size + localCourses.size
     val counts = listOf(homework.count { showDone || it.status != "done" },
-        exams.count { !examEnded(it, now) }, onlineCount)
+        exams.count { showDone || !examEnded(it, now) }, onlineCount)
     val group = if (tab == LearningTab.EXAMS) exams else homework
     val active = group.filter { source == null || it.source == source }
     val done: (StudyTask) -> Boolean = { if (tab == LearningTab.EXAMS) examEnded(it, now) else it.status == "done" }

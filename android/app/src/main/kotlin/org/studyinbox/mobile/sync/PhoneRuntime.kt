@@ -3,6 +3,7 @@ package org.studyinbox.mobile.sync
 import android.content.Context
 import org.studyinbox.mobile.core.local.LocalTaskBook
 import org.studyinbox.mobile.core.local.PlatformCatalog
+import org.studyinbox.mobile.core.sync.PcSettings
 import org.studyinbox.mobile.core.sync.PhoneInboxModel
 import org.studyinbox.mobile.core.sync.PlatformSessions
 import org.studyinbox.mobile.data.SqliteTaskPersistence
@@ -33,8 +34,6 @@ class AndroidSessions(private val book: LocalTaskBook) : PlatformSessions {
 class PhoneRuntime(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val urls = UrlHolder(prefs.getString(KEY_URL, "").orEmpty())
-    private val tokens = TokenHolder(prefs.getString(KEY_TOKEN, "").orEmpty())
     val book = taskBook(app)
     val sessions = AndroidSessions(book)
     val model = PhoneInboxModel(
@@ -42,29 +41,21 @@ class PhoneRuntime(context: Context) {
         sessions = sessions,
         fetcher = AndroidPlatformFetcher(app),
         transport = AndroidHttpTransport(),
-        pcUrl = urls::get,
-        pcToken = tokens::get,
+        pcSettings = ::pcSettings,
         deviceId = deviceId(),
     )
 
-    fun saveUrl(origin: String) {
-        urls.set(origin)
-        prefs.edit().putString(KEY_URL, origin).apply()
+    fun pcSettings(): PcSettings {
+        val saved = prefs.all
+        return PcSettings(saved[KEY_URL] as? String ?: "", saved[KEY_TOKEN] as? String ?: "")
     }
 
-    fun clearUrl() {
-        urls.set("")
-        prefs.edit().remove(KEY_URL).apply()
-    }
-
-    fun saveToken(token: String) {
-        tokens.set(token)
-        prefs.edit().putString(KEY_TOKEN, token).apply()
+    fun savePcSettings(settings: PcSettings) {
+        prefs.edit().putString(KEY_URL, settings.address).putString(KEY_TOKEN, settings.token).apply()
     }
 
     fun clearPlatformCookies(platform: String) {
-        val spec = PlatformCatalog.get(platform) ?: return
-        PlatformLoginActivity.clearCookies(spec.cookieUrls, spec.cookieNames)
+        PlatformLoginActivity.clearCookies(platform)
     }
 
     private fun deviceId(): String {
@@ -73,18 +64,6 @@ class PhoneRuntime(context: Context) {
         val created = "android-" + UUID.randomUUID().toString().replace("-", "").take(12)
         prefs.edit().putString(KEY_DEVICE, created).apply()
         return created
-    }
-
-    private class UrlHolder(initial: String) {
-        @Volatile private var value: String = initial
-        fun get(): String = value
-        fun set(next: String) { value = next }
-    }
-
-    private class TokenHolder(initial: String) {
-        @Volatile private var value: String = initial
-        fun get(): String = value
-        fun set(next: String) { value = next }
     }
 
     companion object {

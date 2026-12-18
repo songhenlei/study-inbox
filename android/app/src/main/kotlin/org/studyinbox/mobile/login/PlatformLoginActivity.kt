@@ -89,7 +89,7 @@ class PlatformLoginActivity : Activity() {
         val clear = Button(this).apply {
             text = "清除并重开"
             setOnClickListener {
-                clearCookies(spec.cookieUrls, spec.cookieNames)
+                clearCookies(spec.id)
                 hopped = false
                 web.loadUrl(spec.loginUrl)
             }
@@ -235,14 +235,10 @@ class PlatformLoginActivity : Activity() {
         fun cookieHeader(urls: List<String>): String =
             urls.mapNotNull { CookieManager.getInstance().getCookie(it) }.joinToString("; ")
 
-        fun clearCookies(urls: List<String>, names: Set<String>) {
+        fun clearCookies(platform: String) {
             val manager = CookieManager.getInstance()
-            for (url in urls) {
-                for (name in names) {
-                    for (line in PlatformCatalog.expireCookieHeaders(url, name)) {
-                        manager.setCookie(url, line)
-                    }
-                }
+            for ((url, header) in PlatformCatalog.cookieExpirations(platform)) {
+                manager.setCookie(url, header)
             }
             manager.flush()
         }
