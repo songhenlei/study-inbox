@@ -161,7 +161,7 @@ def run_checks(browser):
             return route.fulfill(json={
                 **sessions[0],
                 "messages": [
-                    {"role": "assistant", "content": "请参考 https://example.invalid/doc；谢谢。"},
+                    {"role": "assistant", "content": "请参考 https://example.invalid/doc；谢谢。\n路径：https://example.invalid/课程/01\n域名：https://例子.example/intro"},
                 ],
             })
         if path == "/api/assistant/sessions/s2":
@@ -272,12 +272,13 @@ def run_checks(browser):
 
     # 9. Grades CSS variables resolved (no undefined --secondary fallback to black #1c1c1e)
     loc('.side-item[data-tab="grades"]').click()
-    metric_color = loc(".grade-summary-metric").first.evaluate("el => getComputedStyle(el).color")
-    assert metric_color == "rgb(103, 107, 120)", f"unexpected metric color: {metric_color}"
+    expect(loc(".grade-summary-metric").first).to_have_css("color", "rgb(103, 107, 120)")
 
     # 10. Agent page: clickable config badge, busy dialog ESC guard, sessionLoading guard, Chinese URL punctuation, drawer ESC
     loc('.side-item[data-tab="agent"]').click()
     expect(loc("#agent-messages a", has_text="https://example.invalid/doc")).to_have_attribute("href", "https://example.invalid/doc")
+    expect(loc("#agent-messages a", has_text="https://example.invalid/课程/01")).to_have_count(1)
+    expect(loc("#agent-messages a", has_text="https://例子.example/intro")).to_have_count(1)
     loc("#agent-config-badge").click()
     expect(loc("#agent-config-dialog")).to_be_visible()
     hold_config_put[0] = True

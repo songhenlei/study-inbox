@@ -2062,7 +2062,7 @@ const assistantPage = (() => {
   // Safe DOM-based Markdown subset renderer (never uses innerHTML).
   function renderInlineMarkdown(text) {
     const frag = document.createDocumentFragment();
-    const tokenRe = /`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*\n]+?)\*\*|(https?:\/\/[^\s<>()[\]"'\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/g;
+    const tokenRe = /`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*\n]+?)\*\*|(https?:\/\/[^\s<>()[\]"'\u3000-\u303f\uff00-\uffef]+)/g;
     let lastIndex = 0;
     let match;
     while ((match = tokenRe.exec(text)) !== null) {

@@ -1,4 +1,4 @@
-"""Offline browser checks for the schedule and Agent pages. No server or database."""
+﻿"""Offline browser checks for the schedule and Agent pages. No server or database."""
 import argparse
 import re
 import mimetypes
@@ -288,7 +288,7 @@ if __name__ == "__main__":
     html = (WEB / "index.html").read_text(encoding="utf-8")
     versions = re.findall(r'\?v=([^"]+)', html)
     assert len(versions) == 4 and len(set(versions)) == 1
-    assert html.count("?v=20261218a") == html.count("?v=") == 4
+    assert html.count("?v=20261218b") == html.count("?v=") == 4
     assert "课表" not in "".join((WEB / filename).read_text(encoding="utf-8")
                                for filename in ["index.html", "app.js", "timetable.js"])
     from html.parser import HTMLParser
