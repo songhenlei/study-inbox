@@ -15,18 +15,20 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from adapters.registry import has_yiban_session
+
 CACHE = ROOT / ".cache"
-(CACHE / "tmp").mkdir(parents=True, exist_ok=True)
-tempfile.tempdir = str(CACHE / "tmp")
-os.environ.setdefault("TMP", str(CACHE / "tmp"))
-os.environ.setdefault("TEMP", str(CACHE / "tmp"))
 
 PLATFORMS = {
     "chaoxing": {
@@ -43,8 +45,6 @@ PLATFORMS = {
     },
     "yiban": {
         "url": "https://www.yiban.cn/login",
-        "cookies": ("yiban_uid", "YBUID"),
-        "home": "https://www.yiban.cn/",
     },
     "yuketang": {
         "url": "https://www.yuketang.cn/",
@@ -67,6 +67,9 @@ def main() -> int:
     ap.add_argument("--platform", required=True, choices=sorted(PLATFORMS))
     ap.add_argument("--minutes", type=float, default=10)
     args = ap.parse_args()
+    (CACHE / "tmp").mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("TMP", str(CACHE / "tmp"))
+    os.environ.setdefault("TEMP", str(CACHE / "tmp"))
 
     cfg = PLATFORMS[args.platform]
     out = CACHE / f"{args.platform}-cookies.json"
@@ -89,36 +92,58 @@ def main() -> int:
             **launch_kwargs,
         )
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(cfg["url"], wait_until="domcontentloaded", timeout=60000)
-        print(f"READY {args.platform} -> 请在窗口里登录", flush=True)
+        closed = False
 
-        deadline = time.time() + args.minutes * 60
-        ok = False
-        while time.time() < deadline:
-            try:
-                names = {c["name"] for c in ctx.cookies()}
-                if set(cfg["cookies"]) & names:
-                    ok = True
-                    break
-                home_prefix = cfg["home"].split("?")[0]
-                if home_prefix and page.url.startswith(home_prefix):
-                    ok = True
-                    break
-            except Exception:
-                pass
-            time.sleep(2)
+        def on_close(_context):
+            nonlocal closed
+            closed = True
 
-        if ok:
-            out.write_text(
-                json.dumps(ctx.cookies(), ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-            print(f"LOGGED_IN cookies -> {out}", flush=True)
-        else:
-            print("TIMEOUT", flush=True)
-        time.sleep(2)
-        ctx.close()
-    return 0 if ok else 1
+        ctx.on("close", on_close)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        try:
+            page.goto(cfg["url"], wait_until="domcontentloaded", timeout=60000)
+            print(f"READY {args.platform} -> 请在窗口里登录", flush=True)
+            deadline = time.monotonic() + args.minutes * 60
+            while time.monotonic() < deadline:
+                if closed or page.is_closed():
+                    return 2
+                cookies = ctx.cookies()
+                if _session_ready(args.platform, page.url, cookies):
+                    with tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-8", dir=CACHE, delete=False
+                    ) as output:
+                        staged = Path(output.name)
+                        try:
+                            json.dump(cookies, output, ensure_ascii=False, indent=2)
+                            output.close()
+                            staged.replace(out)
+                        finally:
+                            output.close()
+                            staged.unlink(missing_ok=True)
+                    print(f"LOGGED_IN cookies -> {out}", flush=True)
+                    return 0
+                page.wait_for_timeout(1000)
+            return 3
+        except Error:
+            if closed or page.is_closed():
+                return 2
+            raise
+        finally:
+            if not closed:
+                ctx.close()
+
+
+def _session_ready(platform: str, url: str, cookies: list[dict]) -> bool:
+    if platform == "yiban":
+        return has_yiban_session(cookies)
+    cfg = PLATFORMS[platform]
+    return bool(set(cfg["cookies"]) & {cookie["name"] for cookie in cookies}) or (
+        bool(cfg["home"]) and url.startswith(cfg["home"])
+    )
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    code = main()
+    if code:
+        print({2: "CANCELLED", 3: "TIMEOUT"}[code], file=sys.stderr, flush=True)
+    raise SystemExit(code)

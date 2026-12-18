@@ -2306,8 +2306,9 @@ const assistantPage = (() => {
     configForm.elements.model.value = configState.model;
     configForm.elements.key.value = "";
     keySavedEl.hidden = !configState.key_saved;
+    keySavedEl.textContent = "已保存 Key（本机）· 同一服务可留空";
     configForm.elements.key.placeholder = configState.key_saved
-      ? "留空保存则保持已保存的 key 不变"
+      ? "同一服务可留空，切换服务须重新填写"
       : "输入 API Key";
     updateConfigIndicators();
   }
@@ -2357,18 +2358,25 @@ const assistantPage = (() => {
     if (!/^https?:\/\//i.test(data.base_url) || !data.model) {
       return status(configStatus, "请输入 HTTP 或 HTTPS 地址和模型名。", true);
     }
-    if (key.trim()) data.key = key.trim();
+    let sameOrigin = false;
+    try {
+      const origin = new URL(data.base_url).origin;
+      sameOrigin = configState.key_saved && origin === new URL(configState.base_url).origin;
+    } catch {
+      return status(configStatus, "请输入有效的模型地址。", true);
+    }
+    if (key.trim()) {
+      data.key = key.trim();
+    } else if (!sameOrigin) {
+      configForm.elements.key.focus();
+      return status(configStatus, "请为当前服务重新填写 API Key。", true);
+    }
     setConfigBusy(true);
     status(configStatus, "保存中…");
     try {
       const saved = await jsonApi(endpoint + "config", { method: "PUT", data });
       loadedConfig = true;
-      showConfig({
-        ...data,
-        key_saved: data.key ? true : configState.key_saved,
-        configured: Boolean(data.key || configState.key_saved),
-        ...saved,
-      });
+      showConfig(saved);
       status(configStatus, "配置已保存。");
     } catch (error) {
       status(configStatus, error.message, true);
@@ -3004,7 +3012,11 @@ const assistantPage = (() => {
       activeSessionId = targetSessionId;
       loadedSessionId = targetSessionId;
 
-      const userEntry = { role: "user", content: input, filenames: files.map(file => file.name) };
+      const userEntry = {
+        role: "user",
+        content: result.user_message ?? "",
+        filenames: result.filenames ?? [],
+      };
       activeMessages.push(userEntry);
       messagesEl.append(createMessageNode(userEntry));
 
@@ -3283,11 +3295,22 @@ async function login({ platform, logged_in }) {
   pending.set(platform, state);
   loginErrors.delete(platform);
   renderConnections();
+  const fail = message => {
+    pending.delete(platform);
+    loginErrors.set(platform, message);
+    renderConnections();
+    showToast(message, { type: "error", duration: 3000 });
+  };
   try {
-    const response = await fetch(api + "/api/login/" + encodeURIComponent(platform), {
+    const loginUrl = api + "/api/login/" + encodeURIComponent(platform);
+    const response = await fetch(loginUrl, {
       method: "POST", signal: AbortSignal.timeout(10000)
     });
-    if (!response.ok || !(await response.json())?.started) throw new Error();
+    const result = await response.json();
+    if (!response.ok || !result.started) {
+      fail(result.detail || "无法启动登录，请重试");
+      return;
+    }
     state.started = true;
     renderConnections();
     const deadline = Date.now() + 300000;
@@ -3297,14 +3320,22 @@ async function login({ platform, logged_in }) {
       if (checking || !pending.has(platform)) return;
       if (Date.now() >= deadline) {
         clearInterval(poll);
-        pending.delete(platform);
-        loginErrors.set(platform, "登录超时，请重试");
-        renderConnections();
-        showToast("登录超时，请重试。", { type: "error", duration: 3000 });
+        fail("登录超时，请重试");
         return;
       }
       checking = true;
       try {
+        const response = await fetch(loginUrl + "/status?attempt=" + result.attempt, {
+          cache: "no-store", signal: AbortSignal.timeout(5000)
+        });
+        if (!response.ok && response.status !== 404) return;
+        const status = await response.json();
+        if (response.status === 404 || status.state === "failed") {
+          clearInterval(poll);
+          fail(status.detail);
+          return;
+        }
+        if (status.state !== "succeeded" && !state.confirmedByUser) return;
         const list = await readAdapters();
         const item = list.find(entry => entry.platform === platform);
         // An existing cookie can stay present throughout a re-login.
@@ -3327,10 +3358,7 @@ async function login({ platform, logged_in }) {
     state.checkNow = checkOnce;
     poll = setInterval(checkOnce, 3000);
   } catch {
-    pending.delete(platform);
-    loginErrors.set(platform, "无法启动登录，请重试");
-    renderConnections();
-    showToast("无法启动登录，请重试。", { type: "error", duration: 3000 });
+    fail("无法启动登录，请重试");
   }
 }
 

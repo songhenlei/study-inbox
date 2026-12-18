@@ -175,6 +175,7 @@ def run_checks(browser):
             row = next((s for s in sessions if s["id"] == sid), None)
             if not row:
                 return route.fulfill(status=404, json={"detail": "会话不存在"})
+            msg = msg.replace("sk-secret-never-echo", "[已隐藏]")
             if msg == "触发失败":
                 return route.fulfill(status=422, json={"detail": {"message": "模拟接口错误"}})
 
@@ -204,7 +205,10 @@ def run_checks(browser):
             row["message_count"] = len(messages_by_session[sid])
             if row["title"] == "新对话" and msg:
                 row["title"] = msg[:16]
-            return route.fulfill(json={"reply": reply, "pending": pending, "session_id": sid, "title": row["title"]})
+            return route.fulfill(json={
+                "reply": reply, "pending": pending, "session_id": sid, "title": row["title"],
+                "user_message": msg, "filenames": [file["name"] for file in body.get("files", [])],
+            })
 
         if path == "/api/assistant/confirm":
             if body["id"].startswith("plan-conflict-"):
@@ -258,6 +262,14 @@ def run_checks(browser):
     expect(loc("#agent-config-badge")).to_have_text("deepseek-v3 · 已配置")
     put_calls = [body for m, p, body in calls if m == "PUT" and p == "/api/assistant/config"]
     assert put_calls[-1] == {"base_url": "https://api.example.invalid/v1", "model": "deepseek-v3"}
+    loc("#agent-config-form [name=base_url]").fill("https://api-other.example.invalid/v1")
+    loc("#agent-config-form [type=submit]").click()
+    expect(loc("#agent-config-status")).to_have_text("请为当前服务重新填写 API Key。")
+    expect(loc("#agent-config-form [name=key]")).to_be_focused()
+    assert sum(1 for m, p, _ in calls if m == "PUT" and p == "/api/assistant/config") == len(put_calls)
+    loc("#agent-config-form [name=base_url]").fill("https://api.example.invalid/v2")
+    loc("#agent-config-form [type=submit]").click()
+    expect(loc("#agent-config-status")).to_have_text("配置已保存。")
     loc("#agent-config-close").click()
 
     # 3. Switch sessions & graceful 404 handling
@@ -402,10 +414,11 @@ def run_checks(browser):
     expect(loc("#agent-session-empty")).to_contain_text("还没有会话")
     expect(loc(".agent-welcome")).to_be_visible()
 
-    loc("#agent-input").fill("空状态首条消息")
+    loc("#agent-input").fill("空状态首条消息 sk-secret-never-echo")
     loc("#agent-send").click()
     expect(loc(".agent-session-item")).to_have_count(1)
-    expect(loc("#agent-messages")).to_contain_text("收到：空状态首条消息")
+    expect(loc("#agent-messages")).to_contain_text("收到：空状态首条消息 [已隐藏]")
+    expect(loc("#agent-messages")).not_to_contain_text("sk-secret-never-echo")
 
     # 12. Narrow screen (390px and 375px): drawer toggle + zero horizontal overflow
     for width, height in [(390, 844), (375, 812)]:
