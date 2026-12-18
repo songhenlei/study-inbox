@@ -148,20 +148,25 @@ def test_overview_read_failure_returns_detail(worker, monkeypatch):
     assert 'synthetic internal database path' not in response.text
 
 
-@pytest.mark.parametrize(('host', 'peer', 'headers'), [
-    ('127.0.0.1:8789', LOOPBACK, {}),
-    (LAN, PHONE, AUTH),
-    ('100.71.44.8:8789', PHONE, BEARER),
-    ('example.tailnet.ts.net', PHONE, AUTH),
-    (LAN, PHONE, {'Origin': f'http://{LAN}', 'Sec-Fetch-Site': 'same-origin'}),
+@pytest.mark.parametrize(('host', 'peer', 'headers', 'pair_browser'), [
+    ('127.0.0.1:8789', LOOPBACK, {}, False),
+    (LAN, PHONE, AUTH, False),
+    ('100.71.44.8:8789', PHONE, BEARER, False),
+    ('example.tailnet.ts.net', PHONE, AUTH, False),
+    (LAN, PHONE, {'Origin': f'http://{LAN}', 'Sec-Fetch-Site': 'same-origin'}, True),
 ], ids=['loopback', 'lan', 'tailscale-ip', 'tailscale-dns', 'lan-browser'])
-def test_mobile_style_ignore_schedule_crud_and_ics(worker, monkeypatch, host, peer, headers):
+def test_mobile_style_ignore_schedule_crud_and_ics(worker, monkeypatch, host, peer, headers, pair_browser):
     store = worker.store
     store.set_term_settings(dict(manual=True, start='2026-09-07', weeks=16))
     store.replace_scores('jw', [dict(course=SCORE['course'], score='98')])
     notifications = []
     monkeypatch.setattr(worker, '_notify_change', notifications.append)
+    monkeypatch.setenv('STUDY_INBOX_LAN_TOKEN', 'synthetic-lan-pair-code')
     with TestClient(worker.app, base_url=f'http://{host}', client=peer, headers=headers) as client:
+        if pair_browser:
+            assert client.post('/api/ignore', json=SCORE).status_code == 401
+            paired = client.get('/web/?pair=synthetic-lan-pair-code', follow_redirects=False)
+            assert paired.status_code == 302
         for ref in (SCORE, {'task_id': 'synthetic-task'}, {'source': 'jw', 'course': 'Synthetic task course'}):
             assert client.post('/api/ignore', json=ref).status_code == 200
             if ref == SCORE:

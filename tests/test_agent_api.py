@@ -62,7 +62,9 @@ def env(tmp_path, monkeypatch):
 def test_manifest_structure_and_never_leaks_token(env):
     client = env['client']
     root = env['root']
-    res = client.get('/api/agent/v1/manifest')
+    headers = env['headers']
+    assert client.get('/api/agent/v1/manifest').status_code == 401
+    res = client.get('/api/agent/v1/manifest', headers=headers)
     assert res.status_code == 200
     assert res.headers.get('cache-control') == 'no-store'
     assert TEST_TOKEN not in res.text
@@ -96,13 +98,15 @@ def test_manifest_structure_and_never_leaks_token(env):
 def test_get_timetable_flat_rows_and_courses_aggregation(env):
     client = env['client']
     st = env['store']
+    headers = env['headers']
 
     # 空库时均返回空列表而非报错
-    empty_tt = client.get('/api/agent/v1/timetable')
+    assert client.get('/api/agent/v1/timetable').status_code == 401
+    empty_tt = client.get('/api/agent/v1/timetable', headers=headers)
     assert empty_tt.status_code == 200
     assert empty_tt.json() == {'revision': 0, 'count': 0, 'entries': []}
 
-    empty_courses = client.get('/api/agent/v1/courses')
+    empty_courses = client.get('/api/agent/v1/courses', headers=headers)
     assert empty_courses.status_code == 200
     assert empty_courses.json() == {'revision': 0, 'count': 0, 'courses': []}
 
@@ -117,7 +121,7 @@ def test_get_timetable_flat_rows_and_courses_aggregation(env):
     )
     st.add_timetable_entry(dict(SAMPLE_MANUAL, kch=None, credit=None))
 
-    tt = client.get('/api/agent/v1/timetable').json()
+    tt = client.get('/api/agent/v1/timetable', headers=headers).json()
     assert tt['revision'] == st.version
     assert tt['count'] == 4
     assert len(tt['entries']) == 4
@@ -126,11 +130,11 @@ def test_get_timetable_flat_rows_and_courses_aggregation(env):
     assert all('week_numbers' in e and isinstance(e['week_numbers'], list) for e in tt['entries'])
 
     # 支持过滤参数
-    filtered = client.get('/api/agent/v1/timetable', params={'source': 'manual'}).json()
+    filtered = client.get('/api/agent/v1/timetable', headers=headers, params={'source': 'manual'}).json()
     assert filtered['count'] == 1
     assert filtered['entries'][0]['name'] == '离散数学'
 
-    courses_res = client.get('/api/agent/v1/courses').json()
+    courses_res = client.get('/api/agent/v1/courses', headers=headers).json()
     assert courses_res['revision'] == st.version
     assert courses_res['count'] == 2
     by_name = {c['name']: c for c in courses_res['courses']}
@@ -149,7 +153,7 @@ def test_get_timetable_flat_rows_and_courses_aggregation(env):
     assert dm['entry_count'] == 1
 
     # 查不到课程返回空列表而非报错
-    miss = client.get('/api/agent/v1/courses', params={'name': '不存在的课程'})
+    miss = client.get('/api/agent/v1/courses', headers=headers, params={'name': '不存在的课程'})
     assert miss.status_code == 200
     assert miss.json()['courses'] == []
     assert miss.json()['count'] == 0
@@ -161,7 +165,7 @@ def test_dry_run_default_and_explicit_does_not_mutate_db_version_or_sse(env):
     headers = env['headers']
     root = env['root']
 
-    rev0 = client.get('/api/revision').json()['rev']
+    rev0 = client.get('/api/revision', headers=headers).json()['rev']
     ver0 = st.version
 
     # 省略 dry_run，默认 true
@@ -190,7 +194,7 @@ def test_dry_run_default_and_explicit_does_not_mutate_db_version_or_sse(env):
     # 数据库、store.version、SSE rev、备份目录均未改变
     assert st.list_timetable() == []
     assert st.version == ver0
-    assert client.get('/api/revision').json()['rev'] == rev0
+    assert client.get('/api/revision', headers=headers).json()['rev'] == rev0
     assert not (root / '.cache' / 'tmp' / 'agent-backups').exists()
 
 
@@ -200,7 +204,7 @@ def test_apply_add_update_delete_backup_and_sse(env):
     headers = env['headers']
     root = env['root']
 
-    rev0 = client.get('/api/revision').json()['rev']
+    rev0 = client.get('/api/revision', headers=headers).json()['rev']
     ver0 = st.version
 
     # 1) add
@@ -231,7 +235,7 @@ def test_apply_add_update_delete_backup_and_sse(env):
     assert isinstance(entry_id, int) and entry_id > 0
     assert d_add['results'][0]['status'] == 'added'
     assert d_add['results'][0]['after']['source'] == 'manual'
-    assert client.get('/api/revision').json()['rev'] == rev0 + 1
+    assert client.get('/api/revision', headers=headers).json()['rev'] == rev0 + 1
 
     # 2) update
     r_upd = client.post(
@@ -258,7 +262,7 @@ def test_apply_add_update_delete_backup_and_sse(env):
     assert d_upd['results'][0]['after']['room'] == '2-N305'
     assert d_upd['results'][0]['after']['weeks'] == '3-14周'
     assert d_upd['results'][0]['after']['credit'] == '3.5'
-    assert client.get('/api/revision').json()['rev'] == rev0 + 2
+    assert client.get('/api/revision', headers=headers).json()['rev'] == rev0 + 2
 
     # 3) delete manual row
     r_del = client.post(
@@ -277,7 +281,7 @@ def test_apply_add_update_delete_backup_and_sse(env):
     assert d_del['results'][0]['ignored_recorded'] is False
     assert st.list_timetable() == []
     assert st.ignored() == set()
-    assert client.get('/api/revision').json()['rev'] == rev0 + 3
+    assert client.get('/api/revision', headers=headers).json()['rev'] == rev0 + 3
 
 
 def test_upsert_add_update_and_rejects_ambiguous(env):
@@ -329,7 +333,7 @@ def test_upsert_add_update_and_rejects_ambiguous(env):
         {'day': 3, 'start': 1, 'end': 2, 'name': '操作系统', 'weeks': '17-18周', 'room': 'B202', 'teacher': '李老师'}
     )
     ver_before = st.version
-    rev_before = client.get('/api/revision').json()['rev']
+    rev_before = client.get('/api/revision', headers=headers).json()['rev']
 
     r3 = client.post(
         '/api/agent/v1/timetable/apply',
@@ -352,7 +356,7 @@ def test_upsert_add_update_and_rejects_ambiguous(env):
     assert detail['matched_count'] == 2
     assert len(detail['matched_ids']) == 2
     assert st.version == ver_before
-    assert client.get('/api/revision').json()['rev'] == rev_before
+    assert client.get('/api/revision', headers=headers).json()['rev'] == rev_before
 
 
 def test_update_course_and_delete_course_preserve_ignored_semantics(env):
@@ -464,7 +468,7 @@ def test_batch_atomicity_and_sequential_visibility(env):
 
     existing = st.add_timetable_entry(SAMPLE_MANUAL)
     ver0 = st.version
-    rev0 = client.get('/api/revision').json()['rev']
+    rev0 = client.get('/api/revision', headers=headers).json()['rev']
 
     # 第 1、2 条合法，第 3 条未知 id -> 整批回滚，不写库、不建备份、不升版本、不发 SSE
     r_fail = client.post(
@@ -487,7 +491,7 @@ def test_batch_atomicity_and_sequential_visibility(env):
     assert '999999' in detail['message']
     assert st.list_timetable() == [existing]
     assert st.version == ver0
-    assert client.get('/api/revision').json()['rev'] == rev0
+    assert client.get('/api/revision', headers=headers).json()['rev'] == rev0
     assert not (root / '.cache' / 'tmp' / 'agent-backups').exists()
 
     # 同批次先删后改同一 id -> 第 2 条报 422 not_found，且第 1 条删除也未落盘
@@ -624,12 +628,17 @@ def test_auth_token_file_auto_generation_and_env_precedence(env, monkeypatch):
     assert not token_file.exists()
 
     payload = {'dry_run': True, 'operations': [{'op': 'add', 'entry': SAMPLE_MANUAL}]}
-    r_bad = client.post('/api/agent/v1/timetable/apply', headers={TOKEN_HEADER: 'not-it'}, json=payload)
-    assert r_bad.status_code == 403
+    # 首次无 token 的非回环请求也会自动生成 token 文件，仍返回 401 且绝不回显 token
+    r_missing = client.post('/api/agent/v1/timetable/apply', json=payload)
+    assert r_missing.status_code == 401
     assert token_file.is_file()
 
     generated = token_file.read_text(encoding='utf-8').strip()
     assert len(generated) >= 32
+    assert generated not in r_missing.text
+
+    r_bad = client.post('/api/agent/v1/timetable/apply', headers={TOKEN_HEADER: 'not-it'}, json=payload)
+    assert r_bad.status_code == 403
     assert generated not in r_bad.text
 
     r_ok = client.post('/api/agent/v1/timetable/apply', headers={TOKEN_HEADER: generated}, json=payload)

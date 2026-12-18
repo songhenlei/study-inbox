@@ -47,7 +47,7 @@ def test_api_tasks_etag_304_cache_invalidation_and_gzip(tmp_path, monkeypatch):
     db = Store(tmp_path / "cache.sqlite3")
     monkeypatch.setattr(srv, "store", db)
     monkeypatch.setattr(srv, "DEMO_MODE", False)
-    client = TestClient(srv.app, base_url="http://127.0.0.1:8789")
+    client = TestClient(srv.app, base_url="http://127.0.0.1:8789", client=("127.0.0.1", 50000))
 
     # 写入足够数据以触发 GZipMiddleware（> 1024 bytes）
     db.upsert_many([
@@ -104,7 +104,7 @@ def test_api_events_sse_and_revision_bump_and_static_cache_headers(tmp_path, mon
     db = Store(tmp_path / "sse.sqlite3")
     monkeypatch.setattr(srv, "store", db)
     monkeypatch.setattr(srv, "DEMO_MODE", False)
-    client = TestClient(srv.app, base_url="http://127.0.0.1:8789")
+    client = TestClient(srv.app, base_url="http://127.0.0.1:8789", client=("127.0.0.1", 50000))
 
     rev0 = client.get("/api/revision").json()["rev"]
     r_sse = client.get("/api/events?once=1")

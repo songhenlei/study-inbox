@@ -1,8 +1,10 @@
 import asyncio
+import html as html_lib
 import ipaddress
 import json
 import os
 import re
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -14,12 +16,19 @@ from email.parser import BytesParser
 from pathlib import Path
 from threading import Lock
 from typing import Annotated, Literal
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel
 from core.paste import parse
@@ -36,11 +45,29 @@ from core.store import (
 )
 from core.timetable import _weeks, parse_json, parse_pdf, timetable_entries
 from adapters.registry import ADAPTERS, describe as describe_adapters, is_platform_url
-from server.agent_api import _require_agent_write_auth, create_agent_router
+from server.agent_api import (
+    LAN_PAIR_COOKIE,
+    LAN_TOKEN_ENV_VAR,
+    LAN_TOKEN_REL_PATH,
+    TOKEN_ENV_VAR,
+    TOKEN_HEADER,
+    TOKEN_REL_PATH,
+    _extract_request_token,
+    _require_agent_write_auth,
+    _resolve_agent_token,
+    create_agent_router,
+    has_valid_lan_cookie,
+    is_https_request,
+    is_loopback_request,
+    lan_cookie_value,
+    resolve_lan_token,
+    verify_lan_token,
+)
 from server.agent_api_v2 import create_agent_v2_router
 from server.device_sync import create_device_router
 
 ROOT = Path(__file__).resolve().parent.parent
+WEB_DIR = ROOT / 'web'
 DEMO_MODE = os.environ.get('STUDY_INBOX_DEMO') == '1'
 db_path = os.environ.get('STUDY_INBOX_DB')
 if DEMO_MODE and not db_path:
@@ -149,43 +176,77 @@ class LocalOrLanHostMiddleware:
 app = FastAPI()
 
 
-def _is_mobile_write(method: str, path: str) -> bool:
-    """是否属于需要 Agent 写鉴权的「写请求」。
+def _check_non_loopback_api_auth(request: Request, root: Path, *, lan_mode: bool) -> JSONResponse | None:
+    # 首次非回环请求即确保本机 agent-token 文件生成，避免首用配对找不到令牌。
+    expected_agent = _resolve_agent_token(root)
+    provided_agent = _extract_request_token(request)
+    if provided_agent is not None:
+        if secrets.compare_digest(provided_agent.encode('utf-8'), expected_agent.encode('utf-8')):
+            return None
+        return JSONResponse(
+            {'detail': {'code': 'forbidden', 'message': '同步令牌无效'}},
+            status_code=403,
+            headers={'Cache-Control': 'no-store'},
+        )
+    if lan_mode:
+        cookie = (request.cookies.get(LAN_PAIR_COOKIE) or '').strip()
+        if cookie:
+            if has_valid_lan_cookie(request, root):
+                return None
+            return JSONResponse(
+                {'detail': {'code': 'unauthorized', 'message': '局域网配对已失效，请重新打开配对链接或输入访问码'}},
+                status_code=401,
+                headers={'Cache-Control': 'no-store'},
+            )
+    return JSONResponse(
+        {
+            'detail': {
+                'code': 'unauthorized',
+                'message': f'非本机请求需要先完成局域网配对，或提供 {TOKEN_HEADER} / Authorization: Bearer <token>',
+            }
+        },
+        status_code=401,
+        headers={'Cache-Control': 'no-store'},
+    )
 
-    纯计算、不落库的 POST（`/api/agent/v2/tasks/parse`）沿用只读策略，不走 Token；
-    其余所有写方法（POST/PUT/PATCH/DELETE）都要求写鉴权。
-    """
-    if method in {'POST', 'PUT', 'PATCH', 'DELETE'} and path == '/api/agent/v2/tasks/parse':
-        return False
-    return True
+
+def _check_browser_write_origin(request: Request) -> JSONResponse | None:
+    origins = request.headers.getlist('origin')
+    if origins:
+        if len(origins) != 1 or not is_allowed_origin(origins[0], request.url, lan_mode=is_lan_mode()):
+            return JSONResponse({'detail': '请从课帆的本机页面操作'}, status_code=403)
+    else:
+        site = request.headers.get('sec-fetch-site')
+        if site not in {None, 'same-origin', 'none'}:
+            return JSONResponse({'detail': '请从课帆的本机页面操作'}, status_code=403)
+    return None
 
 
 @app.middleware('http')
 async def require_local_browser_origin(request: Request, call_next):
     path = request.url.path
-    if DEMO_MODE and (path == '/api/open' or path.startswith(('/api/login/', '/api/sync/'))):
+    norm_path = path.rstrip('/')
+    if DEMO_MODE and (norm_path == '/api/open' or path.startswith(('/api/login/', '/api/sync/'))):
         return JSONResponse({'detail': '演示模式不访问学习平台'}, status_code=403)
-    if path.startswith('/api/') and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
-        origins = request.headers.getlist('origin')
-        if origins:
-            if len(origins) != 1 or not is_allowed_origin(origins[0], request.url, lan_mode=is_lan_mode()):
-                return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
-        else:
-            site = request.headers.get('sec-fetch-site')
-            if site not in {None, 'same-origin', 'none'}:
-                return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
-            elif _is_mobile_write(request.method, path.rstrip('/')):
-                # 没有 Origin、也不是浏览器同源页面的写请求（原生客户端、脚本、curl）
-                # 一律按 Agent 写鉴权处理：非回环 peer / 非回环 Host / 非回环转发头
-                # 都要求 Agent Token（回环且 Host 回环时免 token），与 Agent v1/v2、
-                # 设备同步的鉴权口径一致。
-                try:
-                    await run_in_threadpool(_require_agent_write_auth, request, ROOT)
-                except HTTPException as exc:
-                    return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
+    if path.startswith('/api/') and request.method != 'OPTIONS':
+        if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
+            origin_err = _check_browser_write_origin(request)
+            if origin_err is not None:
+                return origin_err
+        if norm_path != '/api/health' and not is_loopback_request(request):
+            auth_resp = await run_in_threadpool(
+                _check_non_loopback_api_auth, request, ROOT, lan_mode=is_lan_mode()
+            )
+            if auth_resp is not None:
+                return auth_resp
+            if norm_path == '/api/open' or path.startswith('/api/login/') or norm_path == '/api/agent/pairing':
+                return JSONResponse({'detail': '该操作仅限电脑本机使用'}, status_code=403)
     response = await call_next(request)
-    if DEMO_MODE and path.startswith('/api/'):
-        response.headers['X-Study-Inbox-Demo'] = '1'
+    if path.startswith('/api/'):
+        if DEMO_MODE:
+            response.headers['X-Study-Inbox-Demo'] = '1'
+        if is_lan_mode():
+            response.headers['X-Study-Inbox-Assistant'] = '0'
     if path.startswith('/web/'):
         if request.query_params.get('v') and path.endswith(('.js', '.css')):
             response.headers.setdefault('Cache-Control', 'public, max-age=86400')
@@ -1235,9 +1296,220 @@ app.include_router(create_device_router(
 ))
 
 
+@app.get('/api/agent/pairing')
+def agent_pairing(request: Request):
+    """仅限电脑本机回环查看/复制同步令牌与局域网配对信息。"""
+    if not is_loopback_request(request):
+        raise HTTPException(403, '仅限电脑本机查看配对与同步令牌')
+    agent_token = _resolve_agent_token(ROOT)
+    agent_source = 'env' if os.environ.get(TOKEN_ENV_VAR, '').strip() else 'file'
+    lan = is_lan_mode()
+    lan_token = None
+    lan_token_source = None
+    lan_pair_urls: list[str] = []
+    if lan:
+        lan_token = resolve_lan_token(ROOT)
+        lan_token_source = 'env' if os.environ.get(LAN_TOKEN_ENV_VAR, '').strip() else 'file'
+        from server.launch import detect_lan_ipv4s
+
+        port = request.url.port or 8789
+        lan_pair_urls = [f'http://{ip}:{port}/web/?pair={lan_token}' for ip in detect_lan_ipv4s()]
+    return JSONResponse(
+        {
+            'agent_token': agent_token,
+            'agent_token_source': agent_source,
+            'agent_token_file': TOKEN_REL_PATH,
+            'lan_mode': lan,
+            'lan_token': lan_token,
+            'lan_token_source': lan_token_source,
+            'lan_token_file': LAN_TOKEN_REL_PATH,
+            'lan_pair_urls': lan_pair_urls,
+        },
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
+@app.api_route('/api/assistant/{rest:path}', methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
+def assistant_unavailable(rest: str):
+    """纯 Python 服务不包含 Rust 网关内置 Agent，明确返回 501 避免前端把 404 误判为会话不存在。"""
+    return JSONResponse(
+        {
+            'detail': {
+                'code': 'assistant_unavailable',
+                'message': '内置 Agent 仅在桌面网关可用',
+            }
+        },
+        status_code=501,
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
+def _set_lan_pair_cookie(response: Response, request: Request, lan_token: str) -> None:
+    response.set_cookie(
+        key=LAN_PAIR_COOKIE,
+        value=lan_cookie_value(lan_token),
+        httponly=True,
+        samesite='lax',
+        secure=is_https_request(request),
+        path='/',
+    )
+
+
+def _render_lan_pair_page(error: str | None = None, *, status_code: int = 401) -> HTMLResponse:
+    error_html = (
+        f'<p class="err" role="alert">{html_lib.escape(error)}</p>' if error else ''
+    )
+    body = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>课帆 CourseSail · 局域网配对</title>
+  <style>
+    :root {{ color-scheme: light dark; }}
+    body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+      background: #f5f6fa; color: #1c1c1e; min-height: 100vh; display: grid; place-items: center; padding: 20px; }}
+    .card {{ width: min(420px, 100%); background: #fff; border-radius: 16px; padding: 24px;
+      box-shadow: 0 8px 30px rgba(0,0,0,.08); box-sizing: border-box; }}
+    h1 {{ margin: 0 0 8px; font-size: 20px; }}
+    p {{ margin: 0 0 14px; font-size: 14px; line-height: 1.6; color: #525866; }}
+    .err {{ background: #fff1f0; color: #b42318; border: 1px solid #fecdca; border-radius: 10px; padding: 10px 12px; }}
+    label {{ display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }}
+    input {{ width: 100%; box-sizing: border-box; font-size: 15px; padding: 10px 12px; border: 1px solid #d0d5dd;
+      border-radius: 10px; margin-bottom: 12px; background: #fff; color: #1c1c1e; }}
+    button {{ width: 100%; border: 0; border-radius: 10px; padding: 11px 16px; font-size: 15px; font-weight: 600;
+      background: #007aff; color: #fff; cursor: pointer; }}
+    @media (prefers-color-scheme: dark) {{
+      body {{ background: #111318; color: #f2f4f7; }}
+      .card {{ background: #1c1f26; box-shadow: none; }}
+      p {{ color: #98a2b3; }}
+      input {{ background: #111318; color: #f2f4f7; border-color: #344054; }}
+    }}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>课帆 CourseSail · 需要配对</h1>
+    <p>非本机设备访问电脑上的课程、作业与成绩前需要完成配对。请直接使用电脑端启动窗口显示的配对链接，或在下方输入访问码。</p>
+    {error_html}
+    <form method="post" action="/web/pair">
+      <label for="pair-code">局域网访问码</label>
+      <input id="pair-code" name="code" type="password" required autocomplete="off" placeholder="输入电脑端显示的访问码" autofocus>
+      <button type="submit">完成配对</button>
+    </form>
+  </main>
+</body>
+</html>
+"""
+    return HTMLResponse(
+        content=body,
+        status_code=status_code,
+        headers={
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
+            'X-Content-Type-Options': 'nosniff',
+        },
+    )
+
+
+def _serve_web_entry(request: Request):
+    if 'pair' in request.query_params:
+        if not is_lan_mode() and not is_loopback_request(request):
+            return _render_lan_pair_page('当前未开启局域网配对模式。', status_code=403)
+        ok, expected = verify_lan_token(request.query_params.get('pair', ''), ROOT)
+        if ok:
+            resp = RedirectResponse('/web/', status_code=302)
+            _set_lan_pair_cookie(resp, request, expected)
+            resp.headers['Cache-Control'] = 'no-store'
+            resp.headers['Referrer-Policy'] = 'no-referrer'
+            return resp
+        return _render_lan_pair_page('配对链接无效或已过期，请核对电脑端提示或手动输入访问码。', status_code=401)
+
+    if is_loopback_request(request):
+        return FileResponse(WEB_DIR / 'index.html', headers={'Cache-Control': 'no-cache'})
+
+    provided_agent = _extract_request_token(request)
+    if provided_agent is not None:
+        expected_agent = _resolve_agent_token(ROOT)
+        if secrets.compare_digest(provided_agent.encode('utf-8'), expected_agent.encode('utf-8')):
+            return FileResponse(WEB_DIR / 'index.html', headers={'Cache-Control': 'no-cache'})
+        return _render_lan_pair_page('同步令牌无效，请核对电脑端设置或启动窗口显示的令牌。', status_code=403)
+
+    if is_lan_mode() and has_valid_lan_cookie(request, ROOT):
+        return FileResponse(WEB_DIR / 'index.html', headers={'Cache-Control': 'no-cache'})
+
+    if is_lan_mode():
+        resolve_lan_token(ROOT)
+    return _render_lan_pair_page(status_code=401)
+
+
 @app.get('/', include_in_schema=False)
-def home():
+def home(request: Request):
+    if 'pair' in request.query_params:
+        return RedirectResponse('/web/?' + urlencode({'pair': request.query_params['pair']}), status_code=302)
     return RedirectResponse('/web/')
 
 
-app.mount('/web', StaticFiles(directory=ROOT / 'web', html=True), name='web')
+@app.get('/web', include_in_schema=False)
+def web_redirect(request: Request):
+    if 'pair' in request.query_params:
+        return RedirectResponse('/web/?' + urlencode({'pair': request.query_params['pair']}), status_code=302)
+    return RedirectResponse('/web/', status_code=302)
+
+
+@app.get('/web/', include_in_schema=False)
+def web_index(request: Request):
+    return _serve_web_entry(request)
+
+
+@app.get('/web/index.html', include_in_schema=False)
+def web_index_html(request: Request):
+    return _serve_web_entry(request)
+
+
+@app.post('/web/pair', include_in_schema=False)
+async def web_pair(request: Request):
+    origin_err = _check_browser_write_origin(request)
+    if origin_err is not None:
+        return origin_err
+    content_type = request.headers.get('content-type', '').partition(';')[0].strip().lower()
+    wants_json = content_type == 'application/json'
+    if not is_lan_mode() and not is_loopback_request(request):
+        if wants_json:
+            return JSONResponse({'detail': '当前未开启局域网配对模式'}, status_code=403, headers={'Cache-Control': 'no-store'})
+        return _render_lan_pair_page('当前未开启局域网配对模式。', status_code=403)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 4096:
+            return JSONResponse({'detail': '请求体过大'}, status_code=413)
+        raw.extend(chunk)
+    code = ''
+    if wants_json:
+        try:
+            payload = json.loads(bytes(raw))
+        except (ValueError, UnicodeError, RecursionError):
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get('code'), str):
+            code = payload['code']
+    else:
+        parsed = parse_qs(bytes(raw).decode('utf-8', 'replace'), keep_blank_values=False)
+        values = parsed.get('code') or parsed.get('pair') or []
+        if values:
+            code = values[0]
+    ok, expected = await run_in_threadpool(verify_lan_token, code, ROOT)
+    if ok:
+        resp: Response = JSONResponse({'ok': True}) if wants_json else RedirectResponse('/web/', status_code=302)
+        _set_lan_pair_cookie(resp, request, expected)
+        resp.headers['Cache-Control'] = 'no-store'
+        resp.headers['Referrer-Policy'] = 'no-referrer'
+        return resp
+    if wants_json:
+        return JSONResponse(
+            {'detail': '访问码不正确，请核对电脑端显示的配对链接或访问码'},
+            status_code=401,
+            headers={'Cache-Control': 'no-store'},
+        )
+    return _render_lan_pair_page('访问码不正确，请核对电脑端显示的配对链接或访问码。', status_code=401)
+
+
+app.mount('/web', StaticFiles(directory=WEB_DIR, html=True), name='web')

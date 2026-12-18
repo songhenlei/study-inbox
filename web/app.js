@@ -1744,6 +1744,127 @@ async function loadNativePortals() {
   }
 }
 
+let pairingInfo = null;
+let pairingVisible = false;
+let pairingLoading = false;
+let pairingError = "";
+
+async function copySecretText(text, label) {
+  if (!text) return;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      showToast(`已复制${label}`, { type: "success", duration: 2200 });
+      return;
+    }
+  } catch {
+    // Fallback below.
+  }
+  showToast(`请手动选中并复制${label}`, { duration: 2500 });
+}
+
+async function fetchPairingInfo() {
+  if (isRemoteViewer || serverDemo || isFilePreview || serverNative || pairingLoading) return pairingInfo;
+  pairingLoading = true;
+  pairingError = "";
+  if (currentTab === "settings") renderSettingsPanel();
+  try {
+    pairingInfo = await jsonApi("/api/agent/pairing");
+    return pairingInfo;
+  } catch (error) {
+    pairingError = error.message || "无法读取本机配对信息";
+    return null;
+  } finally {
+    pairingLoading = false;
+    if (currentTab === "settings") renderSettingsPanel();
+  }
+}
+
+function buildPairingSection() {
+  const frag = document.createDocumentFragment();
+  frag.append(element("h2", "连接手机与局域网配对", "group-heading"));
+  frag.append(element(
+    "p",
+    "手机 App 或外部 Agent 通过局域网连接电脑时，请先用 start.cmd lan 启动局域网模式，再填写电脑地址与同步令牌。令牌仅限本机查看，请勿泄露给他人。",
+    "settings-lead"
+  ));
+  const card = element("article", "", "card settings-card pairing-card");
+  const body = element("div", "", "card-body");
+  body.append(element("h3", "同步令牌与配对信息"));
+  const metaText = pairingError
+    ? pairingError
+    : pairingInfo
+      ? (pairingInfo.lan_mode
+        ? "当前已开启局域网模式，可复制配对链接（手机浏览器）或同步令牌（手机 App / Agent）。"
+        : "同步令牌已就绪（保存在 .cache/agent-token）。如需手机连接，请用 start.cmd lan 启动。")
+      : "点右侧按钮可查看或复制本机同步令牌（首次查看时会自动生成）。";
+  const statusEl = element("div", metaText, "card-meta settings-status" + (pairingError ? " is-error" : ""));
+  body.append(statusEl);
+
+  if (pairingInfo && pairingVisible) {
+    const box = element("div", "", "pairing-secret-box");
+    const makeRow = (label, value, copyLabel) => {
+      const row = element("div", "", "pairing-code-row");
+      row.append(element("span", label, "pairing-code-label"));
+      const input = document.createElement("input");
+      input.type = "text";
+      input.readOnly = true;
+      input.className = "pairing-code-input";
+      input.value = value;
+      input.setAttribute("aria-label", label);
+      input.onclick = () => input.select();
+      const copyBtn = element("button", "复制", "text-button");
+      copyBtn.type = "button";
+      copyBtn.onclick = () => void copySecretText(value, copyLabel);
+      row.append(input, copyBtn);
+      return row;
+    };
+    box.append(makeRow("同步令牌", pairingInfo.agent_token || "", "同步令牌"));
+    if (pairingInfo.lan_mode && pairingInfo.lan_token) {
+      box.append(makeRow("局域网访问码", pairingInfo.lan_token, "局域网访问码"));
+    }
+    if (pairingInfo.lan_mode && Array.isArray(pairingInfo.lan_pair_urls) && pairingInfo.lan_pair_urls.length) {
+      box.append(makeRow("配对链接", pairingInfo.lan_pair_urls[0], "局域网配对链接"));
+    }
+    body.append(box);
+  }
+
+  const controls = element("div", "", "card-actions");
+  const toggleBtn = element(
+    "button",
+    pairingLoading ? "读取中…" : (pairingVisible && pairingInfo ? "隐藏令牌" : "查看令牌"),
+    "text-button"
+  );
+  toggleBtn.type = "button";
+  toggleBtn.disabled = pairingLoading;
+  toggleBtn.onclick = async () => {
+    if (pairingVisible && pairingInfo) {
+      pairingVisible = false;
+      renderSettingsPanel();
+      return;
+    }
+    pairingVisible = true;
+    if (!pairingInfo) await fetchPairingInfo();
+    else renderSettingsPanel();
+  };
+
+  const copyTokenBtn = element("button", "复制同步令牌", "primary");
+  copyTokenBtn.type = "button";
+  copyTokenBtn.disabled = pairingLoading;
+  copyTokenBtn.onclick = async () => {
+    const data = pairingInfo || await fetchPairingInfo();
+    if (data?.agent_token) await copySecretText(data.agent_token, "同步令牌");
+    else showToast(pairingError || "读取同步令牌失败", { type: "error", duration: 2500 });
+  };
+  controls.append(toggleBtn, copyTokenBtn);
+
+  const content = element("div", "", "card-content");
+  content.append(body, controls);
+  card.append(content);
+  frag.append(card);
+  return frag;
+}
+
 function renderSettingsPanel() {
   if (serverNative) {
     const wrap = element("div", "", "settings-panel");
@@ -1826,6 +1947,9 @@ function renderSettingsPanel() {
     list.append(row);
   }
   wrap.append(list);
+  if (!isRemoteViewer && !serverDemo && !isFilePreview && !serverNative) {
+    wrap.append(buildPairingSection());
+  }
   inbox.replaceChildren(wrap);
 }
 
@@ -1963,6 +2087,8 @@ const assistantPage = (() => {
     "整理一下我最近的考试安排"
   ];
 
+  const unavailableEl = $("#agent-unavailable");
+  const unavailableDetailEl = $("#agent-unavailable-detail");
   const workspace = $("#agent-workspace");
   const drawerBackdrop = $("#agent-drawer-backdrop");
   const sidebarToggle = $("#agent-sidebar-toggle");
@@ -2005,6 +2131,26 @@ const assistantPage = (() => {
   let sessionLoading = false;
   let sessionLoadSeq = 0;
   let imeComposing = false;
+  let assistantUnavailable = false;
+
+  function isAssistantUnavailableError(error, { allow404 = false } = {}) {
+    if (!error) return false;
+    if (error.status === 501 || error.detail?.code === "assistant_unavailable") return true;
+    return Boolean(allow404 && error.status === 404);
+  }
+
+  function markUnavailable(detailText = "") {
+    assistantUnavailable = true;
+    if (workspace) workspace.hidden = true;
+    if (unavailableEl) unavailableEl.hidden = false;
+    if (unavailableDetailEl && detailText) unavailableDetailEl.textContent = detailText;
+    setDrawerOpen(false);
+    if (configDialog?.open) configDialog.close();
+    if (sendBtn) sendBtn.disabled = true;
+    if (inputEl) inputEl.disabled = true;
+    if (fileInput) fileInput.disabled = true;
+    if (newSessionBtn) newSessionBtn.disabled = true;
+  }
 
   function makeSvgIcon(symbolId) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -2321,7 +2467,7 @@ const assistantPage = (() => {
   }
 
   async function loadConfig({ silent = false } = {}) {
-    if (configBusy) return;
+    if (assistantUnavailable || configBusy) return;
     setConfigBusy(true);
     if (!silent) {
       configBadge.dataset.state = "loading";
@@ -2334,6 +2480,10 @@ const assistantPage = (() => {
       status(configStatus, "");
     } catch (error) {
       loadedConfig = true;
+      if (isAssistantUnavailableError(error, { allow404: true })) {
+        markUnavailable();
+        return;
+      }
       updateConfigIndicators(error.message);
       status(configStatus, error.message, true);
     } finally {
@@ -2807,7 +2957,7 @@ const assistantPage = (() => {
   }
 
   async function loadSessions({ autoSelect = true } = {}) {
-    if (sessionBusy) return;
+    if (assistantUnavailable || sessionBusy) return;
     sessionBusy = true;
     try {
       const data = await jsonApi(endpoint + "sessions");
@@ -2830,6 +2980,10 @@ const assistantPage = (() => {
       }
     } catch (error) {
       sessionsLoaded = true;
+      if (isAssistantUnavailableError(error, { allow404: true })) {
+        markUnavailable();
+        return;
+      }
       renderSessionList();
       if (!activeMessages.length) renderWelcome();
       status(chatStatus, error.message, true);
@@ -2839,7 +2993,7 @@ const assistantPage = (() => {
   }
 
   async function createSession() {
-    if (chatBusy || sessionBusy) return;
+    if (assistantUnavailable || chatBusy || sessionBusy) return;
     sessionBusy = true;
     newSessionBtn.disabled = true;
     status(chatStatus, "");
@@ -2856,10 +3010,14 @@ const assistantPage = (() => {
       setDrawerOpen(false);
       inputEl.focus();
     } catch (error) {
+      if (isAssistantUnavailableError(error, { allow404: true })) {
+        markUnavailable();
+        return;
+      }
       status(chatStatus, error.message, true);
     } finally {
       sessionBusy = false;
-      newSessionBtn.disabled = chatBusy;
+      newSessionBtn.disabled = assistantUnavailable || chatBusy;
     }
   }
 
@@ -2974,7 +3132,7 @@ const assistantPage = (() => {
 
   chatForm.onsubmit = async event => {
     event.preventDefault();
-    if (chatBusy || sessionLoading) return;
+    if (assistantUnavailable || chatBusy || sessionLoading) return;
     const input = inputEl.value.trim();
     const files = selectedFiles.slice();
     if (!input && !files.length) return status(chatStatus, "请输入消息或选择附件。", true);
@@ -2985,9 +3143,12 @@ const assistantPage = (() => {
     setChatBusy(true);
     status(chatStatus, "Agent 正在处理…");
     let thinkingNode = null;
+    let creatingSession = false;
     try {
       if (!activeSessionId) {
+        creatingSession = true;
         const created = await jsonApi(endpoint + "sessions", { method: "POST", data: {} });
+        creatingSession = false;
         upsertSession(created, { prepend: true });
         activeSessionId = created.id;
         renderSessionList();
@@ -3049,8 +3210,12 @@ const assistantPage = (() => {
       }
     } catch (error) {
       if (thinkingNode) thinkingNode.remove();
+      if (isAssistantUnavailableError(error, { allow404: creatingSession })) {
+        markUnavailable();
+        return;
+      }
       if (!activeMessages.length) renderWelcome();
-      if (error.status === 404) {
+      if (error.status === 404 && activeSessionId) {
         handleMissingSession(activeSessionId, "当前会话不存在或已被删除，请新建会话后重试。");
       } else {
         status(chatStatus, error.message, true);
@@ -3115,13 +3280,17 @@ const assistantPage = (() => {
   });
 
   async function open() {
+    if (assistantUnavailable) {
+      markUnavailable();
+      return;
+    }
     const tasks = [];
     if (!loadedConfig && !configBusy) tasks.push(loadConfig());
     if (!sessionsLoaded && !sessionBusy) tasks.push(loadSessions({ autoSelect: true }));
     if (tasks.length) await Promise.all(tasks);
   }
 
-  return { open };
+  return { open, markUnavailable };
 })();
 
 async function taskList(response) {
@@ -3597,6 +3766,9 @@ async function loadTasks() {
     // 首屏优先拉取核心 /api/tasks 并立刻渲染，再异步补齐侧栏角标计数，减少首屏请求争抢。
     const response = await request(api + "/api/tasks");
     serverDemo = response.headers.get("X-Study-Inbox-Demo") === "1";
+    if (response.headers.get("X-Study-Inbox-Assistant") === "0") {
+      assistantPage.markUnavailable();
+    }
     const native = !api && !isFilePreview && !isRemoteViewer && response.headers.get("X-Study-Inbox-Native") === "1";
     const portalLoadNeeded = native && !serverNative;
     serverNative = native;
@@ -3615,7 +3787,11 @@ async function loadTasks() {
     showStatus(allTasks, false);
     if (!serverDemo) setTimeout(connectEventStream, 600);
     setTimeout(refreshSecondaryMeta, 0);
-  } catch {
+  } catch (error) {
+    if (isRemoteViewer && error?.status === 401) {
+      showNetworkError("局域网配对已失效或尚未配对，请刷新页面重新完成配对。");
+      return;
+    }
     const apiLabel = api ? "（" + api + "）" : "";
     if (hasLoadedOnce) {
       showNetworkError("无法连接本地服务" + apiLabel + "，已保留上次渲染的事务列表。");

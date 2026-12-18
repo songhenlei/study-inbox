@@ -18,24 +18,28 @@
 
 | 方法 | 路径 | 说明 | 鉴权 |
 |---|---|---|---|
-| `GET` | `/api/agent/v1/manifest` | 机器可读契约、字段/操作/错误码说明与示例 | 沿用 Host 中间件，免登录 |
-| `GET` | `/api/agent/v1/timetable` | 返回 `{revision, count, entries}`（扁平数据库行，含 `id` 与 `week_numbers`）；支持可选查询参数 `name`、`kch`、`source`、`day` | 沿用 Host 中间件，免登录 |
-| `GET` | `/api/agent/v1/courses` | 按 `(name, kch)` 聚合课程 `{revision, count, courses}`；支持可选查询参数 `name`、`kch`；无匹配返回空数组 | 沿用 Host 中间件，免登录 |
+| `GET` | `/api/agent/v1/manifest` | 机器可读契约、字段/操作/错误码说明与示例 | 本机回环免 token；非回环需 Agent Token 或 LAN 配对 Cookie |
+| `GET` | `/api/agent/v1/timetable` | 返回 `{revision, count, entries}`（扁平数据库行，含 `id` 与 `week_numbers`）；支持可选查询参数 `name`、`kch`、`source`、`day` | 本机回环免 token；非回环需 Agent Token 或 LAN 配对 Cookie |
+| `GET` | `/api/agent/v1/courses` | 按 `(name, kch)` 聚合课程 `{revision, count, courses}`；支持可选查询参数 `name`、`kch`；无匹配返回空数组 | 本机回环免 token；非回环需 Agent Token 或 LAN 配对 Cookie |
+| `GET` | `/api/agent/pairing` | 返回本机同步令牌与局域网配对链接（`Cache-Control: no-store`） | 仅限本机回环（非回环返回 401/403） |
 | `POST` | `/api/agent/v1/timetable/apply` | 批量校验/预演/原子写入课表与课程 | 本机回环免 token；其余来源需 Agent Token |
 
 ---
 
 ## 鉴权规则
 
-- **本机回环免 token**：仅当请求的 peer IP 与 `Host` 头均为回环地址（`127.0.0.1` / `::1` / `localhost`）且未携带非回环 `X-Forwarded-For` 时免 token。
-- **非回环写请求（含 LAN / Tailscale / 反向代理）**：必须携带以下任一请求头：
-  - `X-Study-Inbox-Agent-Token: <token>`
-  - `Authorization: Bearer <token>`
+- **本机回环免 token**：仅当请求的 peer IP 与 `Host` 头均为回环地址（`127.0.0.1` / `::1` / `localhost`）且未携带非回环 `X-Forwarded-For` / `Forwarded` / `X-Forwarded-Host` 时免 token。
+- **非回环请求（含 LAN / Tailscale / 反向代理）**：
+  - 除 `/api/health` 外的所有 `/api/*` 读写接口均要求鉴权；写请求继续强制 `Origin` / `Sec-Fetch-Site` 同源检查（伪造 `Origin` 不能绕过鉴权）。
+  - 手机 App / 外部 Agent / 脚本须携带以下任一请求头：
+    - `X-Study-Inbox-Agent-Token: <token>`
+    - `Authorization: Bearer <token>`
+  - 局域网浏览器可通过启动窗口打印的配对链接 `http://<lan-ip>:<port>/web/?pair=<lan-token>` 或 `/web/` 配对页表单完成配对，获取 `HttpOnly; SameSite=Lax` Cookie（独立于 Agent Token，保存在 `STUDY_INBOX_LAN_TOKEN` / `.cache/lan-token`）。
 - **Token 来源优先级**：
   1. 环境变量 `STUDY_INBOX_AGENT_TOKEN`
-  2. 项目内文件 `.cache/agent-token`（不存在时在首次非回环鉴权时自动生成随机 token 并写入；`.cache/` 已 gitignore）
-- 缺少 token 返回 HTTP `401`（`unauthorized`），token 不匹配返回 HTTP `403`（`forbidden`）。响应与日志中永不回显 token。
-- 跨站浏览器请求（含非白名单 `Origin` 或 `Sec-Fetch-Site`）仍会被原有中间件拦截为 `403`。
+  2. 项目内文件 `.cache/agent-token`（不存在时在 `start.cmd lan` 启动、首次非回环鉴权、或本机访问 `/api/agent/pairing` 时自动生成随机 token 并写入；`.cache/` 已 gitignore）
+- 缺少凭据返回 HTTP `401`（`unauthorized`），token 不匹配返回 HTTP `403`（`forbidden`）。响应与日志中永不回显 token。
+- 跨站浏览器请求（含非白名单 `Origin` 或 `Sec-Fetch-Site`）仍会被原有中间件拦截为 `403`；`/api/open`、`/api/login/*` 与 `/api/agent/pairing` 仅限本机回环。
 
 ---
 

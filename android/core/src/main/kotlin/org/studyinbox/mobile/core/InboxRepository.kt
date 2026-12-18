@@ -1,5 +1,8 @@
 package org.studyinbox.mobile.core
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.net.URLEncoder
 
 /**
@@ -19,12 +22,38 @@ class InboxRepository(
             throw ApiException(ApiErrorKind.HTTP, "服务已响应，但健康检查未通过", health.status)
         }
         val demo = health.headers["x-study-inbox-demo"] == "1"
+        val overview = try {
+            send("GET", "/api/device/overview", timeoutMs = 8_000, headers = headers)
+        } catch (error: ApiException) {
+            when (error.status) {
+                401 -> {
+                    val message = if (token.isBlank()) {
+                        "已连上电脑，但需要同步令牌。请在电脑端设置或启动窗口复制同步令牌后填入。"
+                    } else {
+                        "电脑要求提供同步令牌，请检查设置中的同步令牌后重试。"
+                    }
+                    throw ApiException(ApiErrorKind.HTTP, message, 401, error)
+                }
+                403 -> throw ApiException(ApiErrorKind.HTTP, "同步令牌无效，请核对电脑端显示的同步令牌。", 403, error)
+                404 -> throw ApiException(ApiErrorKind.HTTP, "电脑端版本太旧，请更新电脑端", 404, error)
+                else -> throw error
+            }
+        }
+        val overviewVersion = runCatching {
+            (apiJson.parseToJsonElement(overview.body) as? JsonObject)
+                ?.get("revision")?.let { (it as? JsonPrimitive)?.longOrNull }
+        }.getOrNull()
         val revision = try {
             ApiParser.parseRevision(send("GET", "/api/revision", timeoutMs = 8_000, headers = headers).body)
         } catch (error: ApiException) {
+            if (error.status in setOf(401, 403)) throw error
             null
         }
-        return ConnectionReport(demo = demo, rev = revision?.rev, storeVersion = revision?.storeVersion)
+        return ConnectionReport(
+            demo = demo,
+            rev = revision?.rev,
+            storeVersion = revision?.storeVersion ?: overviewVersion,
+        )
     }
 
     fun tasks(): List<StudyTask> = ApiParser.parseTasks(send("GET", "/api/tasks").body)

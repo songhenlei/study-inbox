@@ -13,6 +13,7 @@ class InboxRepositoryTest {
         val transport = ScriptTransport { request ->
             when (request.url.substringAfter("http://10.0.2.2:8789").substringBefore('?')) {
                 "/api/health" -> ok("""{"ok":true}""", mapOf("x-study-inbox-demo" to "1"))
+                "/api/device/overview" -> ok("""{"ok":true,"revision":7}""")
                 "/api/revision" -> fail(500, """{"detail":"no revision"}""")
                 "/api/tasks" -> ok("""[{"id":"1","source":"manual","type":"notice","title":"提交材料","status":"unknown","url_kind":"none","source_state":"manual"}]""")
                 "/api/tasks/a%2Fb" -> ok("""{"id":"a/b","source":"chaoxing","type":"homework","title":"练习","status":"done","url_kind":"detail","source_state":"ok"}""")
@@ -26,6 +27,7 @@ class InboxRepositoryTest {
         val report = repository.probe()
         assertTrue(report.demo)
         assertNull(report.rev)
+        assertEquals(7L, report.storeVersion)
         assertEquals("提交材料", repository.tasks().single().title)
         val saved = repository.patchStatus("a/b", "done")
         assertEquals("done", saved.status)
@@ -82,6 +84,47 @@ class InboxRepositoryTest {
     }
 
     @Test
+    fun probeVerifiesProtectedOverviewWithBothTokenHeaders() {
+        val secret = "lan-sync-token"
+        val transport = ScriptTransport { request ->
+            val path = request.url.substringAfter("http://192.168.1.8:8789")
+            when (path) {
+                "/api/health" -> ok("""{"ok":true}""")
+                "/api/device/overview" -> {
+                    val direct = request.headers["X-Study-Inbox-Agent-Token"]
+                    val auth = request.headers["Authorization"]
+                    when {
+                        direct.isNullOrBlank() && auth.isNullOrBlank() ->
+                            fail(401, """{"detail":{"code":"unauthorized","message":"missing"}}""")
+                        direct == secret && auth == "Bearer $secret" ->
+                            ok("""{"ok":true,"revision":11}""")
+                        else ->
+                            fail(403, """{"detail":{"code":"forbidden","message":"invalid"}}""")
+                    }
+                }
+                "/api/revision" -> ok("""{"rev":3,"store_version":11}""")
+                else -> fail(404, """{"detail":"missing"}""")
+            }
+        }
+        val repo = InboxRepository(transport) { "http://192.168.1.8:8789" }
+
+        val missing = runCatching { repo.probe("") }.exceptionOrNull() as ApiException
+        assertEquals(401, missing.status)
+        assertTrue(missing.message!!.contains("需要同步令牌"))
+
+        val wrong = runCatching { repo.probe("wrong-token") }.exceptionOrNull() as ApiException
+        assertEquals(403, wrong.status)
+        assertTrue(wrong.message!!.contains("同步令牌无效"))
+
+        val report = repo.probe(" $secret ")
+        assertEquals(3L, report.rev)
+        assertEquals(11L, report.storeVersion)
+        val overviewCall = transport.calls.last { it.url.endsWith("/api/device/overview") }
+        assertEquals(secret, overviewCall.headers["X-Study-Inbox-Agent-Token"])
+        assertEquals("Bearer $secret", overviewCall.headers["Authorization"])
+    }
+
+    @Test
     fun blankAddressFailsBeforeNetwork() {
         val transport = ScriptTransport { error("should not send") }
         val repository = InboxRepository(transport) { "  " }
@@ -131,6 +174,7 @@ class StudyInboxModelTest {
             val path = request.url.substringAfter("http://127.0.0.1:8789").substringBefore('?')
             when {
                 path == "/api/health" -> ok("""{"ok":true}""")
+                path == "/api/device/overview" -> ok("""{"ok":true,"revision":2}""")
                 path == "/api/revision" -> ok("""{"rev":1,"store_version":2}""")
                 path == "/api/tasks" && request.method == "GET" -> ok(tasks)
                 path == "/api/tasks/a%2Fb" && request.method == "PATCH" -> {
@@ -219,6 +263,7 @@ class StudyInboxModelTest {
     ) = ScriptTransport { request ->
         when (request.url.substringAfterLast("/api/")) {
             "health" -> ok("""{"ok":true}""")
+            "device/overview" -> ok("""{"ok":true,"revision":1}""")
             "revision" -> ok("""{"rev":1,"store_version":1}""")
             "tasks" -> ok(tasks)
             "adapters" -> ok(adapters)

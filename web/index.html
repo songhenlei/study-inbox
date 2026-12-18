@@ -12,10 +12,10 @@
   <link rel="icon" href="icons/coursesail-32.png" type="image/png" sizes="32x32">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" sizes="180x180">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css?v=20261218d">
-  <link rel="stylesheet" href="timetable.css?v=20261218d">
-  <script src="app.js?v=20261218d" defer></script>
-  <script src="timetable.js?v=20261218d" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261218e">
+  <link rel="stylesheet" href="timetable.css?v=20261218e">
+  <script src="app.js?v=20261218e" defer></script>
+  <script src="timetable.js?v=20261218e" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -317,6 +317,10 @@
   </main>
 
   <main class="shell" id="agent-page" hidden>
+    <section class="state-panel agent-unavailable" id="agent-unavailable" aria-live="polite" hidden>
+      <h2>内置 Agent 仅在桌面网关可用</h2>
+      <p id="agent-unavailable-detail">当前连接的是纯 Python 局域网/本地服务，未启用内置 Agent 对话接口。请在电脑端通过默认桌面网关（start.cmd）打开课帆使用内置 Agent；外部 Agent 与手机同步接口（/api/agent/v2）不受影响。</p>
+    </section>
     <div class="agent-workspace" id="agent-workspace">
       <div class="agent-drawer-backdrop" id="agent-drawer-backdrop" hidden></div>
       <aside class="agent-sidebar" id="agent-sidebar" aria-label="Agent 会话列表">

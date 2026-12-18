@@ -121,7 +121,7 @@ def test_exam_start_and_end_share_beijing_clock(app_client):
     assert client.get("/api/tasks").json() == [result.json()]
 
 
-def test_launch_parse_args_and_lan_binding(monkeypatch, capsys):
+def test_launch_parse_args_and_lan_binding(tmp_path, monkeypatch, capsys):
     args = launch.parse_args(["--lan", "--open-browser", "--port", "8789"])
     assert args.lan is True
     assert args.open_browser is True
@@ -137,6 +137,9 @@ def test_launch_parse_args_and_lan_binding(monkeypatch, capsys):
         server.started = True
 
     monkeypatch.delenv("STUDY_INBOX_LAN", raising=False)
+    monkeypatch.delenv("STUDY_INBOX_LAN_TOKEN", raising=False)
+    monkeypatch.delenv("STUDY_INBOX_AGENT_TOKEN", raising=False)
+    monkeypatch.setattr(launch, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(launch.LocalServer, "run", fake_run)
     monkeypatch.setattr(launch, "already_running", lambda port: False)
     monkeypatch.setattr(launch, "detect_lan_ipv4s", lambda: ["192.168.1.42"])
@@ -149,13 +152,19 @@ def test_launch_parse_args_and_lan_binding(monkeypatch, capsys):
         "url": "http://127.0.0.1:8789/web/",
         "env_lan": "1",
     }
+    lan_token = (tmp_path / ".cache" / "lan-token").read_text(encoding="utf-8").strip()
+    agent_token = (tmp_path / ".cache" / "agent-token").read_text(encoding="utf-8").strip()
+    assert len(lan_token) >= 24
+    assert len(agent_token) >= 32
+    assert lan_token != agent_token
     out = capsys.readouterr().out
-    assert "http://192.168.1.42:8789/web/" in out
-    assert "http://100.64.0.9:8789/web/" in out
+    assert f"http://192.168.1.42:8789/web/?pair={lan_token}" in out
+    assert f"http://100.64.0.9:8789/web/?pair={lan_token}" in out
+    assert agent_token in out
     assert "安全提示" in out
 
 
-def test_launch_env_var_enables_lan(monkeypatch):
+def test_launch_env_var_enables_lan(tmp_path, monkeypatch):
     captured = {}
 
     def fake_run(server):
@@ -163,6 +172,9 @@ def test_launch_env_var_enables_lan(monkeypatch):
         server.started = True
 
     monkeypatch.setenv("STUDY_INBOX_LAN", "1")
+    monkeypatch.setenv("STUDY_INBOX_LAN_TOKEN", "env-lan-token")
+    monkeypatch.setenv("STUDY_INBOX_AGENT_TOKEN", "env-agent-token")
+    monkeypatch.setattr(launch, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(launch.LocalServer, "run", fake_run)
     monkeypatch.setattr(launch, "already_running", lambda port: False)
     monkeypatch.setattr(launch, "detect_lan_ipv4s", lambda: ["10.0.0.12"])
@@ -301,9 +313,10 @@ def test_lan_write_without_origin_requires_agent_token(app_client, monkeypatch, 
         r = local.post("/api/tasks", json=manual)
         assert r.status_code == 201
 
-    # 删除类写同样要求 token
+    # 匿名读同样被拒（401），带 token 后可读可删
     with TestClient(module.app, base_url="http://192.168.1.8:8789", client=phone) as remote:
-        task_id = remote.get("/api/tasks", headers=host).json()[0]["id"]
+        assert remote.get("/api/tasks", headers=host).status_code == 401
+        task_id = remote.get("/api/tasks", headers={**host, "X-Study-Inbox-Agent-Token": token}).json()[0]["id"]
         assert remote.delete(f"/api/tasks/{task_id}", headers=host).status_code == 401
         assert remote.delete(
             f"/api/tasks/{task_id}",
@@ -311,17 +324,202 @@ def test_lan_write_without_origin_requires_agent_token(app_client, monkeypatch, 
         ).status_code == 200
 
 
-def test_lan_write_with_valid_browser_origin_still_works(app_client, monkeypatch):
-    """带合法同源 Origin 的手机浏览器页面仍可写（设备同步 token 机制之外的第二条路）。"""
-    module, client = app_client
+def test_lan_unpaired_browser_rejected_even_with_same_origin_and_pairing_gate_works(app_client, tmp_path, monkeypatch):
+    """安全回归（GB #3）：未配对 LAN 浏览器即使伪造同源 Origin 也不能读写；配对 Cookie 后可读写且受 Origin 保护。"""
+    module, local_client = app_client
+    lan_token = "lan-pair-code-xyz"
+    agent_token = "agent-secret-token-abc"
     monkeypatch.setenv("STUDY_INBOX_LAN", "1")
-    with TestClient(module.app, base_url="http://192.168.1.8:8789", client=("192.168.1.9", 50000)) as remote:
-        r = remote.post(
-            "/api/tasks",
-            json=MANUAL,
-            headers={"Host": "192.168.1.8:8789", "Origin": "http://192.168.1.8:8789"},
+    monkeypatch.setenv("STUDY_INBOX_LAN_TOKEN", lan_token)
+    monkeypatch.setenv("STUDY_INBOX_AGENT_TOKEN", agent_token)
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEMO_MODE", False)
+
+    # 先在回环写入合成数据（含成绩、课表、任务），验证未配对远端零泄露
+    assert local_client.post("/api/tasks", json=MANUAL).status_code == 201
+    module.store.replace_scores("jw", [{"course": "高等数学", "score": "95"}])
+    module.store.add_timetable_entry({"day": 1, "start": 1, "end": 2, "name": "高等数学", "weeks": "1-16周"})
+
+    lan_origin = "http://192.168.1.8:8789"
+    same_origin_headers = {"Host": "192.168.1.8:8789", "Origin": lan_origin, "Sec-Fetch-Site": "same-origin"}
+
+    with TestClient(module.app, base_url=lan_origin, client=("192.168.1.9", 50000)) as remote:
+        # 1) /api/health 与静态资源公开，但业务 GET / POST 全部 401
+        assert remote.get("/api/health").status_code == 200
+        assert remote.get("/web/style.css").status_code == 200
+        for ro_path in (
+            "/api/tasks", "/api/grades", "/api/schedule", "/api/timetable",
+            "/api/events?once=1", "/api/export/ics", "/api/revision",
+            "/api/agent/v2/grades", "/api/agent/v2/state", "/api/agent/pairing",
+        ):
+            r = remote.get(ro_path)
+            assert r.status_code == 401, (ro_path, r.status_code)
+            assert "高等数学" not in r.text
+            assert lan_token not in r.text
+            assert agent_token not in r.text
+
+        # 未配对即使带合法同源 Origin 也不能写（修掉 Origin 绕过）
+        unpaired_write = remote.post("/api/tasks", json=MANUAL, headers=same_origin_headers)
+        assert unpaired_write.status_code == 401
+
+        # 未配对访问 /web/ 返回最小配对页（401、不含业务数据与 app.js）
+        gate = remote.get("/web/")
+        assert gate.status_code == 401
+        assert 'action="/web/pair"' in gate.text
+        assert "app.js" not in gate.text
+        assert "高等数学" not in gate.text
+
+        # 错误配对链接 -> 401 且不设 cookie
+        bad_pair = remote.get("/web/?pair=wrong-code", follow_redirects=False)
+        assert bad_pair.status_code == 401
+        assert "coursesail_lan_pair" not in (bad_pair.headers.get("set-cookie") or "")
+
+        # 2) 正确配对链接 -> 302 到 /web/ 并下发 HttpOnly; SameSite=Lax cookie
+        ok_pair = remote.get(f"/web/?pair={lan_token}", follow_redirects=False)
+        assert ok_pair.status_code == 302
+        assert ok_pair.headers["location"] == "/web/"
+        set_cookie = ok_pair.headers.get("set-cookie", "")
+        assert "coursesail_lan_pair=" in set_cookie
+        assert "httponly" in set_cookie.lower()
+        assert "samesite=lax" in set_cookie.lower()
+        assert lan_token not in set_cookie
+
+        # 配对后可访问 /web/ 与业务读写接口
+        web_ok = remote.get("/web/")
+        assert web_ok.status_code == 200
+        assert "app.js?v=" in web_ok.text
+        tasks_resp = remote.get("/api/tasks")
+        assert tasks_resp.status_code == 200
+        assert tasks_resp.headers.get("X-Study-Inbox-Assistant") == "0"
+        assert remote.get("/api/grades").json()[0]["course"] == "高等数学"
+        assert remote.get("/api/events?once=1").status_code == 200
+        assert remote.get("/api/export/ics").status_code == 200
+
+        # 同源 + 已配对可写
+        created = remote.post("/api/tasks", json=dict(MANUAL, title="配对后作业"), headers=same_origin_headers)
+        assert created.status_code == 201
+
+        # 已配对但外部 Origin 或跨站 Sec-Fetch-Site 仍被 403 拦截
+        evil_write = remote.post("/api/tasks", json=MANUAL, headers={"Origin": "https://evil.example"})
+        assert evil_write.status_code == 403
+        cross_site = remote.post("/api/tasks", json=MANUAL, headers={"Sec-Fetch-Site": "cross-site"})
+        assert cross_site.status_code == 403
+
+        # 电脑本机敏感操作（开窗 / 登录 / 查看配对令牌）即使已配对也 403 禁止远端调用
+        assert remote.post("/api/open", json={"platform": "jw", "url": "https://jwglxt.zstu.edu.cn/"}, headers=same_origin_headers).status_code == 403
+        assert remote.post("/api/login/jw", headers=same_origin_headers).status_code == 403
+        assert remote.get("/api/agent/pairing").status_code == 403
+
+        # 原生设备/外部 Agent 接口仍要求 Agent Token（仅靠浏览器 LAN Cookie 返回 401）
+        assert remote.get("/api/device/overview").status_code == 401
+        assert remote.post("/api/agent/v2/apply", json={"dry_run": True, "operations": [{"op": "task.add", "entry": {"title": "x", "type": "homework"}}]}, headers=same_origin_headers).status_code == 401
+
+        # 带 HTTPS 反代头时配对 Cookie 带 Secure 标志
+        https_pair = remote.get(
+            f"/web/?pair={lan_token}",
+            headers={"X-Forwarded-Proto": "https"},
+            follow_redirects=False,
         )
-        assert r.status_code == 201
+        assert https_pair.status_code == 302
+        assert "secure" in https_pair.headers.get("set-cookie", "").lower()
+
+
+def test_lan_manual_pair_form_and_proxy_read_protection(app_client, tmp_path, monkeypatch):
+    """手动输入访问码表单（POST /web/pair）以及反代头对读接口的保护。"""
+    module, local_client = app_client
+    lan_token = "manual-lan-code-999"
+    agent_token = "manual-agent-token-888"
+    monkeypatch.setenv("STUDY_INBOX_LAN", "1")
+    monkeypatch.setenv("STUDY_INBOX_LAN_TOKEN", lan_token)
+    monkeypatch.setenv("STUDY_INBOX_AGENT_TOKEN", agent_token)
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEMO_MODE", False)
+
+    lan_origin = "http://192.168.1.8:8789"
+    with TestClient(module.app, base_url=lan_origin, client=("192.168.1.9", 50000)) as remote:
+        # 外部 Origin 提交配对表单被拒
+        assert remote.post("/web/pair", data={"code": lan_token}, headers={"Origin": "https://evil.example"}).status_code == 403
+        # 错误访问码 -> 401
+        bad = remote.post("/web/pair", content="code=wrong", headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": lan_origin})
+        assert bad.status_code == 401
+        assert "访问码不正确" in bad.text
+        # 正确访问码 -> 302 + cookie -> 业务可读
+        ok = remote.post(
+            "/web/pair",
+            content=f"code={lan_token}",
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": lan_origin},
+            follow_redirects=False,
+        )
+        assert ok.status_code == 302
+        assert ok.headers["location"] == "/web/"
+        assert remote.get("/api/tasks").status_code == 200
+
+    # 即使 peer 为回环 127.0.0.1，只要带非回环反代头，GET/POST 都必须鉴权
+    for proxy_headers in (
+        {"X-Forwarded-For": "192.168.1.9"},
+        {"Forwarded": "for=192.168.1.9"},
+        {"X-Forwarded-Host": "192.168.1.8:8789"},
+    ):
+        assert local_client.get("/api/tasks", headers=proxy_headers).status_code == 401
+        assert local_client.get("/api/tasks", headers={**proxy_headers, "X-Study-Inbox-Agent-Token": agent_token}).status_code == 200
+
+    # 原生 Android WebView 携带 Agent Token 访问 /web/ 直接放行
+    with TestClient(module.app, base_url=lan_origin, client=("192.168.1.9", 50000)) as webview:
+        assert webview.get("/web/", headers={"X-Study-Inbox-Agent-Token": "bad"}).status_code == 403
+        ok_doc = webview.get("/web/", headers={"X-Study-Inbox-Agent-Token": agent_token})
+        assert ok_doc.status_code == 200
+        assert "app.js?v=" in ok_doc.text
+
+
+def test_pairing_endpoint_loopback_only_auto_generates_token_and_assistant_501(app_client, tmp_path, monkeypatch):
+    """回环 /api/agent/pairing 自动生成令牌并仅限本机；纯 Python /api/assistant/* 返回 501。"""
+    module, local_client = app_client
+    monkeypatch.delenv("STUDY_INBOX_AGENT_TOKEN", raising=False)
+    monkeypatch.delenv("STUDY_INBOX_LAN_TOKEN", raising=False)
+    monkeypatch.setenv("STUDY_INBOX_LAN", "1")
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setattr(module, "DEMO_MODE", False)
+    monkeypatch.setattr(launch, "detect_lan_ipv4s", lambda: ["192.168.1.42"])
+
+    agent_file = tmp_path / ".cache" / "agent-token"
+    lan_file = tmp_path / ".cache" / "lan-token"
+    assert not agent_file.exists()
+    assert not lan_file.exists()
+
+    # 1) 首次非回环无 token 请求 -> 401 但自动生成 agent-token 文件且不泄露
+    with TestClient(module.app, base_url="http://192.168.1.8:8789", client=("192.168.1.9", 50000)) as remote:
+        r_first = remote.get("/api/device/overview")
+        assert r_first.status_code == 401
+        assert agent_file.is_file()
+        generated = agent_file.read_text(encoding="utf-8").strip()
+        assert len(generated) >= 32
+        assert generated not in r_first.text
+        # 带上刚生成的 token 访问 /api/agent/pairing 依然 403（仅限本机回环）
+        assert remote.get("/api/agent/pairing", headers={"X-Study-Inbox-Agent-Token": generated}).status_code == 403
+
+    # 2) 本机回环调用 /api/agent/pairing 返回 agent_token、lan_token 和配对链接
+    pair_res = local_client.get("/api/agent/pairing")
+    assert pair_res.status_code == 200
+    assert pair_res.headers.get("cache-control") == "no-store"
+    body = pair_res.json()
+    assert body["agent_token"] == generated
+    assert body["agent_token_source"] == "file"
+    assert body["lan_mode"] is True
+    assert body["lan_token"] == lan_file.read_text(encoding="utf-8").strip()
+    assert body["lan_pair_urls"] == [f"http://192.168.1.42:8789/web/?pair={body['lan_token']}"]
+
+    # 3) 纯 Python 服务的 /api/assistant/* 返回 501 assistant_unavailable
+    for method, path in (
+        ("GET", "/api/assistant/config"),
+        ("GET", "/api/assistant/sessions"),
+        ("POST", "/api/assistant/sessions"),
+        ("POST", "/api/assistant/chat"),
+    ):
+        resp = local_client.request(method, path, json={} if method == "POST" else None)
+        assert resp.status_code == 501, (method, path, resp.status_code)
+        detail = resp.json()["detail"]
+        assert detail["code"] == "assistant_unavailable"
+        assert "桌面网关" in detail["message"]
 
 
 def test_open_for_jw_platform_is_supported(app_client, tmp_path, monkeypatch):

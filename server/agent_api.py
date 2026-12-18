@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -35,10 +37,14 @@ AGENT_BASE_PATH = '/api/agent/v1'
 TOKEN_ENV_VAR = 'STUDY_INBOX_AGENT_TOKEN'
 TOKEN_HEADER = 'X-Study-Inbox-Agent-Token'
 TOKEN_REL_PATH = '.cache/agent-token'
+LAN_TOKEN_ENV_VAR = 'STUDY_INBOX_LAN_TOKEN'
+LAN_TOKEN_REL_PATH = '.cache/lan-token'
+LAN_PAIR_COOKIE = 'coursesail_lan_pair'
 BACKUP_REL_DIR = '.cache/tmp/agent-backups'
 MAX_APPLY_BODY_BYTES = 2 * 1024 * 1024
 
 _token_file_lock = Lock()
+_lan_token_lock = Lock()
 
 
 def _is_loopback_ip(raw: str) -> bool:
@@ -102,6 +108,53 @@ def _resolve_agent_token(root: Path) -> str:
         return generated
 
 
+def resolve_lan_token(root: Path) -> str:
+    env_token = os.environ.get(LAN_TOKEN_ENV_VAR, '').strip()
+    if env_token:
+        return env_token
+    token_path = root / '.cache' / 'lan-token'
+    with _lan_token_lock:
+        if token_path.is_file():
+            existing = token_path.read_text(encoding='utf-8').strip()
+            if existing:
+                return existing
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        generated = secrets.token_urlsafe(24)
+        token_path.write_text(generated + '\n', encoding='utf-8')
+        try:
+            os.chmod(token_path, 0o600)
+        except OSError:
+            pass
+        return generated
+
+
+def lan_cookie_value(lan_token: str) -> str:
+    return hmac.new(lan_token.encode('utf-8'), b'coursesail-lan-pair-v1', hashlib.sha256).hexdigest()
+
+
+def verify_lan_token(candidate: str, root: Path) -> tuple[bool, str]:
+    expected = resolve_lan_token(root)
+    token = (candidate or '').strip()
+    if not token:
+        return False, expected
+    return secrets.compare_digest(token.encode('utf-8'), expected.encode('utf-8')), expected
+
+
+def has_valid_lan_cookie(request: Request, root: Path) -> bool:
+    cookie = (request.cookies.get(LAN_PAIR_COOKIE) or '').strip()
+    if not cookie:
+        return False
+    expected = lan_cookie_value(resolve_lan_token(root))
+    return secrets.compare_digest(cookie.encode('utf-8'), expected.encode('utf-8'))
+
+
+def is_https_request(request: Request) -> bool:
+    if request.url.scheme == 'https':
+        return True
+    proto = request.headers.get('x-forwarded-proto', '')
+    return proto.split(',', 1)[0].strip().lower() == 'https'
+
+
 def _extract_request_token(request: Request) -> str | None:
     direct = request.headers.get(TOKEN_HEADER)
     if direct is not None and direct.strip():
@@ -117,6 +170,8 @@ def _extract_request_token(request: Request) -> str | None:
 def _require_agent_write_auth(request: Request, root: Path) -> None:
     if is_loopback_request(request):
         return
+    # 首次非回环请求时即确保本地 token 文件已生成，避免首次配对时文件不存在。
+    expected = _resolve_agent_token(root)
     provided = _extract_request_token(request)
     if not provided:
         raise HTTPException(
@@ -126,7 +181,6 @@ def _require_agent_write_auth(request: Request, root: Path) -> None:
                 'message': f'非本机回环请求需要提供 {TOKEN_HEADER} 或 Authorization: Bearer <token>',
             },
         )
-    expected = _resolve_agent_token(root)
     if not secrets.compare_digest(provided.encode('utf-8'), expected.encode('utf-8')):
         raise HTTPException(
             403,
@@ -199,9 +253,10 @@ def build_manifest() -> dict:
         'description': 'Study Inbox Agent 可编辑课表与课程接口：自描述、默认预演、单事务原子提交、乐观并发控制。',
         'auth': {
             'read': {
-                'mode': 'host_middleware',
-                'token_required': False,
-                'note': 'GET 接口沿用现有 Host 中间件策略（默认仅本机，STUDY_INBOX_LAN=1 时允许私网与 Tailscale），无需额外登录。',
+                'mode': 'loopback_or_token_or_lan_cookie',
+                'loopback_exempt': True,
+                'token_required_remote': True,
+                'note': '本机回环免 token；非回环读取需要有效 Agent Token 或局域网配对 Cookie。',
             },
             'write': {
                 'loopback_exempt': True,

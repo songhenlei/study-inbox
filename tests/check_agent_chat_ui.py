@@ -443,6 +443,48 @@ def run_checks(browser):
     assert not errors, f"page errors: {errors}"
     page.close()
 
+    # 13. Pure Python mode (501 / 404 / X-Study-Inbox-Assistant: 0) hides composer & shows clear gateway notice
+    for mode, tasks_headers, assistant_status, assistant_body in (
+        ("lan-header-501", {"X-Study-Inbox-Assistant": "0"}, 501, {"detail": {"code": "assistant_unavailable", "message": "内置 Agent 仅在桌面网关可用"}}),
+        ("legacy-404", {}, 404, {"detail": "Not Found"}),
+    ):
+        py_page = browser.new_page(viewport={"width": 390, "height": 844}, timezone_id="Asia/Shanghai")
+        py_errors = []
+        py_page.on("pageerror", lambda err: py_errors.append(str(err)))
+
+        def make_py_route(hdrs, st, bd):
+            def py_route(route):
+                path = urlsplit(route.request.url).path
+                if path.startswith("/web/"):
+                    filename = path.removeprefix("/web/") or "index.html"
+                    file = WEB / filename
+                    return route.fulfill(path=file, content_type=mimetypes.guess_type(file)[0]) if file.is_file() else route.fulfill(status=404)
+                if path == "/api/events":
+                    return route.fulfill(content_type="text/event-stream", body=": ready\n\n")
+                if path == "/api/tasks":
+                    return route.fulfill(json=[], headers=hdrs)
+                if path in ("/api/timetable", "/api/schedule", "/api/adapters", "/api/grades"):
+                    return route.fulfill(json=[])
+                if path == "/api/ignore":
+                    return route.fulfill(json={"items": []})
+                if path == "/api/online-courses":
+                    return route.fulfill(json={"courses": [], "generated_at": None})
+                if path.startswith("/api/assistant/"):
+                    return route.fulfill(status=st, json=bd)
+                return route.fulfill(status=404, json={"detail": "Not Found"})
+            return py_route
+
+        py_page.route("**/*", make_py_route(tasks_headers, assistant_status, assistant_body))
+        py_page.goto(ORIGIN + "/web/", wait_until="domcontentloaded")
+        expect(py_page.locator(".ios-tab[data-tab='agent']")).to_be_visible()
+        py_page.locator(".ios-tab[data-tab='agent']").click()
+        expect(py_page.locator("#agent-unavailable")).to_be_visible()
+        expect(py_page.locator("#agent-unavailable")).to_contain_text("内置 Agent 仅在桌面网关可用")
+        expect(py_page.locator("#agent-workspace")).not_to_be_visible()
+        assert "当前会话不存在" not in py_page.locator("#agent-page").inner_text(), mode
+        assert not py_errors, f"pure python {mode} errors: {py_errors}"
+        py_page.close()
+
 
 if __name__ == "__main__":
     from playwright.sync_api import sync_playwright
@@ -453,4 +495,4 @@ if __name__ == "__main__":
             run_checks(browser)
         finally:
             browser.close()
-    print("Agent chat UI OK (12 scenario groups passed)")
+    print("Agent chat UI OK (13 scenario groups passed)")

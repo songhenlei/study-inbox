@@ -184,7 +184,7 @@ def test_store_prune_and_sync_filter_quiz_homework_while_keeping_manual_and_onli
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(srv.subprocess, "run", fake_run)
-    client = TestClient(srv.app, base_url="http://127.0.0.1:8788")
+    client = TestClient(srv.app, base_url="http://127.0.0.1:8788", client=("127.0.0.1", 50000))
     r = client.post("/api/sync/chaoxing", headers={"Origin": "http://127.0.0.1:8788"})
     assert r.status_code == 200
     assert r.json() == {"synced": 1, "platform": "chaoxing"}

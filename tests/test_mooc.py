@@ -359,7 +359,7 @@ def test_sync_mooc_api_roundtrip_and_keeps_completed_course(tmp_path, monkeypatc
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(app_module.subprocess, "run", fake_run)
-    client = TestClient(app_module.app, base_url="http://127.0.0.1:8789")
+    client = TestClient(app_module.app, base_url="http://127.0.0.1:8789", client=("127.0.0.1", 50000))
     r = client.post("/api/sync/mooc", headers={"Origin": "http://127.0.0.1:8789"})
     assert r.status_code == 200
     assert r.json() == {"synced": 1, "platform": "mooc"}

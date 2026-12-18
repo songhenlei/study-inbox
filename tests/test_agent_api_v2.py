@@ -99,8 +99,10 @@ def test_v2_manifest_and_read_endpoints_never_leak_secrets(env):
     st.replace_online_courses('chaoxing', [SAMPLE_ONLINE_COURSE])
     st.set_calendar({'start': '2026-09-07', 'end': '2027-01-10', 'weeks': 18})
 
-    # manifest 自描述且不泄露 token，不自动创建 token 文件
-    r_man = client.get('/api/agent/v2/manifest')
+    # manifest 自描述且不泄露 token，不自动创建 token 文件；非回环无 token 读返回 401
+    assert client.get('/api/agent/v2/manifest').status_code == 401
+    assert client.get('/api/agent/v2/grades').status_code == 401
+    r_man = client.get('/api/agent/v2/manifest', headers=headers)
     assert r_man.status_code == 200
     assert r_man.headers.get('cache-control') == 'no-store'
     assert TEST_TOKEN not in r_man.text
@@ -134,12 +136,12 @@ def test_v2_manifest_and_read_endpoints_never_leak_secrets(env):
         assert endpoint['path'] == man['base_path'] + route
         assert endpoint['method'] == 'GET'
         assert endpoint['writable'] is False
-        assert client.get(endpoint['path']).status_code == status
+        assert client.get(endpoint['path'], headers=headers).status_code == status
         r_post = client.post(endpoint['path'], headers=headers, json={})
         assert r_post.status_code == 405
 
     # state
-    r_state = client.get('/api/agent/v2/state')
+    r_state = client.get('/api/agent/v2/state', headers=headers)
     assert r_state.status_code == 200
     state = r_state.json()
     assert state['revision'] == st.version
@@ -154,11 +156,11 @@ def test_v2_manifest_and_read_endpoints_never_leak_secrets(env):
     assert state['term']['configured'] is False
 
     # timetable & courses
-    assert client.get('/api/agent/v2/timetable').json()['count'] == 1
-    assert client.get('/api/agent/v2/courses').json()['count'] == 1
+    assert client.get('/api/agent/v2/timetable', headers=headers).json()['count'] == 1
+    assert client.get('/api/agent/v2/courses', headers=headers).json()['count'] == 1
 
     # tasks + filters
-    r_tasks = client.get('/api/agent/v2/tasks', params={'type': 'homework', 'source': 'chaoxing', 'status': 'todo', 'course': '高等数学'})
+    r_tasks = client.get('/api/agent/v2/tasks', headers=headers, params={'type': 'homework', 'source': 'chaoxing', 'status': 'todo', 'course': '高等数学'})
     assert r_tasks.status_code == 200
     t_body = r_tasks.json()
     assert t_body['revision'] == st.version
@@ -167,22 +169,22 @@ def test_v2_manifest_and_read_endpoints_never_leak_secrets(env):
     assert t_body['tasks'][0]['ignored'] is False
 
     # settings
-    r_set = client.get('/api/agent/v2/settings')
+    r_set = client.get('/api/agent/v2/settings', headers=headers)
     assert r_set.status_code == 200
     assert r_set.json()['calendar']['weeks'] == 18
     assert r_set.json()['term']['times'] == list(DEFAULT_TERM_TIMES)
 
     # online-courses / grades / adapters 只读端点
-    r_oc = client.get('/api/agent/v2/online-courses')
+    r_oc = client.get('/api/agent/v2/online-courses', headers=headers)
     assert r_oc.status_code == 200
     assert r_oc.json()['count'] == 1
 
-    r_gr = client.get('/api/agent/v2/grades')
+    r_gr = client.get('/api/agent/v2/grades', headers=headers)
     assert r_gr.status_code == 200
     assert r_gr.json()['count'] == 1
     assert r_gr.json()['grades'][0]['score'] == '92'
 
-    r_ad = client.get('/api/agent/v2/adapters')
+    r_ad = client.get('/api/agent/v2/adapters', headers=headers)
     assert r_ad.status_code == 200
     ad_body = r_ad.json()
     assert ad_body['count'] == 5
@@ -192,9 +194,10 @@ def test_v2_manifest_and_read_endpoints_never_leak_secrets(env):
     assert 'cookies' not in r_ad.text
     assert TEST_TOKEN not in r_ad.text
 
-    # POST /tasks/parse 纯解析不落库
+    # POST /tasks/parse 纯解析不落库（非回环同样需要鉴权）
     ver_before_parse = st.version
-    r_parse = client.post('/api/agent/v2/tasks/parse', json={'text': '《离散数学》作业：完成第五章习题，2026-12-28 20:00 前提交'})
+    assert client.post('/api/agent/v2/tasks/parse', json={'text': '《离散数学》作业'}).status_code == 401
+    r_parse = client.post('/api/agent/v2/tasks/parse', headers=headers, json={'text': '《离散数学》作业：完成第五章习题，2026-12-28 20:00 前提交'})
     assert r_parse.status_code == 200
     draft = r_parse.json()['draft']
     assert draft['type'] == 'homework'
@@ -353,9 +356,9 @@ def test_tasks_full_crud_ignore_upsert_and_sync_overwrite_risk(env):
         json={'dry_run': False, 'operations': [{'op': 'task.ignore', 'id': manual_id}]},
     )
     assert r_ig.status_code == 200
-    visible_ids = [t['id'] for t in client.get('/api/agent/v2/tasks').json()['tasks']]
+    visible_ids = [t['id'] for t in client.get('/api/agent/v2/tasks', headers=headers).json()['tasks']]
     assert manual_id not in visible_ids
-    all_tasks = client.get('/api/agent/v2/tasks', params={'include_ignored': 'true'}).json()['tasks']
+    all_tasks = client.get('/api/agent/v2/tasks', headers=headers, params={'include_ignored': 'true'}).json()['tasks']
     assert any(t['id'] == manual_id and t['ignored'] is True for t in all_tasks)
 
     r_unig = client.post(
@@ -364,7 +367,7 @@ def test_tasks_full_crud_ignore_upsert_and_sync_overwrite_risk(env):
         json={'dry_run': False, 'operations': [{'op': 'task.unignore', 'id': manual_id}]},
     )
     assert r_unig.status_code == 200
-    assert manual_id in [t['id'] for t in client.get('/api/agent/v2/tasks').json()['tasks']]
+    assert manual_id in [t['id'] for t in client.get('/api/agent/v2/tasks', headers=headers).json()['tasks']]
 
     # 5) task.upsert：match 0 -> 新增、1 -> 更新、>1 -> 422 ambiguous_match
     r_up0 = client.post(
@@ -476,7 +479,7 @@ def test_timetable_v2_replace_with_manual_import_text_clear_and_ignore_restore(e
     assert r_rep_manual.json()['detail']['code'] == 'validation_error'
 
     # 2) GET /ignore 可见 timetable 指纹，并用 ignore.remove 恢复它
-    ig_data = client.get('/api/agent/v2/ignore', params={'kind': 'timetable'}).json()
+    ig_data = client.get('/api/agent/v2/ignore', headers=headers, params={'kind': 'timetable'}).json()
     assert ig_data['ignored_count'] == 1
     assert ig_data['ignored'][0]['ref'] == tt_fp
 
@@ -607,8 +610,8 @@ def test_ignore_and_deleted_course_operations(env):
         json={'dry_run': False, 'operations': [{'op': 'ignore.add', 'source': 'chaoxing', 'course': '高等数学'}]},
     )
     assert r_ig_c.status_code == 200
-    assert client.get('/api/agent/v2/tasks').json()['count'] == 0
-    assert client.get('/api/agent/v2/online-courses').json()['count'] == 0
+    assert client.get('/api/agent/v2/tasks', headers=headers).json()['count'] == 0
+    assert client.get('/api/agent/v2/online-courses', headers=headers).json()['count'] == 0
 
     # deleted.add_course 缺少 confirm: true -> 422
     r_dc_no = client.post(
@@ -632,7 +635,7 @@ def test_ignore_and_deleted_course_operations(env):
     dc_res = r_dc.json()['results'][0]
     assert dc_res['tasks_deleted'] == 1
     assert dc_res['online_courses_deleted'] == 1
-    ig_view = client.get('/api/agent/v2/ignore').json()
+    ig_view = client.get('/api/agent/v2/ignore', headers=headers).json()
     assert ig_view['ignored_count'] == 0
     assert ig_view['deleted_count'] == 1
     assert ig_view['deleted'][0]['kind'] == 'course'
@@ -661,7 +664,7 @@ def test_term_settings_http_and_v2_validation_and_calendar_isolation(env):
     st.set_calendar({'start': '2026-09-07', 'end': '2027-01-10', 'weeks': 18})
 
     # 默认未配置
-    r0 = client.get('/api/term')
+    r0 = client.get('/api/term', headers=headers)
     assert r0.status_code == 200
     t0 = r0.json()
     assert t0['configured'] is False
@@ -698,7 +701,7 @@ def test_term_settings_http_and_v2_validation_and_calendar_isolation(env):
 
     # 边界合法：最后一节 23:15 + 45 = 1440
     custom_times = [*DEFAULT_TERM_TIMES[:11], '23:15']
-    rev_sse_before = client.get('/api/revision').json()['rev']
+    rev_sse_before = client.get('/api/revision', headers=headers).json()['rev']
     r_put = client.put('/api/term', headers=headers, json={'manual': True, 'start': '2026-09-14', 'weeks': 20, 'times': custom_times, 'duration': 45})
     assert r_put.status_code == 200
     saved = r_put.json()
@@ -707,7 +710,7 @@ def test_term_settings_http_and_v2_validation_and_calendar_isolation(env):
     assert saved['start'] == '2026-09-14'
     assert saved['weeks'] == 20
     assert saved['times'] == custom_times
-    assert client.get('/api/revision').json()['rev'] == rev_sse_before + 1
+    assert client.get('/api/revision', headers=headers).json()['rev'] == rev_sse_before + 1
     # 不得覆盖 jw 同步校历
     assert st.get_calendar()['start'] == '2026-09-07'
     assert st.get_calendar()['weeks'] == 18
@@ -719,7 +722,7 @@ def test_term_settings_http_and_v2_validation_and_calendar_isolation(env):
         json={'dry_run': False, 'operations': [{'op': 'settings.use_calendar'}]},
     )
     assert r_cal.status_code == 200
-    s_view = client.get('/api/agent/v2/settings').json()
+    s_view = client.get('/api/agent/v2/settings', headers=headers).json()
     assert s_view['term']['manual'] is False
     assert s_view['term']['times'] == custom_times
     assert s_view['term']['duration'] == 45
@@ -804,7 +807,7 @@ def test_atomic_rollback_503_auth_and_readonly_boundaries(env, monkeypatch):
     headers = env['headers']
 
     ver0 = st.version
-    sse0 = client.get('/api/revision').json()['rev']
+    sse0 = client.get('/api/revision', headers=headers).json()['rev']
 
     # 1) 跨资源整批原子回滚：前两条合法，第三条 not_found -> 全部回滚
     r_fail = client.post(
@@ -826,7 +829,7 @@ def test_atomic_rollback_503_auth_and_readonly_boundaries(env, monkeypatch):
     assert st.list() == []
     assert st.get_term_settings()['configured'] is False
     assert st.version == ver0
-    assert client.get('/api/revision').json()['rev'] == sse0
+    assert client.get('/api/revision', headers=headers).json()['rev'] == sse0
     assert not (root / '.cache' / 'tmp' / 'agent-backups').exists()
 
     # 2) 鉴权：非回环缺 token -> 401，错 token -> 403，Header/Bearer -> 200，回环免 token -> 200
@@ -884,28 +887,28 @@ def test_v2_score_ignore_round_trip_and_write_protection(env):
     assert result.status_code == 200
     assert result.json()['revision'] == revision + 1
     assert result.json()['summary']['affected_resources'] == ['ignore']
-    ignored = client.get('/api/agent/v2/ignore?kind=score').json()
+    ignored = client.get('/api/agent/v2/ignore?kind=score', headers=env['headers']).json()
     assert ignored['ignored_count'] == 1
     assert ignored['deleted_count'] == 0
     row, = ignored['ignored']
     assert row == {'kind': 'score', 'ref': 'jw|示例课程', 'created_at': row['created_at']}
     assert row['created_at']
-    assert client.get('/api/agent/v2/ignore?kind=course').json()['ignored'] == []
+    assert client.get('/api/agent/v2/ignore?kind=course', headers=env['headers']).json()['ignored'] == []
 
     grades_path = '/api/agent/v2/grades'
-    grades = client.get(grades_path).json()
+    grades = client.get(grades_path, headers=env['headers']).json()
     assert grades['count'] == 2
     assert {r['course']: r['ignored'] for r in grades['grades']} == {'示例课程': True, '另一门课': False}
-    filtered = client.get(grades_path, params={'include_ignored': '0'}).json()
+    filtered = client.get(grades_path, headers=env['headers'], params={'include_ignored': '0'}).json()
     assert filtered['count'] == 1
     assert filtered['grades'][0]['course'] == '另一门课'
-    assert client.get('/api/grades?include_ignored=1').json() == grades['grades']
+    assert client.get('/api/grades?include_ignored=1', headers=env['headers']).json() == grades['grades']
 
     remove = {'op': 'ignore.remove', 'kind': 'score', 'ref': 'jw|示例课程'}
     assert client.post(path, headers=env['headers'],
                        json={'dry_run': False, 'operations': [remove]}).status_code == 200
-    assert client.get('/api/agent/v2/ignore?kind=score').json()['ignored'] == []
-    assert all(row['ignored'] is False for row in client.get(grades_path).json()['grades'])
+    assert client.get('/api/agent/v2/ignore?kind=score', headers=env['headers']).json()['ignored'] == []
+    assert all(row['ignored'] is False for row in client.get(grades_path, headers=env['headers']).json()['grades'])
     assert st.list_scores() == original
 
 
@@ -924,33 +927,33 @@ def test_v2_score_ignore_rejects_invalid_refs(env, op):
 
 
 def test_v2_innovation_credits_matches_pc_snapshot(env, monkeypatch):
-    client, st = env['client'], env['store']
+    client, st, headers = env['client'], env['store'], env['headers']
     path = '/api/agent/v2/innovation-credits'
     monkeypatch.setattr(env['srv'], 'sync_state', {})
-    assert client.get(path).json() == {
+    assert client.get(path, headers=headers).json() == {
         'revision': st.version, 'source': 'jw', 'items': [], 'fetched_at': None, 'status': 'idle',
     }
     item = {'category': '示例类别', 'required': '2', 'earned': '1', 'returned': '0'}
     stamp = '2026-12-17T12:00:00'
     st.replace_innovation('jw', [item], complete=True, fetched_at=stamp)
     monkeypatch.setitem(env['srv'].sync_state, 'jw', {'state': 'needs_vpn'})
-    response = client.get(path)
+    response = client.get(path, headers=headers)
     assert response.status_code == 200
     assert response.headers['cache-control'] == 'no-store'
     assert response.json() == {
         'revision': st.version, 'source': 'jw', 'items': [item], 'fetched_at': stamp, 'status': 'needs_vpn',
     }
-    assert response.json() == {**client.get('/api/innovation-credits').json(), 'revision': st.version}
+    assert response.json() == {**client.get('/api/innovation-credits', headers=headers).json(), 'revision': st.version}
 
 
 def test_v2_schedule_ics_matches_pc_export_and_errors(env, monkeypatch):
-    client, st = env['client'], env['store']
+    client, st, headers = env['client'], env['store'], env['headers']
     path = '/api/agent/v2/schedule.ics'
     pc_path = '/api/export/schedule.ics'
     assert client.get(path, headers={'Host': 'example.invalid'}).status_code == 400
-    response = client.get(path)
+    response = client.get(path, headers=headers)
     assert response.status_code == 409
-    assert response.json() == client.get(pc_path).json() == {'detail': '请先在学期设置里填写开学第一周周一'}
+    assert response.json() == client.get(pc_path, headers=headers).json() == {'detail': '请先在学期设置里填写开学第一周周一'}
 
     st.set_term_settings({'manual': True, 'start': '2026-09-07', 'weeks': 16})
     st.replace_timetable([SAMPLE_JW_TT], source='jw')
@@ -958,7 +961,7 @@ def test_v2_schedule_ics_matches_pc_export_and_errors(env, monkeypatch):
                               'start_at': '2026-09-09T08:30:00', 'end_at': '2026-09-09T09:15:00'})
     st.upsert({'id': 'fixed', 'source': 'jw', 'type': 'exam', 'title': '示例考试',
                'start_at': '2026-09-10T09:00:00'})
-    response = client.get(path)
+    response = client.get(path, headers=headers)
     assert response.status_code == 200
     assert response.headers['content-type'] == 'text/calendar; charset=utf-8'
     assert response.headers['content-disposition'] == 'attachment; filename="study-inbox-schedule.ics"'
@@ -968,15 +971,15 @@ def test_v2_schedule_ics_matches_pc_export_and_errors(env, monkeypatch):
     for line in ('SUMMARY:线性代数', 'SUMMARY:示例日程', 'SUMMARY:示例考试', 'DESCRIPTION:带资料'):
         assert line in response.text.splitlines()
     assert [line for line in response.text.splitlines() if not line.startswith('DTSTAMP:')] == [
-        line for line in client.get(pc_path).text.splitlines() if not line.startswith('DTSTAMP:')
+        line for line in client.get(pc_path, headers=headers).text.splitlines() if not line.startswith('DTSTAMP:')
     ]
 
     monkeypatch.setattr(st, 'get_term_with_calendar', lambda: {
         'manual': True, 'start': '2026-09-07', 'times': [], 'duration': 45,
     })
-    response = client.get(path)
+    response = client.get(path, headers=headers)
     assert response.status_code == 409
-    assert response.json() == client.get(pc_path).json() == {
+    assert response.json() == client.get(pc_path, headers=headers).json() == {
         'detail': '请先在学期设置里填写有效的上课时间和节次时长',
     }
 
