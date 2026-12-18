@@ -7,9 +7,7 @@ extension KeyedDecodingContainer {
         if let str = try? decode(String.self, forKey: key) { return str }
         if let intVal = try? decode(Int.self, forKey: key) { return String(intVal) }
         if let doubleVal = try? decode(Double.self, forKey: key), doubleVal.isFinite {
-            if doubleVal.rounded() == doubleVal {
-                return String(Int(doubleVal))
-            }
+            if let integer = Int(exactly: doubleVal) { return String(integer) }
             return String(doubleVal)
         }
         return nil
@@ -466,6 +464,8 @@ struct OnlineCourse: Codable, Identifiable, Equatable {
 
     var id: String { "\(source):\(course_id)" }
 
+    var completed: Bool { items_total > 0 && items_done >= items_total && next == nil }
+
     var progressRatio: Double {
         guard items_total > 0 else { return 0 }
         return min(1, max(0, Double(items_done) / Double(items_total)))
@@ -732,6 +732,22 @@ enum TermScheduleLogic {
         return weeks.filter { (1...53).contains($0) }.min() ?? current
     }
 
+    // The grid gives short events a minimum tap target. Keep that padding out of the time labels.
+    static func dayColumns(_ blocks: [ScheduleBlock], minimumMinutes: Int) -> [[ScheduleBlock]] {
+        var columns: [[ScheduleBlock]] = []
+        for block in blocks.sorted(by: { $0.startMinutes < $1.startMinutes }) {
+            if let index = columns.firstIndex(where: { column in
+                guard let last = column.last else { return true }
+                return max(last.endMinutes, last.startMinutes + minimumMinutes) <= block.startMinutes
+            }) {
+                columns[index].append(block)
+            } else {
+                columns.append([block])
+            }
+        }
+        return columns
+    }
+
     static func blocks(
         forWeek week: Int,
         term: ResolvedTerm,
@@ -751,8 +767,7 @@ enum TermScheduleLogic {
             guard (1...7).contains(row.day),
                   let range = periodTimeRange(start: row.start, end: row.end, term: term) else { continue }
             let primaryWeeks = row.week_numbers ?? parseWeeks(row.weeks)
-            var matchedTeacher = row.teacher
-            var matchedNote = row.note
+            var displayRow = row
             var matched = primaryWeeks.contains(week)
 
             if !matched, let alternates = row.alternates {
@@ -760,20 +775,20 @@ enum TermScheduleLogic {
                     let altWeeks = alt.week_numbers ?? alt.weeks.map(parseWeeks) ?? []
                     if altWeeks.contains(week) {
                         matched = true
-                        if let t = alt.teacher, !t.isEmpty { matchedTeacher = t }
-                        if alt.note != nil { matchedNote = alt.note }
+                        displayRow.weeks = alt.weeks ?? altWeeks.map { String($0) }.joined(separator: "、")
+                        displayRow.week_numbers = altWeeks
+                        displayRow.teacher = alt.teacher
+                        displayRow.note = alt.note
                         break
                     }
                 }
             }
             guard matched else { continue }
-            let subtitleParts = [row.room, matchedTeacher].compactMap { value -> String? in
+            let subtitleParts = [row.room, displayRow.teacher].compactMap { value -> String? in
                 guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return nil }
                 return v
             }
-            let cleanNote = matchedNote?.trimmingCharacters(in: .whitespacesAndNewlines)
-            var displayRow = row
-            displayRow.teacher = matchedTeacher
+            let cleanNote = displayRow.note?.trimmingCharacters(in: .whitespacesAndNewlines)
             displayRow.note = cleanNote?.isEmpty == true ? nil : cleanNote
             result.append(ScheduleBlock(
                 id: "course-\(row.id)-w\(week)",
@@ -809,7 +824,7 @@ enum TermScheduleLogic {
                 let segStart = max(startDate, dayStart)
                 let segEnd = min(endDate, dayEnd)
                 let sMin = Int(segStart.timeIntervalSince(dayStart) / 60)
-                let eMin = max(sMin + 15, Int(segEnd.timeIntervalSince(dayStart) / 60))
+                let eMin = Int(segEnd.timeIntervalSince(dayStart) / 60)
                 result.append(ScheduleBlock(
                     id: "schedule-\(event.id)-d\(idx + 1)",
                     kind: .schedule,
@@ -846,7 +861,7 @@ enum TermScheduleLogic {
                 let segStart = max(startDate, dayStart)
                 let segEnd = min(endDate, dayEnd)
                 let sMin = Int(segStart.timeIntervalSince(dayStart) / 60)
-                let eMin = max(sMin + 30, Int(segEnd.timeIntervalSince(dayStart) / 60))
+                let eMin = Int(segEnd.timeIntervalSince(dayStart) / 60)
                 result.append(ScheduleBlock(
                     id: "exam-\(exam.id)-d\(idx + 1)",
                     kind: .exam,

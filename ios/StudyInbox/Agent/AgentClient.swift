@@ -12,6 +12,10 @@ struct AgentChatMessage: Codable, Identifiable, Equatable {
         self.content = content
         self.createdAt = createdAt
     }
+
+    func redacted(secrets: [String]) -> AgentChatMessage {
+        AgentChatMessage(id: id, role: role, content: AgentConfigValidator.redact(content, secrets: secrets), createdAt: createdAt)
+    }
 }
 
 enum AgentError: LocalizedError, Equatable {
@@ -285,6 +289,7 @@ final class AgentClient {
         config: AgentConfig,
         apiKey: String,
         context: AgentToolContext,
+        redacting additionalSecrets: [String] = [],
         now: Date = Date()
     ) async throws -> AgentTurnResult {
         guard config.isConfigured, !apiKey.isEmpty else {
@@ -294,7 +299,7 @@ final class AgentClient {
             throw AgentError.invalidEndpoint
         }
 
-        let secrets = [apiKey]
+        let secrets = [apiKey] + additionalSecrets.filter { $0 != apiKey }
         let today = TermScheduleLogic.dateOnlyFormatter().string(from: now)
         let nowClock = TaskRules.clock(now)
         var messages: [JSONValue] = [
@@ -318,6 +323,7 @@ final class AgentClient {
         var proposedPlan: PendingTaskPlan? = nil
 
         for round in 0...Self.maxRounds {
+            try Task.checkCancellation()
             let allowTools = round < Self.maxRounds
             let body = Self.buildRequestBody(
                 model: config.model,
@@ -333,6 +339,7 @@ final class AgentClient {
             request.httpBody = try JSONEncoder().encode(JSONValue.object(body))
 
             let (data, http) = try await transport.send(request)
+            try Task.checkCancellation()
             if let httpErr = Self.mapHTTPStatus(http.statusCode) {
                 throw httpErr
             }
@@ -359,6 +366,7 @@ final class AgentClient {
             var normalizedCalls: [JSONValue] = []
             var toolMessages: [JSONValue] = []
             for call in parsed.toolCalls {
+                if call.name == "propose_task_ops" { proposedPlan = nil }
                 let decodedArgs = try? JSONDecoder().decode(JSONValue.self, from: Data(call.arguments.utf8))
                 let toolResult: JSONValue
                 let safeArgsString: String
@@ -371,6 +379,7 @@ final class AgentClient {
                         context: context,
                         now: now,
                         nowClock: nowClock,
+                        secrets: secrets,
                         proposedPlan: &proposedPlan
                     )
                 } else {
@@ -415,6 +424,7 @@ final class AgentClient {
         context: AgentToolContext,
         now: Date,
         nowClock: String,
+        secrets: [String],
         proposedPlan: inout PendingTaskPlan?
     ) -> JSONValue {
         switch name {
@@ -536,13 +546,20 @@ final class AgentClient {
             }
             do {
                 let dry = try AgentTaskOps.dryRun(operations: ops, on: context.taskState, now: nowClock)
+                guard dry.items.allSatisfy({ item in
+                    AgentConfigValidator.redact(item.label, secrets: secrets) == item.label &&
+                    AgentConfigValidator.redact(item.detail, secrets: secrets) == item.detail
+                }) else {
+                    return .object(["ok": .bool(false), "error": .string("预览含有凭据，已取消")])
+                }
                 let plan = PendingTaskPlan(
                     id: UUID().uuidString,
                     createdAt: now,
                     summary: dry.summary,
                     items: dry.items,
                     operations: ops,
-                    syncOverwriteRisk: dry.syncOverwriteRisk
+                    syncOverwriteRisk: dry.syncOverwriteRisk,
+                    targets: AgentTaskOps.targets(for: ops, in: context.taskState)
                 )
                 proposedPlan = plan
                 return .object([

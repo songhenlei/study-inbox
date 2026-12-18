@@ -65,7 +65,7 @@ enum Platform: String, CaseIterable, Identifiable {
                 (host == "www.yiban.cn" && path != "/login" && !path.hasPrefix("/login/") ||
                  host == "www.yooc.me" && (path.hasPrefix("/group/") || path.hasPrefix("/dashboard")))
         case .jw: return host == "jwglxt.zstu.edu.cn" && path == "/jwglxt/xtgl/index_initMenu.html"
-        case .yuketang: return hasSession(cookies) || path.hasPrefix("/v2/web/index")
+        case .yuketang: return hasSession(cookies) || path == "/v2/web/index" || path.hasPrefix("/v2/web/index/")
         case .chaoxing: return host != "passport2.chaoxing.com" && (hasSession(cookies) || path.hasPrefix("/base"))
         case .mooc: return hasSession(cookies)
         }

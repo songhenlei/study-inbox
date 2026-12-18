@@ -6,6 +6,7 @@ struct SettingsView: View {
     @ObservedObject var agent: AgentModel
     @State private var login: Platform?
     @State private var clear: Platform?
+    @State private var reopenLogin = false
     @State private var loginError = false
     @State private var showingConfig = false
     @State private var showingWeb = false
@@ -68,11 +69,13 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showingConfig) { AgentSettingsSheet(agent: agent) }
         .fullScreenCover(isPresented: $showingWeb) { PCWebView() }
-        .confirmationDialog("清除平台登录？", isPresented: Binding(
+        .confirmationDialog(reopenLogin ? "清除旧登录并重新登录？" : "清除平台登录？", isPresented: Binding(
             get: { clear != nil }, set: { if !$0 { clear = nil } }
         ), titleVisibility: .visible, presenting: clear) { platform in
-            Button("清除\(platform.label)登录", role: .destructive) {
-                Task { await model.clear(platform) }
+            Button(reopenLogin ? "清除并重新登录\(platform.label)" : "清除\(platform.label)登录", role: .destructive) {
+                Task {
+                    if await model.clear(platform), reopenLogin { login = platform }
+                }
             }
         }
     }
@@ -86,7 +89,7 @@ struct SettingsView: View {
     private var platforms: some View {
         StudySection("平台") {
             HStack(spacing: 10) {
-                Text("登录后会自动同步作业、考试和成绩")
+                Text("登录后自动同步任务，查看成绩需连接电脑")
                     .font(.footnote)
                     .foregroundStyle(StudyStyle.secondary)
                     .lineLimit(2)
@@ -118,15 +121,26 @@ struct SettingsView: View {
                         .frame(width: 7, height: 7)
                     Text(status).font(.caption).foregroundStyle(StudyStyle.secondary)
                 }
+                if let issue {
+                    Text(issue).font(.caption).foregroundStyle(StudyStyle.ink)
+                }
             }
             Spacer(minLength: 0)
             Button(loggedIn ? "重新登录" : "登录") {
                 loginError = false
-                login = platform
+                if loggedIn && platform == .yuketang {
+                    reopenLogin = true
+                    clear = platform
+                } else {
+                    login = platform
+                }
             }
             .buttonStyle(StudyButtonStyle())
             Menu {
-                Button("清除登录", role: .destructive) { clear = platform }
+                Button("清除登录", role: .destructive) {
+                    reopenLogin = false
+                    clear = platform
+                }
             } label: {
                 Image(systemName: "ellipsis").frame(width: 30, height: 36)
             }
@@ -168,7 +182,7 @@ struct SettingsView: View {
                 Text(connectionResult)
                     .font(.footnote)
                     .foregroundStyle(StudyStyle.secondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             Button { showingWeb = true } label: {

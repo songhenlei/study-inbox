@@ -131,6 +131,12 @@ struct AgentPreviewItem: Codable, Identifiable, Equatable {
     let syncOverwriteRisk: Bool
 }
 
+struct AgentPlanTarget: Equatable {
+    let task: StudyTask?
+    let ignored: Bool
+    let deleted: Bool
+}
+
 struct PendingTaskPlan: Identifiable, Equatable {
     let id: String
     let createdAt: Date
@@ -138,6 +144,7 @@ struct PendingTaskPlan: Identifiable, Equatable {
     let items: [AgentPreviewItem]
     let operations: [JSONValue]
     let syncOverwriteRisk: Bool
+    var targets: [String: AgentPlanTarget] = [:]
 }
 
 struct AgentDryRunResult {
@@ -168,7 +175,6 @@ enum AgentTaskOps {
         }
         var simulated = state
         var previewItems: [AgentPreviewItem] = []
-        var anyOverwriteRisk = false
 
         for (index, rawOp) in operations.enumerated() {
             guard let obj = rawOp.objectValue, let opName = obj["op"]?.stringValue else {
@@ -185,7 +191,6 @@ enum AgentTaskOps {
 
             case "task.update":
                 let item = try applyUpdate(obj, index: index, state: &simulated, now: now)
-                if item.syncOverwriteRisk { anyOverwriteRisk = true }
                 previewItems.append(item)
 
             case "task.delete":
@@ -210,8 +215,21 @@ enum AgentTaskOps {
             nextState: simulated,
             summary: summary,
             items: previewItems,
-            syncOverwriteRisk: anyOverwriteRisk
+            syncOverwriteRisk: previewItems.contains(where: \.syncOverwriteRisk)
         )
+    }
+
+    static func targets(for operations: [JSONValue], in state: TaskState) -> [String: AgentPlanTarget] {
+        var targets: [String: AgentPlanTarget] = [:]
+        for operation in operations {
+            guard let id = operation["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
+            var task = state.tasks[id]
+            // A refresh of identical content can change just these timestamps.
+            task?.last_synced_at = nil
+            task?.updated_at = nil
+            targets[id] = AgentPlanTarget(task: task, ignored: state.ignored[id] != nil, deleted: state.deleted[id] != nil)
+        }
+        return targets
     }
 
     static func commit(
@@ -220,6 +238,9 @@ enum AgentTaskOps {
         currentState: TaskState,
         now: String = TaskRules.clock()
     ) throws -> TaskState {
+        guard plan.targets.isEmpty || plan.targets == targets(for: plan.operations, in: currentState) else {
+            throw AgentOpError(code: "conflict", message: "任务在预览后已变更，请重新生成预览", index: nil)
+        }
         let result = try dryRun(operations: plan.operations, on: currentState, now: now)
         try store.save(result.nextState)
         return result.nextState
@@ -278,7 +299,8 @@ enum AgentTaskOps {
         task.confirmed_at = status == "done" ? now : nil
         state.tasks[task.id] = task
 
-        let detailParts = [typeLabel(type), course, dueAt ?? dueHint].compactMap { $0 }
+        let detailParts = [statusLabel(status), course, startAt.map { "开始 " + $0 },
+                           (dueAt ?? dueHint).map { "截止 " + $0 }, url].compactMap { $0 }
         return AgentPreviewItem(
             id: "\(index)-add-\(task.id)",
             op: "task.add",
@@ -313,6 +335,8 @@ enum AgentTaskOps {
 
         var changedDescriptions: [String] = []
         let oldStatus = current.status
+        let oldTitle = current.title
+        let wasShared = current.shared
 
         if fields.keys.contains("title") {
             current.title = try requiredText(fields["title"], label: "标题", maxLen: 200, index: index)
@@ -348,10 +372,21 @@ enum AgentTaskOps {
         }
         if fields.keys.contains("url") {
             current.url = try optionalHTTPURL(fields["url"], index: index)
-            changedDescriptions.append("链接已更新")
+            changedDescriptions.append("链接→\(current.url ?? "无")")
         }
         if fields.keys.contains("url_kind") {
             current.url_kind = try requiredEnum(fields["url_kind"], label: "链接类型", allowed: allowedURLKinds, index: index)
+            changedDescriptions.append("链接类型→\(current.url_kind ?? "none")")
+        }
+
+        // The PC validates every ID against source/native_id or the title/course/type hash.
+        if Platform(rawValue: current.source) != nil {
+            guard current.shared == wasShared else {
+                throw AgentOpError(code: "validation_error", message: "平台网课和可同步任务不能相互转换", index: index)
+            }
+            if current.shared && TaskIdentity.make(current.source, current.native_id, current.title, current.course, current.type) != id {
+                throw AgentOpError(code: "validation_error", message: "修改后任务编号与平台数据不符，无法同步", index: index)
+            }
         }
 
         current.updated_at = now
@@ -368,7 +403,7 @@ enum AgentTaskOps {
         return AgentPreviewItem(
             id: "\(index)-update-\(id)",
             op: "task.update",
-            label: "更新任务：\(current.title)",
+            label: "更新任务：\(oldTitle)",
             detail: changedDescriptions.joined(separator: "，") + (risk ? "（非手动任务，下次平台同步可能覆盖部分字段）" : ""),
             syncOverwriteRisk: risk
         )
@@ -390,7 +425,7 @@ enum AgentTaskOps {
             op: "task.delete",
             label: "永久删除：\(target.title)",
             detail: "删除并永久屏蔽（ID: \(id)）",
-            syncOverwriteRisk: false
+            syncOverwriteRisk: enqueue && target.shared
         )
     }
 
@@ -413,7 +448,7 @@ enum AgentTaskOps {
             op: "task.ignore",
             label: "忽略任务：\(target.title)",
             detail: "移入「已忽略」",
-            syncOverwriteRisk: false
+            syncOverwriteRisk: enqueue && target.shared
         )
     }
 
@@ -435,7 +470,7 @@ enum AgentTaskOps {
                     op: "task.unignore",
                     label: "恢复忽略：\(id)",
                     detail: "从「已忽略」移除",
-                    syncOverwriteRisk: false
+                    syncOverwriteRisk: enqueue
                 )
             }
             throw AgentOpError(code: "not_found", message: "未找到任务 ID：\(id)", index: index)
@@ -447,7 +482,7 @@ enum AgentTaskOps {
             op: "task.unignore",
             label: "恢复任务：\(target.title)",
             detail: "移回学习",
-            syncOverwriteRisk: false
+            syncOverwriteRisk: enqueue && target.shared
         )
     }
 
@@ -528,7 +563,7 @@ enum AgentTaskOps {
         if trimmed.isEmpty { return nil }
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              let host = url.host, !host.isEmpty else {
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else {
             throw AgentOpError(code: "validation_error", message: "url 仅允许 http/https 地址", index: index)
         }
         return trimmed
@@ -569,7 +604,8 @@ final class PendingPlanStore {
             summary: plan.summary,
             items: plan.items,
             operations: plan.operations,
-            syncOverwriteRisk: plan.syncOverwriteRisk
+            syncOverwriteRisk: plan.syncOverwriteRisk,
+            targets: plan.targets
         )
         queue.append(stamped)
         return stamped

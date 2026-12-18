@@ -51,7 +51,9 @@ enum SavedCookies {
     }
 
     static func save(_ cookies: [HTTPCookie], for platform: Platform) -> Bool {
-        let scoped = cookies.filter { platform.owns(host: $0.domain) }
+        let scoped = cookies.filter {
+            platform.owns(host: $0.domain) && ($0.expiresDate.map { $0 > Date() } ?? true)
+        }
         guard let data = try? JSONEncoder().encode(scoped.map(Cookie.init)) else { return false }
         let key = query(platform)
         let changes = [kSecValueData as String: data]

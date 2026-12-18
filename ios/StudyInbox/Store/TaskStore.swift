@@ -15,8 +15,16 @@ struct TaskState {
 
     mutating func ingest(_ items: [StudyTask], at date: Date = Date()) {
         let now = TaskRules.clock(date)
+        let localStatus = Set(pending.compactMap { $0.1.wire.op == "status" ? $0.1.wire.id : nil })
         for task in items where deleted[task.id] == nil && !TaskRules.quiz(task) {
-            tasks[task.id] = TaskRules.merge(tasks[task.id], task, now: now)
+            let old = tasks[task.id]
+            var merged = TaskRules.merge(old, task, now: now)
+            // An explicit reopen must survive a stale platform snapshot, even if the PC is offline.
+            if localStatus.contains(task.id), let old {
+                merged.status = old.status
+                merged.confirmed_at = old.confirmed_at
+            }
+            tasks[task.id] = merged
         }
         let outstanding = Set(pending.map { $0.1.wire.id })
         tasks = tasks.filter { key, task in
@@ -65,6 +73,7 @@ struct TaskState {
         for (_, pendingOp) in pending where pendingOp.platform == platform {
             let wire = pendingOp.wire
             if let task = tasks[wire.id] ?? previous[wire.id], deleted[wire.id] == nil {
+                if tasks[wire.id] == nil { tasks[wire.id] = task }
                 edit(task, operation: wire, enqueue: false)
             }
         }

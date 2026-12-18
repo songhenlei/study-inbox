@@ -51,7 +51,8 @@ struct OnlineCoursesView: View {
             }
 
             ProgressView(value: course.progressRatio)
-                .tint(course.next == nil ? StudyStyle.green : StudyStyle.blue)
+                .tint(course.completed ? StudyStyle.green : StudyStyle.blue)
+                .accessibilityLabel("\(course.name)学习进度")
 
             HStack {
                 Text("已完成 \(course.items_done)/\(course.items_total)（\(course.progressPercent)%）")
@@ -77,10 +78,14 @@ struct OnlineCoursesView: View {
                         .font(.footnote)
                         .lineLimit(2)
                 }
-            } else {
+            } else if course.completed {
                 Label("全部视频与章节测验已完成", systemImage: "checkmark.circle.fill")
                     .font(.footnote)
                     .foregroundStyle(.green)
+            } else {
+                Text("暂无下一项学习内容，请到原平台查看")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
 
             HStack {

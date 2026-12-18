@@ -36,8 +36,7 @@ struct ScheduleView: View {
     @State private var alertMessage: String?
 
     private let dayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-    private let startHour = 8
-    private let endHour = 22
+    private let endHour = 24
     private let hourHeight: CGFloat = 56
     private let columnWidth: CGFloat = 128
 
@@ -50,7 +49,11 @@ struct ScheduleView: View {
     }
 
     private var currentWeekNumber: Int {
-        max(1, TermScheduleLogic.currentWeek(for: Date(), term: term))
+        TermScheduleLogic.currentWeek(for: Date(), term: term)
+    }
+
+    private var weekTitle: String {
+        selectedWeek < 1 ? "开学前 \(1 - selectedWeek) 周" : "第 \(selectedWeek) 周"
     }
 
     private var weekDates: [Date] {
@@ -131,14 +134,14 @@ struct ScheduleView: View {
             Button("选择 PDF") { choosingPDF = true }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将替换上次导入的课程，保留自建日程。请选择不超过 10 MB 的教务 PDF。")
+            Text("将替换上次导入的课程，保留自建日程。请选择教务 PDF，整个上传请求不能超过 10 MB。")
         }
         .fileImporter(isPresented: $choosingPDF, allowedContentTypes: [.pdf]) { (result: Result<URL, Error>) in
             switch result {
             case let .success(url):
                 Task { await importPDF(url) }
             case let .failure(error):
-                if (error as? CocoaError)?.code != .userCancelled {
+                if (error as? CocoaError)?.code != .userCancelled && (error as? URLError)?.code != .cancelled {
                     alertMessage = PCClientError.unreadablePDF.errorDescription
                 }
             }
@@ -160,8 +163,8 @@ struct ScheduleView: View {
             case .createSchedule:
                 ScheduleEditorSheet(
                     event: nil,
-                    defaultDate: weekDates.first ?? Date(),
-                    isOffline: overview.isOfflineCache || !hasPCAddress,
+                    defaultDate: selectedWeek == currentWeekNumber ? Date() : (weekDates.first ?? Date()),
+                    isOffline: overview.isOffline || !hasPCAddress,
                     onSave: { input in
                         await overview.createSchedule(input, address: address, token: token)
                     },
@@ -171,7 +174,7 @@ struct ScheduleView: View {
                 ScheduleEditorSheet(
                     event: existing,
                     defaultDate: weekDates.first ?? Date(),
-                    isOffline: overview.isOfflineCache || !hasPCAddress,
+                    isOffline: overview.isOffline || !hasPCAddress,
                     onSave: { input in
                         await overview.updateSchedule(id: existing.id, input, address: address, token: token)
                     },
@@ -197,15 +200,16 @@ struct ScheduleView: View {
     private var weekHeader: some View {
         HStack(spacing: 10) {
             Button {
-                selectedWeek = max(1, selectedWeek - 1)
+                selectedWeek -= 1
             } label: {
                 Image(systemName: "chevron.left")
                     .padding(6)
             }
-            .disabled(selectedWeek <= 1)
+            .accessibilityLabel("上一周")
+            .disabled(selectedWeek <= min(1, currentWeekNumber))
 
             VStack(spacing: 2) {
-                Text("第 \(selectedWeek) 周")
+                Text(weekTitle)
                     .font(.headline)
                 if let first = weekDates.first, let last = weekDates.last {
                     Text("\(shortDate(first)) – \(shortDate(last))")
@@ -224,12 +228,13 @@ struct ScheduleView: View {
             }
 
             Button {
-                selectedWeek = min(53, selectedWeek + 1)
+                selectedWeek += 1
             } label: {
                 Image(systemName: "chevron.right")
                     .padding(6)
             }
-            .disabled(selectedWeek >= 53)
+            .accessibilityLabel("下一周")
+            .disabled(selectedWeek >= max(53, currentWeekNumber))
         }
     }
 
@@ -247,7 +252,7 @@ struct ScheduleView: View {
             }
         } else if weekBlocks.isEmpty {
             ContentUnavailableView {
-                Label("第 \(selectedWeek) 周暂无安排", systemImage: "calendar.badge.clock")
+                Label("\(weekTitle)暂无安排", systemImage: "calendar.badge.clock")
             } description: {
                 Text("可以切换周次、导入日程表或新建日程。")
             }
@@ -258,15 +263,16 @@ struct ScheduleView: View {
 
     private func weekGrid(_ weekBlocks: [ScheduleBlock]) -> some View {
         let dates = weekDates
+        let startHour = min(6, (weekBlocks.map(\.startMinutes).min() ?? 360) / 60)
         let totalHours = endHour - startHour
-        let totalHeight = CGFloat(totalHours) * hourHeight
+        let totalHeight = CGFloat(totalHours) * hourHeight + 44
         let todayKey = TermScheduleLogic.dateOnlyFormatter().string(from: Date())
 
         return ScrollViewReader { proxy in
             HStack(alignment: .top, spacing: 0) {
                 // Left time axis
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: 44)
+                    Color.clear.frame(width: 46, height: 44)
                     ZStack(alignment: .topLeading) {
                         Color.clear.frame(width: 46, height: totalHeight)
                         ForEach(startHour..<endHour, id: \.self) { hour in
@@ -287,6 +293,8 @@ struct ScheduleView: View {
                             let date = index < dates.count ? dates[index] : Date()
                             let isToday = TermScheduleLogic.dateOnlyFormatter().string(from: date) == todayKey
                             let dayBlocks = weekBlocks.filter { $0.dayIndex == dayNum }
+                            let columns = TermScheduleLogic.dayColumns(dayBlocks, minimumMinutes: minimumBlockMinutes)
+                            let width = columnWidth * CGFloat(max(1, columns.count))
 
                             VStack(spacing: 0) {
                                 // Day header
@@ -298,7 +306,7 @@ struct ScheduleView: View {
                                         .font(.caption2)
                                         .foregroundStyle(isToday ? Color.accentColor : .secondary)
                                 }
-                                .frame(width: columnWidth, height: 44)
+                                .frame(width: width, height: 44)
                                 .background(isToday ? Color.accentColor.opacity(0.1) : Color(uiColor: .secondarySystemGroupedBackground))
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
 
@@ -308,16 +316,19 @@ struct ScheduleView: View {
                                     ForEach(0..<totalHours, id: \.self) { idx in
                                         Rectangle()
                                             .fill(StudyStyle.separator)
-                                            .frame(width: columnWidth, height: 0.5)
+                                            .frame(width: width, height: 0.5)
                                             .offset(y: CGFloat(idx) * hourHeight)
                                     }
 
-                                    ForEach(dayBlocks) { block in
-                                        blockView(block)
-                                            .offset(y: blockTopOffset(block))
+                                    ForEach(columns.indices, id: \.self) { column in
+                                        ForEach(columns[column]) { block in
+                                            blockView(block)
+                                                .offset(x: columnWidth * CGFloat(column),
+                                                        y: CGFloat(block.startMinutes - startHour * 60) / 60 * hourHeight)
+                                        }
                                     }
                                 }
-                                .frame(width: columnWidth, height: totalHeight, alignment: .topLeading)
+                                .frame(width: width, height: totalHeight, alignment: .topLeading)
                                 .clipped()
                             }
                             .id("weekday-\(dayNum)")
@@ -336,18 +347,10 @@ struct ScheduleView: View {
         }
     }
 
-    private func blockTopOffset(_ block: ScheduleBlock) -> CGFloat {
-        let originMinutes = startHour * 60
-        let clampedStart = max(originMinutes, min(endHour * 60 - 20, block.startMinutes))
-        return CGFloat(clampedStart - originMinutes) / 60.0 * hourHeight
-    }
+    private var minimumBlockMinutes: Int { Int((CGFloat(44 * 60) / hourHeight).rounded(.up)) }
 
     private func blockHeight(_ block: ScheduleBlock) -> CGFloat {
-        let originMinutes = startHour * 60
-        let maxMinutes = endHour * 60
-        let clampedStart = max(originMinutes, min(maxMinutes - 20, block.startMinutes))
-        let clampedEnd = max(clampedStart + 25, min(maxMinutes, block.endMinutes))
-        let raw = CGFloat(clampedEnd - clampedStart) / 60.0 * hourHeight
+        let raw = CGFloat(block.endMinutes - block.startMinutes) / 60.0 * hourHeight
         return max(44, raw - 2)
     }
 
@@ -378,6 +381,11 @@ struct ScheduleView: View {
                     .lineLimit(2)
                     .truncationMode(.tail)
 
+                Text(block.timeLabel)
+                    .font(.caption2.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
                 if let subtitle = block.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.caption2)
@@ -388,7 +396,7 @@ struct ScheduleView: View {
 
                 if let note = block.note, !note.isEmpty {
                     Text(note)
-                        .font(.system(size: 10))
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .truncationMode(.tail)
@@ -407,6 +415,7 @@ struct ScheduleView: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel([block.title, block.timeLabel, block.subtitle, block.note].compactMap { $0 }.joined(separator: "，"))
         .padding(.horizontal, 2)
     }
 
@@ -433,14 +442,23 @@ struct ScheduleView: View {
             let rows = overview.overview?.timetable ?? []
             let imported = rows.filter { $0.source == "import" }
             if count > 0 {
+                let visible = (imported.isEmpty ? rows : imported).filter {
+                    (1...7).contains($0.day) && TermScheduleLogic.periodTimeRange(start: $0.start, end: $0.end, term: term) != nil
+                }
                 selectedWeek = TermScheduleLogic.weekAfterImport(
-                    imported.isEmpty ? rows : imported, selected: selectedWeek, current: currentWeekNumber
+                    visible, selected: selectedWeek, current: currentWeekNumber
                 )
                 importFocusDay = blocks.first(where: {
                     $0.kind == .course && (imported.isEmpty || $0.courseRow?.source == "import")
                 })?.dayIndex
+                if importFocusDay == nil {
+                    alertMessage = "\(success)。当前无法显示课程，请在电脑检查学期周次和节次时间。"
+                    return
+                }
             }
             alertMessage = success
+        } catch is CancellationError {
+            return
         } catch {
             alertMessage = error.localizedDescription
         }
@@ -510,7 +528,7 @@ struct ScheduleEditorSheet: View {
                             .foregroundStyle(.orange)
                     }
                 }
-                Section("日程信息") {
+                Section("日程信息（北京时间）") {
                     TextField("标题（必填）", text: $title)
                     DatePicker("开始时间", selection: $startDate)
                     DatePicker("结束时间", selection: $endDate)
@@ -518,6 +536,7 @@ struct ScheduleEditorSheet: View {
                     TextField("备注（可选）", text: $note, axis: .vertical)
                         .lineLimit(2...5)
                 }
+                .disabled(saving)
 
                 if let errorText {
                     Section {
@@ -546,11 +565,13 @@ struct ScheduleEditorSheet: View {
                     }
                 }
             }
+            .environment(\.timeZone, TermScheduleLogic.beijingTimeZone)
             .navigationTitle(event == nil ? "新建日程" : "编辑日程")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
@@ -560,9 +581,11 @@ struct ScheduleEditorSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(saving)
     }
 
     private func save() async {
+        guard !saving else { return }
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty else {
             errorText = "请填写日程标题"
@@ -637,8 +660,12 @@ private struct ExamDetailSheet: View {
                     Text(exam.title).font(.headline)
                     if let course = exam.course, !course.isEmpty { LabeledContent("课程", value: course) }
                     if let start = exam.start_at { LabeledContent("开始", value: start.replacingOccurrences(of: "T", with: " ")) }
-                    if let due = exam.due_at { LabeledContent("结束/截止", value: due.replacingOccurrences(of: "T", with: " ")) }
-                    if let status = exam.status { LabeledContent("状态", value: status) }
+                    if let due = TaskRules.due(exam.due_at), due > (TaskRules.due(exam.start_at) ?? "") {
+                        LabeledContent("结束/截止", value: due.replacingOccurrences(of: "T", with: " "))
+                    }
+                    if let status = exam.status {
+                        LabeledContent("状态", value: ["todo": "待处理", "done": "已完成", "unknown": "未知"][status] ?? status)
+                    }
                     if let raw = exam.url, let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                         Link("打开原平台", destination: url)
                     }
