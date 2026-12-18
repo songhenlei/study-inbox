@@ -33,6 +33,7 @@ def run_checks(browser):
     calls = []
     open_calls = []
     sync_calls = []
+    login_status = {"state": "waiting"}
     tasks = [
         dict(id="hw-done-1", source="chaoxing", type="homework", title="已完成作业A", course="高等数学",
              due_at="2026-12-20T23:59:00", status="done", url="https://example.invalid/hw1",
@@ -112,7 +113,9 @@ def run_checks(browser):
         if path == "/api/adapters":
             return route.fulfill(json=adapters)
         if path == "/api/login/jw" and method == "POST":
-            return route.fulfill(json={"started": True})
+            return route.fulfill(json={"started": True, "attempt": 123})
+        if path == "/api/login/jw/status":
+            return route.fulfill(json=login_status)
         if path.startswith("/api/sync/") and method == "POST":
             plat = path.rsplit("/", 1)[1]
             sync_calls.append(plat)
@@ -263,6 +266,12 @@ def run_checks(browser):
     # Immediate confirmation should trigger sync without advancing the 3s timer
     page.wait_for_timeout(150)
     assert "jw" in sync_calls, f"expected immediate jw sync, got {sync_calls}"
+    sync_count = len(sync_calls)
+    jw_card.get_by_role("button", name="重新登录").click()
+    expect(jw_card.get_by_role("button", name="已完成登录")).to_be_visible()
+    login_status.update(state="failed", detail="登录窗口已关闭，请重新打开并完成登录")
+    expect(jw_card).to_contain_text("登录窗口已关闭", timeout=4500)
+    assert len(sync_calls) == sync_count
 
     # 8. Ignored tab restore removes card cleanly without stale flash
     loc('.side-item[data-tab="ignored"]').click()
