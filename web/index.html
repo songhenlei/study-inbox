@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Study Inbox · 学习事务收件箱</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=20261217al">
-  <link rel="stylesheet" href="timetable.css?v=20261217al">
-  <script src="app.js?v=20261217al" defer></script>
-  <script src="timetable.js?v=20261217al" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261218a">
+  <link rel="stylesheet" href="timetable.css?v=20261218a">
+  <script src="app.js?v=20261218a" defer></script>
+  <script src="timetable.js?v=20261218a" defer></script>
 </head>
 <body>
   <svg class="nav-symbols" width="0" height="0" aria-hidden="true">
@@ -351,7 +351,7 @@
             </div>
           </div>
           <div class="agent-header-right">
-            <span class="agent-config-badge" id="agent-config-badge" data-state="loading">读取配置…</span>
+            <button type="button" class="agent-config-badge" id="agent-config-badge" data-state="loading">读取配置…</button>
             <button type="button" class="secondary agent-settings-btn" id="agent-settings-btn" aria-label="模型设置" title="模型设置（全局唯一配置）">
               <svg class="nav-icon" aria-hidden="true"><use href="#icon-settings"/></svg>
               <span>设置</span>
@@ -407,7 +407,7 @@
   <dialog class="tt-dialog" id="schedule-editor" aria-labelledby="schedule-title">
     <div class="dialog-heading">
       <h2 id="schedule-title">新建日程</h2>
-      <button type="button" data-tt-close aria-label="关闭">×</button>
+      <button type="button" class="text-button" data-tt-close aria-label="关闭">×</button>
     </div>
     <form id="schedule-form">
       <label>标题<input name="title" maxlength="200" required></label>
@@ -426,7 +426,7 @@
   <dialog class="tt-dialog" id="schedule-exam" aria-labelledby="schedule-exam-title">
     <div class="dialog-heading">
       <h2 id="schedule-exam-title">考试详情</h2>
-      <button type="button" data-tt-close aria-label="关闭">×</button>
+      <button type="button" class="text-button" data-tt-close aria-label="关闭">×</button>
     </div>
     <div id="schedule-exam-card"></div>
   </dialog>

@@ -720,8 +720,8 @@ function emptyTaskPanel(hasTasks) {
       : showDone
         ? "当前筛选下没有符合条件的条目。"
         : isExamTab
-          ? "切到「全部」或打开「显示已考完」，可以看到往期考试。"
-          : "切到「全部」或打开「显示已完成」，可以看到已完成的作业。";
+          ? "打开「显示已考完」，可以看到往期考试。"
+          : "打开「显示已完成」，可以看到已完成的作业。";
     panel = statePanel(title, detail, "empty");
     action("查看全部事务", "resetFilter");
     if (hasConnected) action("全部同步", "syncAll");
@@ -812,7 +812,7 @@ function updateControls(tasks, now) {
   toggleDone.checked = showDone;
 
   const counts = {
-    all: isExamTab ? tasks.length : allTotal,
+    all: isExamTab ? (showDone ? tasks.length : unsubmittedTotal) : allTotal,
     unsubmitted: unsubmittedTotal,
     week: weekTotal
   };
@@ -1147,7 +1147,8 @@ function renderOnlineCoursesPanel() {
 
     const ign = element("button", "忽略此课程", "course-ignore");
     ign.type = "button";
-    ign.title = "隐藏该课程（可在「已忽略」里恢复或彻底删除）";
+    ign.disabled = demoMode;
+    ign.title = demoMode ? "样例数据仅供预览" : "隐藏该课程（可在「已忽略」里恢复或彻底删除）";
     ign.onclick = async (event) => {
       event.stopPropagation();
       ign.disabled = true;
@@ -1653,9 +1654,13 @@ function renderIgnoredPanel() {
         params.set("course", courseRefName);
       }
       try {
-        const res = await fetch(api + "/api/ignore?" + params.toString(), { method: "DELETE" });
+        const res = await fetch(api + "/api/ignore?" + params.toString(), {
+          method: "DELETE",
+          signal: AbortSignal.timeout(10000),
+        });
         if (!res.ok) throw new Error("HTTP " + res.status);
         showToast("已恢复", { type: "success", duration: 2000 });
+        await refreshIgnoredButton();
         await loadTasks();
       } catch {
         restore.disabled = false;
@@ -1680,6 +1685,7 @@ function renderIgnoredPanel() {
       try {
         await request(api + "/api/delete", payload);
         showToast("已彻底删除", { type: "success", duration: 2200 });
+        await refreshIgnoredButton();
         await loadTasks();
       } catch {
         del.disabled = false;
@@ -1706,7 +1712,7 @@ function settingsStatus(item) {
   if (!item.logged_in) return isRemoteViewer ? "未登录。请在电脑端完成授权。" : "未登录。点「登录」，在弹出的窗口里完成授权。";
   if (state?.state === "needs_reauth") return "登录已过期。旧记录还在，重新登录后会继续同步。";
   if (state?.state === "running") return "正在同步";
-  if (state?.state === "ok" || state?.state === "error") return platformStatus(item);
+  if (state?.state === "ok" || state?.state === "error" || state?.state === "needs_vpn") return platformStatus(item);
   return "已登录。点「全部同步」可以马上拉取一次。";
 }
 
@@ -1781,7 +1787,7 @@ function renderSettingsPanel() {
   for (const item of adapters) {
     const waiting = pending.get(item.platform);
     const expired = item.sync?.state === "needs_reauth";
-    const failed = item.sync?.state === "error" || loginErrors.has(item.platform);
+    const failed = item.sync?.state === "error" || item.sync?.state === "needs_vpn" || loginErrors.has(item.platform);
     const needsAction = !item.logged_in || expired || failed;
     const row = element("article", "", "card settings-card");
     const body = element("div", "", "card-body");
@@ -1793,7 +1799,7 @@ function renderSettingsPanel() {
     body.append(element("h3", item.label || item.platform), status);
     const button = element(
       "button",
-      isRemoteViewer ? "请在电脑端登录" : waiting ? "等待扫码…" : item.logged_in ? "重新登录" : "登录",
+      isRemoteViewer ? "请在电脑端登录" : waiting ? (waiting.confirmedByUser ? "正在确认…" : "等待扫码…") : item.logged_in ? "重新登录" : "登录",
       !isRemoteViewer && needsAction ? "primary" : "text-button"
     );
     button.type = "button";
@@ -1803,6 +1809,17 @@ function renderSettingsPanel() {
     button.onclick = () => login(item);
     const controls = element("div", "", "card-actions");
     controls.append(button);
+    if (!isRemoteViewer && waiting?.confirm && waiting.started) {
+      const done = element("button", "已完成登录", "primary");
+      done.type = "button";
+      done.onclick = () => {
+        waiting.confirm = false;
+        waiting.confirmedByUser = true;
+        renderConnections();
+        waiting.checkNow?.();
+      };
+      controls.append(done);
+    }
     const content = element("div", "", "card-content");
     content.append(body, controls);
     row.append(content);
@@ -1985,6 +2002,7 @@ const assistantPage = (() => {
   let selectedFiles = [];
   let chatBusy = false;
   let sessionBusy = false;
+  let sessionLoading = false;
   let sessionLoadSeq = 0;
   let imeComposing = false;
 
@@ -2044,7 +2062,7 @@ const assistantPage = (() => {
   // Safe DOM-based Markdown subset renderer (never uses innerHTML).
   function renderInlineMarkdown(text) {
     const frag = document.createDocumentFragment();
-    const tokenRe = /`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*\n]+?)\*\*|(https?:\/\/[^\s<>()[\]"']+)/g;
+    const tokenRe = /`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*\n]+?)\*\*|(https?:\/\/[^\s<>()[\]"'\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/g;
     let lastIndex = 0;
     let match;
     while ((match = tokenRe.exec(text)) !== null) {
@@ -2074,7 +2092,7 @@ const assistantPage = (() => {
       } else if (match[5] !== undefined) {
         let rawUrl = match[5];
         let trailing = "";
-        while (rawUrl.length && /[.,;:!?)】）》，。]$/.test(rawUrl)) {
+        while (rawUrl.length && /[.,;:!?)】）》，。；：、？！》」”]$/.test(rawUrl)) {
           trailing = rawUrl.slice(-1) + trailing;
           rawUrl = rawUrl.slice(0, -1);
         }
@@ -2240,10 +2258,15 @@ const assistantPage = (() => {
     return container;
   }
 
-  function setDrawerOpen(open) {
+  function setDrawerOpen(open, { restoreFocus = false } = {}) {
     workspace.classList.toggle("is-drawer-open", open);
     drawerBackdrop.hidden = !open;
     sidebarToggle.setAttribute("aria-expanded", String(open));
+    if (open) {
+      newSessionBtn.focus();
+    } else if (restoreFocus && currentTab === "agent") {
+      sidebarToggle.focus();
+    }
   }
 
   function autoResizeInput() {
@@ -2293,6 +2316,7 @@ const assistantPage = (() => {
     configBusy = busy;
     configForm.setAttribute("aria-busy", String(busy));
     for (const input of configForm.elements) input.disabled = busy;
+    configCloseBtn.disabled = busy;
   }
 
   async function loadConfig({ silent = false } = {}) {
@@ -2416,7 +2440,7 @@ const assistantPage = (() => {
           }
         };
         renameInput.addEventListener("keydown", e => {
-          if (e.key === "Enter" && !e.isComposing) {
+          if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
             e.preventDefault();
             void finishRename(true);
           } else if (e.key === "Escape") {
@@ -2545,12 +2569,12 @@ const assistantPage = (() => {
 
   sessionTitleBtn.onclick = startHeaderRename;
   headerTitleInput.addEventListener("keydown", event => {
-    if (event.key === "Enter" && !event.isComposing) {
+    if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      void finishHeaderRename(true);
+      void finishHeaderRename(true).then(() => sessionTitleBtn.focus());
     } else if (event.key === "Escape") {
       event.preventDefault();
-      void finishHeaderRename(false);
+      void finishHeaderRename(false).then(() => sessionTitleBtn.focus());
     }
   });
   headerTitleInput.addEventListener("blur", () => void finishHeaderRename(true));
@@ -2733,6 +2757,9 @@ const assistantPage = (() => {
     clearActivePending();
     activeSessionId = sessionId;
     loadedSessionId = null;
+    activeMessages = [];
+    sessionLoading = true;
+    sendBtn.disabled = chatBusy || sessionLoading;
     editingSidebarSessionId = null;
     if (!preserveStatus) status(chatStatus, "");
     renderSessionList();
@@ -2762,6 +2789,11 @@ const assistantPage = (() => {
         activeMessages = [];
         renderWelcome();
         status(chatStatus, error.message, true);
+      }
+    } finally {
+      if (seq === sessionLoadSeq) {
+        sessionLoading = false;
+        sendBtn.disabled = chatBusy || sessionLoading;
       }
     }
   }
@@ -2900,7 +2932,7 @@ const assistantPage = (() => {
   function setChatBusy(busy) {
     chatBusy = busy;
     chatForm.setAttribute("aria-busy", String(busy));
-    sendBtn.disabled = busy;
+    sendBtn.disabled = busy || sessionLoading;
     fileInput.disabled = busy;
     newSessionBtn.disabled = busy || sessionBusy;
     const sendLabel = sendBtn.querySelector("span");
@@ -2934,7 +2966,7 @@ const assistantPage = (() => {
 
   chatForm.onsubmit = async event => {
     event.preventDefault();
-    if (chatBusy) return;
+    if (chatBusy || sessionLoading) return;
     const input = inputEl.value.trim();
     const files = selectedFiles.slice();
     if (!input && !files.length) return status(chatStatus, "请输入消息或选择附件。", true);
@@ -3051,15 +3083,23 @@ const assistantPage = (() => {
     }
   });
 
-  sidebarToggle.onclick = () => setDrawerOpen(!workspace.classList.contains("is-drawer-open"));
-  drawerClose.onclick = () => setDrawerOpen(false);
-  drawerBackdrop.onclick = () => setDrawerOpen(false);
+  sidebarToggle.onclick = () => setDrawerOpen(!workspace.classList.contains("is-drawer-open"), { restoreFocus: true });
+  drawerClose.onclick = () => setDrawerOpen(false, { restoreFocus: true });
+  drawerBackdrop.onclick = () => setDrawerOpen(false, { restoreFocus: true });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && workspace.classList.contains("is-drawer-open")) {
+      event.preventDefault();
+      setDrawerOpen(false, { restoreFocus: true });
+    }
+  });
   newSessionBtn.onclick = () => void createSession();
+  configBadge.onclick = openConfigDialog;
   settingsBtn.onclick = openConfigDialog;
   openConfigInlineBtn.onclick = openConfigDialog;
-  configCloseBtn.onclick = () => configDialog.close();
+  configCloseBtn.onclick = () => { if (!configBusy) configDialog.close(); };
+  configDialog.oncancel = event => { if (configBusy) event.preventDefault(); };
   configDialog.addEventListener("click", event => {
-    if (event.target === configDialog) configDialog.close();
+    if (event.target === configDialog && !configBusy) configDialog.close();
   });
 
   async function open() {
@@ -3178,7 +3218,7 @@ function renderConnections() {
     const expired = item.sync?.state === "needs_reauth";
     const button = element(
       "button",
-      isRemoteViewer ? "在电脑上登录" : state ? "等待扫码…" : logged_in ? "重新登录" : "登录",
+      isRemoteViewer ? "在电脑上登录" : state ? (state.confirmedByUser ? "正在确认…" : "等待扫码…") : logged_in ? "重新登录" : "登录",
       !isRemoteViewer && (!logged_in || expired) ? "primary" : "text-button"
     );
     button.type = "button";
@@ -3187,10 +3227,15 @@ function renderConnections() {
     if (state) button.setAttribute("aria-busy", "true");
     button.onclick = () => login(item);
     row.append(element("strong", label), element("span", status, item.sync?.state === "ok" ? "connected" : ""), button);
-    if (state?.confirm && state.started) {
+    if (!isRemoteViewer && state?.confirm && state.started) {
       const done = element("button", "已完成登录", "primary");
       done.type = "button";
-      done.onclick = () => { state.confirm = false; };
+      done.onclick = () => {
+        state.confirm = false;
+        state.confirmedByUser = true;
+        renderConnections();
+        state.checkNow?.();
+      };
       row.append(done);
     }
     container.append(row);
@@ -3247,8 +3292,9 @@ async function login({ platform, logged_in }) {
     renderConnections();
     const deadline = Date.now() + 300000;
     let checking = false;
-    const poll = setInterval(async () => {
-      if (checking) return;
+    let poll;
+    const checkOnce = async () => {
+      if (checking || !pending.has(platform)) return;
       if (Date.now() >= deadline) {
         clearInterval(poll);
         pending.delete(platform);
@@ -3277,7 +3323,9 @@ async function login({ platform, logged_in }) {
       } finally {
         checking = false;
       }
-    }, 3000);
+    };
+    state.checkNow = checkOnce;
+    poll = setInterval(checkOnce, 3000);
   } catch {
     pending.delete(platform);
     loginErrors.set(platform, "无法启动登录，请重试");
@@ -3535,8 +3583,9 @@ async function loadTasks() {
     if (!serverDemo) setTimeout(connectEventStream, 600);
     setTimeout(refreshSecondaryMeta, 0);
   } catch {
+    const apiLabel = api ? "（" + api + "）" : "";
     if (hasLoadedOnce) {
-      showNetworkError("无法连接本地服务（" + api + "），已保留上次渲染的事务列表。");
+      showNetworkError("无法连接本地服务" + apiLabel + "，已保留上次渲染的事务列表。");
       return;
     }
     const cached = loadCachedTasks();
@@ -3545,7 +3594,7 @@ async function loadTasks() {
       demoMode = false;
       showingCachedTasks = true;
       hasLoadedOnce = true;
-      showNetworkError("无法连接本地服务（" + api + "），已保留上次缓存的事务列表。");
+      showNetworkError("无法连接本地服务" + apiLabel + "，已保留上次缓存的事务列表。");
       renderTasks(allTasks);
       showStatus(allTasks, false);
       return;
@@ -3554,7 +3603,7 @@ async function loadTasks() {
     allTasks = samples;
     demoMode = true;
     hasLoadedOnce = true;
-    showNetworkError("无法连接本地服务（" + api + "），当前展示本地样例数据。");
+    showNetworkError("无法连接本地服务" + apiLabel + "，当前展示本地样例数据。");
     renderTasks(allTasks);
     showStatus(allTasks, true);
   } finally {
@@ -3662,7 +3711,18 @@ window.addEventListener("hashchange", () => {
 
 toggleDone.addEventListener("change", () => {
   showDone = toggleDone.checked;
+  if (showDone && (currentFilter === "unsubmitted" || (currentTab === "exam" && currentFilter === "week"))) {
+    currentFilter = "all";
+  }
   renderTasks(allTasks);
+});
+
+document.addEventListener("click", async (event) => {
+  const openBtn = event.target.closest("[data-open-url]");
+  if (openBtn && !openBtn.disabled) {
+    event.stopPropagation();
+    await openExternalUrl(openBtn.dataset.openPlatform, openBtn.dataset.openUrl);
+  }
 });
 
 inbox.addEventListener("click", async (event) => {
@@ -3672,12 +3732,6 @@ inbox.addEventListener("click", async (event) => {
   }
   if (event.target.closest("[data-import-timetable]")) {
     setTab("timetable", { promptImport: true });
-    return;
-  }
-  const openBtn = event.target.closest("[data-open-url]");
-  if (openBtn && !openBtn.disabled) {
-    event.stopPropagation();
-    await openExternalUrl(openBtn.dataset.openPlatform, openBtn.dataset.openUrl);
     return;
   }
 
@@ -3865,7 +3919,7 @@ parseForm.addEventListener("submit", async (event) => {
     draft = result.draft;
     draftTitle.value = draft.title ?? "";
     draftCourse.value = draft.course ?? "";
-    draftType.value = draft.type;
+    draftType.value = ["homework", "exam", "notice"].includes(draft.type) ? draft.type : "homework";
     draftDate.value = localDateInput(draft.due_at);
     draftHint.textContent = draft.due_date_hint
       ? `只识别到日期 ${draft.due_date_hint}，留空会保留日期提示，补充具体时间后才会导出到日历。`
@@ -3940,7 +3994,14 @@ draftForm.addEventListener("submit", async (event) => {
     if (session === importSession) {
       dialog.close();
       setTab(task.type === "exam" ? "exam" : "homework");
-      if (!filterTasks([task], Date.now()).length) currentFilter = "unsubmitted";
+      const nowMs = Date.now();
+      if (!filterTasks([task], nowMs).length) {
+        currentFilter = "unsubmitted";
+        if (!filterTasks([task], nowMs).length) {
+          currentFilter = "all";
+          showDone = true;
+        }
+      }
       showToast(`已添加「${title}」`, { type: "success", duration: 2500 });
     }
     await loadTasks().catch(showLoadFailure);

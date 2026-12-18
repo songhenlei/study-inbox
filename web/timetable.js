@@ -432,6 +432,7 @@ const timetable = (() => {
       ? "再次导入日程表时会保留备注，其他修改可能被覆盖。" : "下次教务同步时会保留备注，其他修改可能被覆盖。";
     setError(entryForm);
     editor.showModal();
+    fields.name.focus();
   }
 
   $("#schedule-export").onclick = async (event) => {
@@ -500,7 +501,7 @@ const timetable = (() => {
       const response = await fetch(method === "POST" ? url : url + "/" + id, options);
       if (!response.ok) {
         const result = await response.json().catch(() => null);
-        setError(dialog, typeof result?.detail === "string" ? result.detail : "操作失败，请稍后重试。");
+        setError(dialog, apiErrorMessage(result?.detail) || "操作失败，请稍后重试。");
         return;
       }
       if (data) selectedDay = data.day;
@@ -527,7 +528,7 @@ const timetable = (() => {
       });
       if (!response.ok) {
         const result = await response.json().catch(() => null);
-        showToast(typeof result?.detail === "string" ? result.detail : "日程表更新失败，请稍后重试。", { type: "error" });
+        showToast(apiErrorMessage(result?.detail) || "日程表更新失败，请稍后重试。", { type: "error" });
         return false;
       }
       await open({ afterChange: true });
@@ -588,13 +589,16 @@ const timetable = (() => {
       for (const row of records) {
         const start = wallMinutes(row.start_at);
         let end = wallMinutes(kind === "exam" ? row.due_at : row.end_at);
-        if (!Number.isFinite(start) || start < first || start >= limit) continue;
+        if (!Number.isFinite(start)) continue;
         if (!(end > start)) {
           if (kind === "schedule") continue;
           end = start + 120;
         }
-        for (let date = first + Math.floor((start - first) / 1440) * 1440; date < Math.min(limit, end); date += 1440) {
-          const segmentEnd = date + 1440 === limit ? end : Math.min(date + 1440, end);
+        if (end <= first || start >= limit) continue;
+        const clampedStart = Math.max(first, start);
+        const clampedEnd = Math.min(limit, end);
+        for (let date = first + Math.floor((clampedStart - first) / 1440) * 1440; date < clampedEnd; date += 1440) {
+          const segmentEnd = Math.min(date + 1440, end);
           blocks.push({
             kind, row, day: (date - first) / 1440 + 1,
             start: Math.max(0, start - date), end: segmentEnd - date,
@@ -656,7 +660,11 @@ const timetable = (() => {
       let patch;
       let destination;
       dragging = true;
-      target.setPointerCapture(pointer);
+      try {
+        target.setPointerCapture(pointer);
+      } catch {
+        // Synthetic or released pointers may reject capture; pointercancel still cleans up.
+      }
 
       function move(event) {
         if (event.pointerId !== pointer) return;
@@ -680,6 +688,7 @@ const timetable = (() => {
         if (event.pointerId !== pointer) return;
         target.removeEventListener("pointermove", move);
         target.removeEventListener("pointerup", finish);
+        target.removeEventListener("pointercancel", finish);
         target.removeEventListener("lostpointercapture", finish);
         dragging = false;
         if (!moved && event.type === "pointerup") return;
@@ -703,6 +712,7 @@ const timetable = (() => {
       }
       target.addEventListener("pointermove", move);
       target.addEventListener("pointerup", finish);
+      target.addEventListener("pointercancel", finish);
       target.addEventListener("lostpointercapture", finish);
     });
   }
@@ -763,13 +773,13 @@ const timetable = (() => {
     if (editable || (kind === "schedule" && block.last)) {
       const handle = element("span", "", "tt-resize-handle");
       handle.title = editable ? "拖动调整结束节次" : "拖动调整结束时间";
+      handle.setAttribute("aria-label", handle.title);
       handle.onclick = event => event.stopPropagation();
       button.append(handle);
       attachGesture(button, block, axisStart, handle);
       if (editable) {
         handle.tabIndex = 0;
         handle.setAttribute("role", "button");
-        handle.setAttribute("aria-label", handle.title);
         handle.onkeydown = async event => {
           if (!["ArrowUp", "ArrowDown"].includes(event.key) || entryBusy) return;
           event.preventDefault();
@@ -882,16 +892,30 @@ const timetable = (() => {
     const start = today >= dateKey(monday) && today <= dateKey(shiftDate(monday, 6)) ? today : dateKey(monday);
     const fields = row || { start_at: start + "T09:00", end_at: start + "T10:00" };
     for (const name of ["title", "start_at", "end_at", "location", "note"]) {
-      scheduleForm.elements[name].value = name.endsWith("_at")
-        ? wallISO(wallMinutes(fields[name]))
-        : fields[name] || "";
+      if (name.endsWith("_at")) {
+        const m = wallMinutes(fields[name]);
+        scheduleForm.elements[name].value = Number.isFinite(m) ? wallISO(m) : "";
+      } else {
+        scheduleForm.elements[name].value = fields[name] || "";
+      }
     }
     scheduleEditor.showModal();
+    scheduleForm.elements.title.focus();
   }
 
-  async function saveSchedule(method, id, data) {
+  async function saveSchedule(method, id, data, { jumpToWeek = false } = {}) {
     await jsonApi(id == null ? "/api/schedule" : "/api/schedule/" + encodeURIComponent(id), { method, data });
-    showToast({ POST: "已新建日程", PATCH: "已更新日程", DELETE: "已删除日程" }[method], { type: "success" });
+    let suffix = "";
+    if (jumpToWeek && data?.start_at && isValidIsoDate(data.start_at.slice(0, 10))) {
+      const eventWeek = 1 + Math.floor(Math.round((localDate(data.start_at.slice(0, 10)) - localDate(term.start)) / day) / 7);
+      const limit = weekLimit();
+      if (eventWeek >= 1 && eventWeek <= limit) {
+        week = eventWeek;
+      } else {
+        suffix = "（不在当前学期周次内）";
+      }
+    }
+    showToast(({ POST: "已新建日程", PATCH: "已更新日程", DELETE: "已删除日程" }[method] || "已保存") + suffix, { type: "success" });
     await refreshSchedule();
   }
 
@@ -903,7 +927,7 @@ const timetable = (() => {
     const controls = scheduleEditor.querySelectorAll("button, input, textarea");
     for (const control of controls) control.disabled = true;
     try {
-      await saveSchedule(method, scheduleId, data);
+      await saveSchedule(method, scheduleId, data, { jumpToWeek: method !== "DELETE" });
       scheduleEditor.close();
     } catch (error) {
       setError(scheduleForm, error.message);
@@ -1004,9 +1028,15 @@ const timetable = (() => {
     $(".tt-toolbar").hidden = false;
     const rows = weekRows();
     const blocks = timeBlocks(rows, monday);
+    const schedCount = new Set(blocks.filter(b => b.kind === "schedule").map(b => b.row)).size;
+    const examCount = new Set(blocks.filter(b => b.kind === "exam").map(b => b.row)).size;
+    const countParts = [];
+    if (rows.length || (!schedCount && !examCount)) countParts.push(rows.length + " 堂课");
+    if (schedCount) countParts.push(schedCount + " 项日程");
+    if (examCount) countParts.push(examCount + " 场考试");
     const monthDay = (d) => (d.getMonth() + 1) + "月" + d.getDate() + "日";
     const summary = monday.getFullYear() + "年" + monthDay(monday) + " – " + monthDay(sunday);
-    $("#tt-summary").replaceChildren(element("span", summary), element("span", rows.length + " 堂课"));
+    $("#tt-summary").replaceChildren(element("span", summary), element("span", countParts.join(" · ")));
     if (!blocks.length) {
       const target = nearestClassWeek(week);
       const canSwitch = target != null && target !== week;
@@ -1059,7 +1089,8 @@ const timetable = (() => {
     if (afterImport && entries.length) {
       let rows = weekRows();
       if (!rows.length) {
-        week = Math.min(...entries.flatMap(r => [r, ...(r.alternates || [])].map(s => s.week_numbers[0])));
+        const firstWeek = classWeeks()[0];
+        if (firstWeek) week = firstWeek;
         rows = weekRows();
       }
       if (rows.length && !rows.some(r => r.day === selectedDay)) selectedDay = rows[0].day;
@@ -1132,6 +1163,7 @@ const timetable = (() => {
     useCalendarBtn.hidden = !serverCalendar?.start;
     setError(configForm);
     config.showModal();
+    $("#tt-start-date").focus();
   };
   useCalendarBtn.onclick = async () => {
     if (!serverCalendar?.start || config.hasAttribute("aria-busy")) return;
@@ -1252,6 +1284,10 @@ const timetable = (() => {
     if (!validMonday(form, start) || submit.disabled) return;
     const options = { method: "POST", signal: AbortSignal.timeout(30000) };
     if (file.required) {
+      if (!file.files?.[0]) {
+        setError(form, "请选择日程表 PDF 文件。");
+        return;
+      }
       if (file.files[0].size >= 10 * 1024 * 1024) {
         setError(form, "请上传小于 10 MB 的日程表 PDF。");
         return;
@@ -1276,9 +1312,13 @@ const timetable = (() => {
     submit.setAttribute("aria-busy", "true");
     try {
       const response = await fetch(url + "/import", options);
-      const data = await response.json();
+      const data = await response.json().catch(() => null);
       if (!response.ok) {
-        setError(form, data.detail || "导入失败，请检查格式。");
+        setError(form, apiErrorMessage(data?.detail) || "导入失败（HTTP " + response.status + "），请检查格式。");
+        return;
+      }
+      if (!data || typeof data.count !== "number") {
+        setError(form, "导入响应格式异常，请重新读取日程表确认。");
         return;
       }
       const termResult = await saveTerm({ ...term, start }, { manual: true });
