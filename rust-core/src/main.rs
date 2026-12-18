@@ -197,7 +197,7 @@ fn main() -> Result<()> {
     if browser {
         thread::spawn(move || open_browser(port));
     }
-    eprintln!("Study Inbox gateway http://127.0.0.1:{port}/web/");
+    eprintln!("CourseSail gateway http://127.0.0.1:{port}/web/");
     for request in server.incoming_requests() {
         // Long-lived SSE connections and sync jobs never hold the SQLite lock.
         if Arc::strong_count(&app) > 96 {
@@ -296,7 +296,7 @@ impl Gateway {
             && (!allowed_write(origin, header(&req, "Sec-Fetch-Site"), host)
                 || req.headers().iter().filter(|h| h.field.equiv("Origin")).count() > 1)
         {
-            error(403, "请从学习事务收件箱的本机页面操作")
+            error(403, "请从课帆的本机页面操作")
         } else if path.starts_with("/api/assistant/") {
             self.assistant.route(&mut req, path, self.worker.as_ref())
                 .with_header(field("Cache-Control", "no-store"))
@@ -455,6 +455,7 @@ fn static_file(web: &Path, path: &str, query: &str, demo: bool) -> Reply {
         "js" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "json" => "application/json",
+        "webmanifest" => "application/manifest+json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "ico" => "image/x-icon",

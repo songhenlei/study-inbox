@@ -1,4 +1,5 @@
 @echo off
+title CourseSail
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
 set "VENV_PY=%~dp0.venv\Scripts\python.exe"
@@ -90,8 +91,8 @@ if /i "%~1"=="demo" set "DEMO_ARG=--demo"
 if /i "%~1"=="lan" (
     set "STUDY_INBOX_LAN=1"
     set "LAN_ARG=--lan"
-    echo [Study Inbox] LAN mode enabled: same-Wi-Fi devices can view your local tasks/timetable/grades.
-    echo [Study Inbox] Close this window or press Ctrl+C when finished. If Windows Firewall prompts, allow Private networks.
+    echo [CourseSail] LAN mode enabled: same-Wi-Fi devices can view your local tasks/timetable/grades.
+    echo [CourseSail] Close this window or press Ctrl+C when finished. If Windows Firewall prompts, allow Private networks.
 )
 if exist "%~dp0rust-core\launcher.py" (
     "%VENV_PY%" -m rust-core.launcher %BROWSER_ARG% %DEMO_ARG% %LAN_ARG%

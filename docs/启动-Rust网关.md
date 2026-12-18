@@ -1,8 +1,8 @@
-# 启动说明（Rust 网关 + Python worker）
+# 课帆 CourseSail · 启动说明（Rust 网关 + Python worker）
 
 对照仓库里的 `install.cmd`、`start.cmd`、`start-hidden.vbs`、`stop.cmd`、`server/launch.py`、`server/demo.py`、`rust-core/launcher.py`、`rust-core/src/main.rs`。双击 `start.cmd` 走 Rust 网关；`lan` 和 `demo` 仍走 Python。页面地址是 `http://127.0.0.1:8789/web/`。
 
-更早的「用 `.cache\ui-edge` 开一个独立 Edge 窗口当主界面」已经不用了。`start.cmd` 用系统默认浏览器打开页面。桌面图标经 `start-app.vbs` 打开 WebView2 应用，详见 [桌面应用壳](应用壳-WebView2.md)。Edge 仍要装，因为登录和同步走 Playwright 的 `channel=msedge`。
+更早的「用 `.cache\ui-edge` 开一个独立 Edge 窗口当主界面」已经不用了。`start.cmd` 用系统默认浏览器打开页面。桌面图标「课帆 CourseSail」经 `start-app.vbs` 打开 WebView2 应用，详见 [桌面应用壳](应用壳-WebView2.md)。Edge 仍要装，因为登录和同步走 Playwright 的 `channel=msedge`。
 
 独立 Rust 预览用 `start-native.cmd` 或 `start-native.cmd demo`，需要先构建 release。平台同步和登录使用兼容入口。预览模式的功能见 [Rust 平台适配](Rust平台适配-第一轮.md)。
 
@@ -33,7 +33,7 @@
 
 退出用 `stop.cmd`。它只结束本项目在 `8789`（或 `STUDY_INBOX_PORT`）上的监听，且进程必须是本目录的 `study-inbox-gateway`，或命令行里带 `-m server.launch` / `-m rust-core.launcher` 且不是 `--worker`。认不出就不杀。网关退出后，管道断开，worker 跟着停。`stop.cmd` **不会**停掉演示用的 8791。
 
-桌面上的「启动 / 停止 Study Inbox」快捷方式不在仓库里，是某台电脑自己建的，指向上述脚本。
+安装脚本创建「课帆 CourseSail」桌面快捷方式。以前自行创建的启动和停止快捷方式仍可指向上述脚本。
 
 ## 端口
 

@@ -1,4 +1,5 @@
 @echo off
+title CourseSail - Setup
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
 set "VENV_PY=.venv\Scripts\python.exe"
@@ -62,13 +63,22 @@ rem Desktop icon used by the README. Target is wscript, not the unsigned exe.
 set "SI_ROOT=%~dp0"
 if "%SI_ROOT:~-1%"=="\" set "SI_ROOT=%SI_ROOT:~0,-1%"
 if exist "%~dp0start-app.vbs" if exist "%~dp0rust-core\bin\study-inbox-app.exe" (
-    echo Creating desktop shortcut Study Inbox...
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $root=$env:SI_ROOT.TrimEnd('\'); if (-not $root) { exit 1 }; $desk=[Environment]::GetFolderPath('Desktop'); if (-not $desk) { exit 1 }; $lnk=Join-Path $desk 'Study Inbox.lnk'; $s=(New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $s.TargetPath=Join-Path $env:SystemRoot 'System32\wscript.exe'; $vbs=Join-Path $root 'start-app.vbs'; $q=[char]34; $s.Arguments=('//B //Nologo ' + $q + $vbs + $q); $s.WorkingDirectory=$root; $s.WindowStyle=1; $s.Description='Study Inbox'; $icon=Join-Path $root 'rust-core\bin\study-inbox-app.exe'; if (Test-Path -LiteralPath $icon) { $s.IconLocation = ($icon + ',0') }; $s.Save(); Write-Host ('Desktop shortcut: ' + $lnk)"
+    echo Creating CourseSail desktop shortcut...
+    rem Build the Chinese name from Unicode code points so this batch file works on any code page.
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
+      "$ErrorActionPreference='Stop'; $root=$env:SI_ROOT.TrimEnd('\'); if (-not $root) { exit 1 };" ^
+      "$desk=[Environment]::GetFolderPath('Desktop'); if (-not $desk) { exit 1 };" ^
+      "$name=([string][char]0x8BFE + [char]0x5E06 + ' CourseSail'); $lnk=Join-Path $desk ($name + '.lnk');" ^
+      "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($lnk);" ^
+      "$s.TargetPath=Join-Path $env:SystemRoot 'System32\wscript.exe'; $vbs=Join-Path $root 'start-app.vbs';" ^
+      "$q=[char]34; $s.Arguments=('//B //Nologo ' + $q + $vbs + $q); $s.WorkingDirectory=$root;" ^
+      "$s.WindowStyle=1; $s.Description=$name; $icon=Join-Path $root 'rust-core\bin\study-inbox-app.exe';" ^
+      "$s.IconLocation=($icon + ',0'); $s.Save(); Write-Host ('Desktop shortcut: ' + $lnk)"
     if errorlevel 1 echo WARNING: Desktop shortcut was not created. You can still run start.cmd.
 ) else (
     echo WARNING: Desktop app files are missing. Shortcut was not created. Run start.cmd instead.
 )
-echo Installation complete. Run start.cmd next, or open the Study Inbox desktop icon.
+echo Installation complete. Run start.cmd next, or open the CourseSail desktop icon.
 set "RESULT=0"
 goto finish
 

@@ -1,4 +1,4 @@
-# iOS 侧载指南（iPhone 自用体验）
+# 课帆 CourseSail · iOS 侧载指南（iPhone 自用体验）
 
 > 当前状态（2026-12-17）：iOS 原生代码已合 main（v1 + v2），但**还没有编译过**。需要在 GitHub Actions（macOS runner）编译出**未签名 IPA**，再用 Windows 上的 Sideloadly 用自己的 Apple ID 签名安装。不能用模拟器包给真机装。
 
@@ -38,7 +38,7 @@
    - Apple ID 填自己的 Apple ID（免费账号即可，7 天过期；付费开发者 1 年）；
    - 点 Start，输入 Apple ID 密码 + 双重认证验证码；等待签名/安装完成。
    - 免费 Apple ID 每次签名后 7 天到期需重签；一个免费账号同时最多 3 个自签 App。
-5. 手机桌面出现「学习收件箱」图标。首次打开若提示未受信任：设置 → 通用 → VPN 与设备管理 → 开发者 App → 信任自己的 Apple ID。
+5. 手机桌面出现「课帆」图标。首次打开若提示未受信任：设置 → 通用 → VPN 与设备管理 → 开发者 App → 信任自己的 Apple ID。
 6. 装好后在 App 设置里填：
    - **电脑根地址**（手机预览/电脑 LAN 服务地址，如 `http://192.168.0.100:8792`）+ **Agent Token**（与电脑同一 Wi-Fi/Tailscale 才可用）；
    - 内置 Agent 的 **base URL / model / key**（iPhone 自己填，OpenAI 兼容，key 存本机 Keychain）。

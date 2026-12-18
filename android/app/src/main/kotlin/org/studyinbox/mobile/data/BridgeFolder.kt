@@ -86,7 +86,7 @@ class BridgeFolder(context: Context) {
 
     companion object {
         val README = """
-            学习收件箱 Android · 外部 Agent 文件桥 v1
+            课帆 CourseSail Android · 外部 Agent 文件桥 v1
 
             1. 在 App 选择本目录并点「导出状态」。Agent 读 study-inbox-state.json。
             2. Agent 写 UTF-8 文件 study-inbox-ops.json。写完后，用户在 App 点「执行 ops」。

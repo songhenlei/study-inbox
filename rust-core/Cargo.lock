@@ -2678,6 +2678,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "chunked_transfer",
+ "find-msvc-tools",
  "getrandom 0.4.4",
  "lopdf",
  "pdf-extract",

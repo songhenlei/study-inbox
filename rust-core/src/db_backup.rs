@@ -16,7 +16,7 @@ pub(crate) fn export(source: &Path, destination: &Path) -> Result<()> {
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='tasks' AND type='table')", [], |r| r.get(0),
     )?;
     if !is_inbox {
-        return Err("所选数据库不是 Study Inbox 数据库".into());
+        return Err("所选数据库不是课帆数据库".into());
     }
 
     // Build in the destination directory; a failed backup never publishes a

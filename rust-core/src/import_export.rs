@@ -322,7 +322,7 @@ fn escape_ics(s: &str) -> String {
 
 fn ics_body(db: &Connection, now_stamp: &str) -> Result<String> {
     let mut body = String::from(
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Study Inbox//CN\r\nCALSCALE:GREGORIAN\r\nX-WR-CALNAME:Study Inbox\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Study Inbox//CN\r\nCALSCALE:GREGORIAN\r\nX-WR-CALNAME:课帆 CourseSail\r\n",
     );
     let mut stmt = db.prepare(
         "WITH hidden AS (

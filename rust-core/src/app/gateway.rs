@@ -197,7 +197,7 @@ pub fn probe_port(port: u16) -> PortProbe {
         return PortProbe::OccupiedByOther("/api/health 未返回 {\"ok\":true}".to_string());
     }
     if health.header("X-Study-Inbox-Demo") == Some("1") {
-        return PortProbe::OccupiedByOther("端口当前运行的是 Study Inbox 演示模式（Demo）".to_string());
+        return PortProbe::OccupiedByOther("端口当前运行的是课帆演示模式（Demo）".to_string());
     }
     if health.header("X-Study-Inbox-Gateway") == Some("1") {
         return PortProbe::StudyInbox { via_gateway: true };
@@ -211,9 +211,9 @@ pub fn probe_port(port: u16) -> PortProbe {
             {
                 return PortProbe::StudyInbox { via_gateway: false };
             }
-            PortProbe::OccupiedByOther("端口响应了 /api/health 但 /api/revision 不属于 Study Inbox".to_string())
+            PortProbe::OccupiedByOther("端口响应了 /api/health 但 /api/revision 不属于课帆".to_string())
         }
-        _ => PortProbe::OccupiedByOther("端口响应了 /api/health 但无法验证为 Study Inbox 服务".to_string()),
+        _ => PortProbe::OccupiedByOther("端口响应了 /api/health 但无法验证为课帆服务".to_string()),
     }
 }
 

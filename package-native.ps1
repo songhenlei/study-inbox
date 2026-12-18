@@ -56,18 +56,18 @@ function Export-StudyInboxDistribution {
         }
 
         $note = @"
-Study Inbox · Windows 安装说明
-日期：2026-12-17
+课帆 CourseSail · Windows 安装说明
+日期：2026-12-18
 
 准备：Windows、Python 3.10 或更高版本（安装时勾选 Add Python to PATH）、Microsoft Edge。
 无需另装 Git、Node.js 或 Playwright 浏览器。请先把整个压缩包解压到自己能写入的文件夹。首次安装需要联网。
 
 1. 双击 install.cmd，等到窗口提示 Installation complete。
    脚本会在本目录创建 .venv 并安装 server\requirements.txt。
-   同时在桌面创建快捷方式「Study Inbox」（wscript → start-app.vbs → 隐藏 cmd → rust-core\bin\study-inbox-app.exe）。
-2. 双击桌面图标「Study Inbox」打开应用窗口。不要用管理员身份的终端直接运行 exe。
+   同时在桌面创建快捷方式「课帆 CourseSail」（wscript → start-app.vbs → 隐藏 cmd → rust-core\bin\study-inbox-app.exe）。
+2. 双击桌面图标「课帆 CourseSail」打开应用窗口。不要用管理员身份的终端直接运行 exe。
 3. 演示（不连接平台）：在本目录运行 start.cmd demo，浏览器打开 http://127.0.0.1:8791/web/ ，页头应为「演示数据 · 不连接平台」。演示窗口用 Ctrl+C 结束。
-4. 退出日常服务：运行 stop.cmd。它只结束本目录在 8789 上的 Study Inbox，不会结束 8791 演示。
+4. 退出日常服务：运行 stop.cmd。它只结束本目录在 8789 上的课帆服务，不会结束 8791 演示。
 
 数据在本机：登录状态在 .cache\，事项在 server\tasks.sqlite3。这些文件不在本压缩包里。
 更完整的说明见 README.md 与 docs\交付说明.md。
@@ -148,17 +148,20 @@ try {
     $web = Join-Path $bundle 'web'
     New-Item -ItemType Directory -Path $web | Out-Null
     Copy-Item -LiteralPath $exe -Destination $bundle
-    foreach ($asset in @('index.html','app.js','style.css','mock.json','timetable.js','timetable.css')) {
+    Copy-Item -LiteralPath (Join-Path $root 'web\icons') -Destination $web -Recurse
+    foreach ($asset in @('index.html','app.js','style.css','mock.json','timetable.js','timetable.css','manifest.webmanifest')) {
         Copy-Item -LiteralPath (Join-Path $root "web\$asset") -Destination $web
     }
     @'
 @echo off
+title CourseSail - Rust Preview
 setlocal
 cd /d "%~dp0" || exit /b 1
 "%~dp0study-inbox-gateway.exe" --native --open-browser
 '@ | Set-Content -LiteralPath (Join-Path $bundle 'Start.cmd') -Encoding ascii
     @'
 @echo off
+title CourseSail - Rust Preview
 setlocal
 cd /d "%~dp0" || exit /b 1
 "%~dp0study-inbox-gateway.exe" --demo --open-browser
@@ -170,12 +173,13 @@ $port = if ($Demo) { 8791 } elseif ($env:STUDY_INBOX_PORT) { [uint16]$env:STUDY_
 $exe = Join-Path $PSScriptRoot 'study-inbox-gateway.exe'
 $listener = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
     Where-Object { $_.LocalAddress -eq '127.0.0.1' } | Select-Object -First 1
-if (-not $listener) { Write-Host "No local Study Inbox listener on port $port"; return }
+if (-not $listener) { Write-Host "No local CourseSail listener on port $port"; return }
 $process = Get-Process -Id $listener.OwningProcess
 if ($process.Path -ne $exe) { throw 'This listener belongs to a different installation. Nothing stopped.' }
 Stop-Process -InputObject $process
 '@ | Set-Content -LiteralPath (Join-Path $bundle 'Stop.ps1') -Encoding ascii
     @'
+CourseSail - Rust Preview
 Extract to a writable folder first.
 Start.cmd opens the local Rust preview. Demo.cmd opens synthetic demo data only.
 This build does not connect or log in to learning platforms. It uses no Python.
