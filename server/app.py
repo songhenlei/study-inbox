@@ -34,7 +34,7 @@ from core.store import (
     normalize_due,
 )
 from core.timetable import _weeks, parse_json, parse_pdf, timetable_entries
-from adapters.registry import ADAPTERS, describe as describe_adapters
+from adapters.registry import ADAPTERS, describe as describe_adapters, is_platform_url
 from server.agent_api import _require_agent_write_auth, create_agent_router
 from server.agent_api_v2 import create_agent_v2_router
 from server.device_sync import create_device_router
@@ -134,12 +134,8 @@ class LocalOrLanHostMiddleware:
 
     async def __call__(self, scope, receive, send):
         if scope['type'] in {'http', 'websocket'}:
-            host_header = ''
-            for k, v in scope.get('headers', ()):
-                if k.lower() == b'host':
-                    host_header = v.decode('latin-1')
-                    break
-            if not is_allowed_host_header(host_header, lan_mode=is_lan_mode()):
+            hosts = [v.decode('latin-1') for k, v in scope.get('headers', ()) if k.lower() == b'host']
+            if len(hosts) != 1 or not is_allowed_host_header(hosts[0], lan_mode=is_lan_mode()):
                 if scope['type'] == 'websocket':
                     await send({'type': 'websocket.close', 'code': 1008})
                     return
@@ -169,9 +165,9 @@ async def require_local_browser_origin(request: Request, call_next):
     if DEMO_MODE and (path == '/api/open' or path.startswith(('/api/login/', '/api/sync/'))):
         return JSONResponse({'detail': '演示模式不访问学习平台'}, status_code=403)
     if path.startswith('/api/') and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
-        origin = request.headers.get('origin')
-        if origin is not None:
-            if not is_allowed_origin(origin, request.url, lan_mode=is_lan_mode()):
+        origins = request.headers.getlist('origin')
+        if origins:
+            if len(origins) != 1 or not is_allowed_origin(origins[0], request.url, lan_mode=is_lan_mode()):
                 return JSONResponse({'detail': '请从学习事务收件箱的本机页面操作'}, status_code=403)
         else:
             site = request.headers.get('sec-fetch-site')
@@ -585,7 +581,11 @@ def _import_timetable(content_type: str, body: bytes):
                 raise ValueError('请上传一份课表 PDF')
             rows = parse_pdf(files[0].get_payload(decode=True) or b'')
         elif media_type == 'application/json':
-            rows = parse_json(json.loads(body))
+            try:
+                data = json.loads(body)
+            except (ValueError, RecursionError):
+                raise HTTPException(422, '课表 JSON 格式有误') from None
+            rows = parse_json(data)
         else:
             raise HTTPException(415, '请上传 PDF 或以 JSON 提交课表文本')
         if not 1 <= len(rows) <= 1000:
@@ -672,6 +672,25 @@ def _ics_fold(line: str) -> str:
     return '\r\n '.join(parts)
 
 
+_ICS_SHANGHAI_ZONE = (
+    'BEGIN:VTIMEZONE', 'TZID:Asia/Shanghai', 'BEGIN:STANDARD',
+    'DTSTART:19910915T020000', 'TZOFFSETFROM:+0800', 'TZOFFSETTO:+0800',
+    'END:STANDARD', 'END:VTIMEZONE',
+)
+
+
+def _ics_url(url: str | None) -> str | None:
+    if not url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        return None
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme in ('http', 'https') and parsed.hostname:
+            return url
+    except ValueError:
+        pass
+    return None
+
+
 @app.get('/api/export/schedule.ics')
 def export_schedule():
     return _build_schedule_ics(store)
@@ -695,9 +714,7 @@ def _build_schedule_ics(store: Store) -> Response:
     lines = [
         'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Study Inbox//CN',
         'CALSCALE:GREGORIAN', 'X-WR-CALNAME:Study Inbox 日程表',
-        'BEGIN:VTIMEZONE', 'TZID:Asia/Shanghai', 'BEGIN:STANDARD',
-        'DTSTART:19910915T020000', 'TZOFFSETFROM:+0800', 'TZOFFSETTO:+0800',
-        'END:STANDARD', 'END:VTIMEZONE',
+        *_ICS_SHANGHAI_ZONE,
     ]
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
 
@@ -712,13 +729,9 @@ def _build_schedule_ics(store: Store) -> Response:
             lines.append(f'LOCATION:{_ics_text(location)}')
         if note:
             lines.append(f'DESCRIPTION:{_ics_text(note)}')
-        if url and not any(c.isspace() for c in url):
-            try:
-                parsed = urlparse(url)
-                if parsed.scheme in ('http', 'https') and parsed.hostname:
-                    lines.append(f'URL:{url}')
-            except ValueError:
-                pass  # An invalid link can still be shown as escaped description text.
+        safe_url = _ics_url(url)
+        if safe_url:
+            lines.append(f'URL:{safe_url}')
         if alarm:
             lines.extend(['BEGIN:VALARM', 'TRIGGER:-PT24H', 'ACTION:DISPLAY', f'DESCRIPTION:{summary}', 'END:VALARM'])
         lines.append('END:VEVENT')
@@ -776,6 +789,7 @@ def export_ics():
         'PRODID:-//Study Inbox//CN',
         'CALSCALE:GREGORIAN',
         'X-WR-CALNAME:Study Inbox',
+        *_ICS_SHANGHAI_ZONE,
     ]
     now_stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     for task in store.list():
@@ -798,8 +812,9 @@ def export_ics():
             f'SUMMARY:{summary}',
             f"DESCRIPTION:{_ics_text(task.get('source'))} · {_ics_text(task.get('url'))}",
         ]
-        if task.get('url') and not any(c in task['url'] for c in '\r\n'):
-            lines.append(f"URL:{task['url']}")
+        safe_url = _ics_url(task.get('url'))
+        if safe_url:
+            lines.append(f'URL:{safe_url}')
         lines += [
             'BEGIN:VALARM',
             'TRIGGER:-PT24H',
@@ -809,7 +824,7 @@ def export_ics():
             'END:VEVENT',
         ]
     lines.append('END:VCALENDAR')
-    body = '\r\n'.join(lines) + '\r\n'
+    body = '\r\n'.join(map(_ics_fold, lines)) + '\r\n'
     return Response(
         content=body,
         media_type='text/calendar; charset=utf-8',
@@ -901,52 +916,31 @@ class OpenInput(BaseModel):
 
 @app.post('/api/open')
 def open_in_app_browser(body: OpenInput):
-    """用带登录态的独立浏览器打开链接，避免每次都重新扫码。
-
-    启动后短暂观察子进程：若立刻以非零码退出（缺 cookie、缺 msedge、缺 playwright
-    等），返回 502 并带上 stderr 末尾，让前端回退到系统默认浏览器打开，
-    而不是静默失败。
-    """
     if body.platform not in ADAPTERS:
-        raise HTTPException(404, f'unknown platform: {body.platform}')
-    host = (urlparse(body.url).hostname or '').lower()
-    allowed = {
-        'chaoxing': ('chaoxing.com',),
-        'yiban': ('yooc.me', 'yiban.cn'),
-        'mooc': ('icourse163.org',),
-        'yuketang': ('yuketang.cn',),
-        'jw': ('jwglxt.zstu.edu.cn', 'sso.zstu.edu.cn', 's.zstu.edu.cn'),
-    }.get(body.platform, ())
-    if not any(host == h or host.endswith('.' + h) for h in allowed):
+        raise HTTPException(404, '未知平台')
+    if not is_platform_url(body.platform, body.url):
         raise HTTPException(400, '链接与平台不匹配')
     cookie_path = ROOT / ADAPTERS[body.platform]['cookies']
     if not cookie_path.is_file():
         raise HTTPException(409, '尚未登录该平台，请先在「设置」里完成登录')
     tmp = ROOT / '.cache' / 'tmp'
-    tmp.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env['TMP'] = env['TEMP'] = str(tmp)
     try:
+        tmp.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(
             [sys.executable, str(ROOT / 'adapters' / 'open.py'), '--platform', body.platform, '--url', body.url],
             cwd=str(ROOT), env=env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-            encoding='utf-8', errors='replace',
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-    except OSError as exc:
-        raise HTTPException(502, f'无法启动浏览器进程：{exc}') from None
+    except OSError:
+        raise HTTPException(502, '无法启动浏览器进程') from None
     try:
         code = proc.wait(timeout=0.8)
     except subprocess.TimeoutExpired:
         code = None
     if code is not None and code != 0:
-        detail = ''
-        try:
-            detail = (proc.stderr.read() or '').strip().splitlines()[-1:]
-            detail = detail[0] if detail else ''
-        except Exception:
-            detail = ''
-        raise HTTPException(502, f'浏览器窗口没能打开（退出码 {code}）' + (f'：{detail}' if detail else ''))
+        raise HTTPException(502, f'浏览器窗口没能打开（退出码 {code}）')
     return {'started': True, 'platform': body.platform}
 
 
@@ -957,13 +951,17 @@ def login_platform(platform: str):
     if cfg is None:
         raise HTTPException(404, f'unknown platform: {platform}')
     tmp = ROOT / '.cache' / 'tmp'
-    tmp.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env['TMP'] = env['TEMP'] = str(tmp)
-    subprocess.Popen(
-        [sys.executable, str(ROOT / 'adapters' / 'login.py'), '--platform', platform],
-        cwd=str(ROOT), env=env,
-    )
+    try:
+        tmp.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(
+            [sys.executable, str(ROOT / 'adapters' / 'login.py'), '--platform', platform],
+            cwd=str(ROOT), env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        raise HTTPException(502, '无法启动登录窗口') from None
     return {'started': True, 'platform': platform}
 
 @app.post('/api/sync/{platform}')

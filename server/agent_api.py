@@ -74,10 +74,10 @@ def is_loopback_request(request: Request) -> bool:
     host = _extract_host_without_port(request.headers.get('host', ''))
     if host != 'localhost' and not _is_loopback_ip(host):
         return False
-    xff = request.headers.get('x-forwarded-for', '').strip()
-    if xff:
-        first_hop = xff.split(',', 1)[0].strip()
-        if not _is_loopback_ip(first_hop):
+    if 'forwarded' in request.headers or 'x-forwarded-host' in request.headers:
+        return False
+    for value in request.headers.getlist('x-forwarded-for'):
+        if not all(_is_loopback_ip(hop) for hop in value.split(',')):
             return False
     return True
 
@@ -467,7 +467,7 @@ def create_agent_router(
 
         try:
             payload = json.loads(bytes(body)) if body else None
-        except (json.JSONDecodeError, UnicodeError, RecursionError):
+        except (ValueError, RecursionError):
             raise HTTPException(
                 422,
                 detail={'code': 'invalid_request', 'message': '请求体不是合法 JSON'},
