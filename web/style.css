@@ -100,7 +100,7 @@ h3 { font-size: var(--f17); font-weight: 600; }
   margin-left: auto;
 }
 #data-source {
-  color: var(--green);
+  color: #11733e;
   font-weight: 600;
 }
 
@@ -190,7 +190,7 @@ h3 { font-size: var(--f17); font-weight: 600; }
   font-weight: 500;
 }
 .platform-row .connected {
-  color: var(--green);
+  color: #11733e;
   font-size: var(--f13);
   font-weight: 500;
 }
@@ -669,7 +669,7 @@ section.task-group + section.task-group {
 }
 .card-meta .manual-hint {
   font-size: var(--f12);
-  color: var(--muted);
+  color: #676b78;
 }
 
 /* 卡片操作 */
@@ -1527,12 +1527,12 @@ body.tab-course .view-switch {
   gap: 6px;
   min-width: 0;
   font-size: 13px;
-  color: var(--secondary);
+  color: #676b78;
 }
 .grade-summary-meta {
   margin-top: 14px;
   font-size: 13px;
-  color: var(--secondary);
+  color: #676b78;
 }
 .grade-summary-value {
   font-size: 42px;
@@ -1572,7 +1572,7 @@ body.tab-course .view-switch {
   width: 34%;
 }
 .innovation-table th {
-  color: var(--secondary);
+  color: #676b78;
 }
 .innovation-notice {
   margin: 0 0 8px;
@@ -2197,16 +2197,22 @@ a.online-open-hint:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 28px;
   max-width: 220px;
   padding: 5px 10px;
   border-radius: var(--radius-pill);
-  background: var(--bg);
+  --badge-bg: var(--bg);
+  background: var(--badge-bg);
   color: #555b68;
   font-size: var(--f12);
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+button.agent-config-badge:hover:not(:disabled) {
+  background: var(--badge-bg);
+  filter: brightness(0.95);
 }
 .agent-config-badge::before {
   content: "";
@@ -2217,21 +2223,21 @@ a.online-open-hint:hover {
   background: var(--label-tertiary);
 }
 .agent-config-badge[data-state="configured"] {
-  background: rgba(52, 199, 89, 0.12);
+  --badge-bg: rgba(52, 199, 89, 0.12);
   color: #11733e;
 }
 .agent-config-badge[data-state="configured"]::before {
   background: var(--green);
 }
 .agent-config-badge[data-state="unconfigured"] {
-  background: var(--orange-soft);
+  --badge-bg: var(--orange-soft);
   color: #9a4d00;
 }
 .agent-config-badge[data-state="unconfigured"]::before {
   background: var(--orange);
 }
 .agent-config-badge[data-state="error"] {
-  background: rgba(255, 59, 48, 0.10);
+  --badge-bg: rgba(255, 59, 48, 0.10);
   color: var(--red);
 }
 .agent-config-badge[data-state="error"]::before {
