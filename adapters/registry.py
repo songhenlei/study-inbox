@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,3 +51,31 @@ def describe() -> list[dict[str, object]]:
             }
         )
     return out
+
+
+OPEN_HOSTS = {
+    'chaoxing': ('chaoxing.com',),
+    'yiban': ('yooc.me', 'yiban.cn'),
+    'mooc': ('icourse163.org',),
+    'yuketang': ('yuketang.cn',),
+    'jw': ('jwglxt.zstu.edu.cn', 'sso.zstu.edu.cn', 's.zstu.edu.cn'),
+}
+
+
+def is_platform_url(platform: str, url: str) -> bool:
+    if any(char.isspace() or ord(char) < 32 or char == '\\' for char in url):
+        return False
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in ('http', 'https')
+        and bool(host)
+        and parsed.username is None
+        and port != 0
+        and any(host == suffix or host.endswith('.' + suffix)
+                for suffix in OPEN_HOSTS.get(platform, ()))
+    )

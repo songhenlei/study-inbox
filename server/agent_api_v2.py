@@ -512,7 +512,7 @@ def create_agent_v2_router(
             body.extend(chunk)
         try:
             payload = json.loads(bytes(body)) if body else None
-        except (json.JSONDecodeError, UnicodeError, RecursionError):
+        except (ValueError, RecursionError):
             raise HTTPException(422, detail={'code': 'invalid_request', 'message': '请求体不是合法 JSON'}) from None
         if not isinstance(payload, dict) or not isinstance(payload.get('text'), str) or not payload['text'].strip():
             raise HTTPException(422, detail={'code': 'validation_error', 'message': 'text 必须是非空字符串'})
@@ -535,7 +535,7 @@ def create_agent_v2_router(
 
         try:
             payload = json.loads(bytes(body)) if body else None
-        except (json.JSONDecodeError, UnicodeError, RecursionError):
+        except (ValueError, RecursionError):
             raise HTTPException(
                 422,
                 detail={'code': 'invalid_request', 'message': '请求体不是合法 JSON'},

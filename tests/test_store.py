@@ -32,6 +32,25 @@ def test_paste():
     assert draft['due_at'] == '2026-12-18T23:59:00'
     assert draft['type'] == 'homework'
 
+
+def test_task_patch_rolls_back_when_revision_write_fails(tmp_path, monkeypatch):
+    import sqlite3
+
+    import pytest
+
+    store = Store(tmp_path / 'patch.db')
+    task = store.upsert(SAMPLES[0])
+    revision = store.version
+
+    def fail_revision(db):
+        raise sqlite3.OperationalError('synthetic revision failure')
+
+    monkeypatch.setattr(store, '_write_revision_in_tx', fail_revision)
+    with pytest.raises(sqlite3.OperationalError):
+        store.patch(task['id'], {'due_at': '2026-12-20T12:00:00'})
+    assert store.version == revision
+    assert store.list()[0]['due_at'] == task['due_at']
+
 def test_adapters_registry():
     from adapters.registry import ADAPTERS, describe
     assert 'chaoxing' in ADAPTERS

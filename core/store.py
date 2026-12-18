@@ -1940,26 +1940,35 @@ class Store:
         ]
 
     def patch(self, task_id, updates, *, _db=None):
-        with (contextlib.nullcontext(_db) if _db is not None else self.connect()) as db:
-            row = db.execute('SELECT * FROM tasks WHERE id = ?', (task_id,)).fetchone()
-            if row is None:
-                return None
-            task = dict(row)
-            task.update(updates)
-            task['due_at'] = normalize_due(task['due_at'])
-            if task['due_at']:
-                task['due_date_hint'] = None
-            if updates.get('status') == 'done' and not task.get('confirmed_at'):
-                task['confirmed_at'] = now()
-            elif task['status'] != 'done':
-                task['confirmed_at'] = None
-            task['updated_at'] = now()
-            db.execute(
-                'UPDATE tasks SET status=?, due_at=?, due_date_hint=?, confirmed_at=?, updated_at=? WHERE id=?',
-                (task['status'], task['due_at'], task['due_date_hint'], task['confirmed_at'], task['updated_at'], task_id),
-            )
         if _db is None:
-            self._bump()
+            with self._write_lock:
+                with contextlib.closing(self.connect()) as db, db:
+                    db.execute('BEGIN IMMEDIATE')
+                    task = self.patch(task_id, updates, _db=db)
+                    if task is None:
+                        return None
+                    revision = self._write_revision_in_tx(db)
+                self._version = revision
+                return task
+
+        db = _db
+        row = db.execute('SELECT * FROM tasks WHERE id = ?', (task_id,)).fetchone()
+        if row is None:
+            return None
+        task = dict(row)
+        task.update(updates)
+        task['due_at'] = normalize_due(task['due_at'])
+        if task['due_at']:
+            task['due_date_hint'] = None
+        if updates.get('status') == 'done' and not task.get('confirmed_at'):
+            task['confirmed_at'] = now()
+        elif task['status'] != 'done':
+            task['confirmed_at'] = None
+        task['updated_at'] = now()
+        db.execute(
+            'UPDATE tasks SET status=?, due_at=?, due_date_hint=?, confirmed_at=?, updated_at=? WHERE id=?',
+            (task['status'], task['due_at'], task['due_date_hint'], task['confirmed_at'], task['updated_at'], task_id),
+        )
         return task
 
     def list_deleted(self) -> list[dict]:

@@ -400,7 +400,7 @@ def test_api_tasks_and_ics_export_with_special_chars_and_exam_matrix(tmp_path, m
 
     r_ics = client.get("/api/export/ics")
     assert r_ics.status_code == 200
-    body = r_ics.text
+    body = r_ics.text.replace("\r\n ", "")
     assert body.startswith("BEGIN:VCALENDAR\r\n") and body.endswith("END:VCALENDAR\r\n")
     # 特殊字符（逗号、分号、反斜杠、换行）必须正确转义，不能破坏 VEVENT 行结构
     assert r"特殊字符课程\;测试\,A\\B" in body

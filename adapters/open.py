@@ -13,33 +13,23 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+import sys
 
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+if __package__ in (None, ''):
+    sys.path.insert(0, str(ROOT))
+
+from adapters.registry import ADAPTERS, OPEN_HOSTS as ALLOWED_HOSTS, is_platform_url as allowed
+
 CACHE = ROOT / ".cache"
 (CACHE / "tmp").mkdir(parents=True, exist_ok=True)
 tempfile.tempdir = str(CACHE / "tmp")
 os.environ.setdefault("TMP", str(CACHE / "tmp"))
 os.environ.setdefault("TEMP", str(CACHE / "tmp"))
 
-COOKIES = {
-    "chaoxing": CACHE / "chaoxing-cookies.json",
-    "yiban": CACHE / "yiban-cookies.json",
-    "mooc": CACHE / "mooc-cookies.json",
-    "yuketang": CACHE / "yuketang-cookies.json",
-    "jw": CACHE / "jw-cookies.json",
-}
-ALLOWED_HOSTS = {
-    "chaoxing": (".chaoxing.com", "chaoxing.com"),
-    "yiban": (".yooc.me", "yooc.me", ".yiban.cn", "yiban.cn"),
-    "mooc": (".icourse163.org", "icourse163.org"),
-    "yuketang": (".yuketang.cn", "yuketang.cn"),
-    "jw": ("jwglxt.zstu.edu.cn", "sso.zstu.edu.cn", "s.zstu.edu.cn"),
-}
-# 教务需要绕过环境代理并固定公网解析（与 adapters/login.py 的登录窗口一致），
-# 否则在开着系统代理的电脑上会打不开，或落到内网解析失败。
+COOKIES = {platform: ROOT / cfg['cookies'] for platform, cfg in ADAPTERS.items()}
 ZSTU_DIRECT = {"jw"}
 
 
@@ -55,11 +45,6 @@ def _zstu_launch_kwargs() -> dict:
     except Exception as exc:  # 解析失败不阻塞打开，交给系统 DNS
         print(f"zstu host rules unavailable: {exc}", file=os.sys.stderr)
     return kwargs
-
-
-def allowed(platform: str, url: str) -> bool:
-    host = (urlparse(url).hostname or "").lower()
-    return any(host == h.lstrip(".") or host.endswith(h) for h in ALLOWED_HOSTS.get(platform, ()))
 
 
 def main() -> int:

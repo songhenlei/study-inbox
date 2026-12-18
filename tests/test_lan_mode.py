@@ -350,3 +350,79 @@ def test_open_for_jw_platform_is_supported(app_client, tmp_path, monkeypatch):
     ap.add_argument("--platform", required=True, choices=sorted(open_adapter.COOKIES))
     assert ap.parse_args(["--platform", "jw"]) is not None
     assert set(open_adapter.COOKIES) == {"chaoxing", "yiban", "mooc", "yuketang", "jw"}
+
+
+@pytest.mark.parametrize(("headers", "expected"), [
+    ([("Host", "localhost:8789"), ("Host", "127.0.0.1:8789")], 400),
+    ([("Origin", "http://127.0.0.1:8789"), ("Origin", "null")], 403),
+    ({"Origin": "null"}, 403),
+    ({"Forwarded": "for=192.168.1.9"}, 401),
+    ({"X-Forwarded-Host": "192.168.1.8:8789"}, 401),
+    ({"X-Forwarded-For": "127.0.0.1, 192.168.1.9"}, 401),
+])
+def test_write_header_validation(app_client, headers, expected):
+    _, client = app_client
+    assert client.post("/api/tasks", json=MANUAL, headers=headers).status_code == expected
+    assert client.get("/api/tasks").json() == []
+
+
+@pytest.mark.parametrize("url", [
+    "ftp://jwglxt.zstu.edu.cn/",
+    "https://notjwglxt.zstu.edu.cn/",
+    "https://[invalid",
+    "https://jwglxt.zstu.edu.cn:65536/",
+    "https://user@jwglxt.zstu.edu.cn/",
+])
+def test_open_rejects_invalid_platform_url(app_client, url):
+    from adapters.open import allowed
+
+    _, client = app_client
+    assert not allowed("jw", url)
+    assert client.post("/api/open", json={"platform": "jw", "url": url}).status_code == 400
+
+
+def test_browser_process_errors_are_sanitized(app_client, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    module, client = app_client
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    cookie = tmp_path / module.ADAPTERS["jw"]["cookies"]
+    cookie.parent.mkdir()
+    cookie.write_text("[]", encoding="utf-8")
+    start = Mock(return_value=Mock(wait=Mock(return_value=1)))
+    monkeypatch.setattr(module.subprocess, "Popen", start)
+    response = client.post("/api/open", json={"platform": "jw", "url": "https://jwglxt.zstu.edu.cn/"})
+    assert response.status_code == 502
+    assert start.call_args.kwargs["stderr"] == subprocess.DEVNULL
+
+    start.side_effect = OSError("synthetic private path")
+    response = client.post("/api/login/jw")
+    assert response.status_code == 502
+    assert "synthetic private path" not in response.text
+
+
+@pytest.mark.parametrize("path", [
+    "/api/agent/v1/timetable/apply", "/api/agent/v2/apply",
+    "/api/agent/v2/tasks/parse", "/api/timetable/import",
+])
+def test_oversized_json_integer_is_invalid(app_client, path):
+    import sys
+
+    if not hasattr(sys, "get_int_max_str_digits") or not sys.get_int_max_str_digits():
+        pytest.skip("Python has no active integer conversion limit")
+    _, client = app_client
+    payload = '{"value":' + '9' * (sys.get_int_max_str_digits() + 1) + '}'
+    response = client.post(path, content=payload, headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+
+
+def test_legacy_ics_folds_utf8_and_filters_urls(app_client):
+    _, client = app_client
+    task = dict(MANUAL, title="作业" * 50, due_at="2026-12-20T12:00:00", url="file:///example")
+    assert client.post("/api/tasks", json=task).status_code == 201
+    calendar = client.get("/api/export/ics")
+    assert calendar.status_code == 200
+    assert "TZID:Asia/Shanghai" in calendar.text
+    assert "URL:" not in calendar.text
+    assert "SUMMARY:" + task["title"] in calendar.text.replace("\r\n ", "")
+    assert all(len(line) <= 75 for line in calendar.content.split(b"\r\n"))
