@@ -86,16 +86,38 @@ def is_lan_enabled(cli_lan: bool = False) -> bool:
     return bool(cli_lan or os.environ.get("STUDY_INBOX_LAN") == "1")
 
 
-def lan_banner_lines(port: int, lan_ips: list[str], tailscale_ip: str | None) -> list[str]:
-    lines = [f"Study Inbox (本机): http://{HOST}:{port}/web/ (Ctrl+C to stop)"]
+def lan_banner_lines(
+    port: int,
+    lan_ips: list[str],
+    tailscale_ip: str | None,
+    *,
+    lan_token: str | None = None,
+    agent_token: str | None = None,
+) -> list[str]:
+    suffix = f"?pair={lan_token}" if lan_token else ""
+    lines = [f"CourseSail 课帆 (本机): http://{HOST}:{port}/web/ (Ctrl+C to stop)"]
     if lan_ips:
         for ip in lan_ips:
-            lines.append(f"Study Inbox (局域网/iPhone): http://{ip}:{port}/web/")
+            if lan_token:
+                lines.append(f"CourseSail 课帆 (局域网配对链接): http://{ip}:{port}/web/{suffix}")
+            else:
+                lines.append(f"CourseSail 课帆 (局域网/iPhone): http://{ip}:{port}/web/")
     else:
-        lines.append(f"Study Inbox (局域网): 未检测到私网 IPv4，请在本机运行 ipconfig 查看后访问 http://<本机IP>:{port}/web/")
+        lines.append(
+            f"CourseSail 课帆 (局域网): 未检测到私网 IPv4，请在本机运行 ipconfig 查看后访问 http://<本机IP>:{port}/web/{suffix}"
+        )
     if tailscale_ip:
-        lines.append(f"Study Inbox (Tailscale): http://{tailscale_ip}:{port}/web/")
-    lines.append("[安全提示] 已开启局域网访问模式，同一 Wi-Fi / 局域网内的设备均可查看本机数据，用完请按 Ctrl+C 关闭。")
+        if lan_token:
+            lines.append(f"CourseSail 课帆 (Tailscale 配对链接): http://{tailscale_ip}:{port}/web/{suffix}")
+        else:
+            lines.append(f"CourseSail 课帆 (Tailscale): http://{tailscale_ip}:{port}/web/")
+    if lan_token:
+        lines.append(f"局域网访问码（手动输入用）: {lan_token}")
+    if agent_token:
+        lines.append(f"手机 App / Agent 同步令牌: {agent_token}")
+    lines.append(
+        "[安全提示] 已开启局域网访问模式。非本机设备需通过配对链接/访问码或同步令牌授权后才能读取或修改本机数据，请勿将链接或令牌发给他人；用完请按 Ctrl+C 关闭。"
+    )
     return lines
 
 
@@ -200,13 +222,23 @@ def serve(port, *, open_browser=False, lan=None):
         return 0
     prev_lan_env = os.environ.get("STUDY_INBOX_LAN")
     if use_lan:
+        from server.agent_api import _resolve_agent_token, resolve_lan_token
+
         os.environ["STUDY_INBOX_LAN"] = "1"
         bind_host = LAN_HOST
-        for line in lan_banner_lines(port, detect_lan_ipv4s(), detect_tailscale_ipv4()):
+        lan_token = resolve_lan_token(PROJECT_ROOT)
+        agent_token = _resolve_agent_token(PROJECT_ROOT)
+        for line in lan_banner_lines(
+            port,
+            detect_lan_ipv4s(),
+            detect_tailscale_ipv4(),
+            lan_token=lan_token,
+            agent_token=agent_token,
+        ):
             print(line, flush=True)
     else:
         bind_host = HOST
-        print(f"Study Inbox: {url} (Ctrl+C to stop)", flush=True)
+        print(f"CourseSail 课帆: {url} (Ctrl+C to stop)", flush=True)
     config = uvicorn.Config("server.app:app", host=bind_host, port=port, proxy_headers=False)
     server = LocalServer(config, url=url, open_browser=open_browser)
     try:

@@ -267,7 +267,7 @@ def test_store_and_api_online_courses_sorting_filtering_and_ignore(tmp_path, mon
     test_store = Store(tmp_path / "online.sqlite3")
     monkeypatch.setattr(app_module, "store", test_store)
     monkeypatch.setattr(app_module, "DEMO_MODE", False)
-    client = TestClient(app_module.app, base_url="http://127.0.0.1:8788")
+    client = TestClient(app_module.app, base_url="http://127.0.0.1:8788", client=("127.0.0.1", 50000))
     headers = {"Origin": "http://127.0.0.1:8788"}
 
     test_store.replace_online_courses(
@@ -419,7 +419,7 @@ def test_sync_chaoxing_persists_online_courses(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(app_module.subprocess, "run", fake_run)
-    client = TestClient(app_module.app, base_url="http://127.0.0.1:8788")
+    client = TestClient(app_module.app, base_url="http://127.0.0.1:8788", client=("127.0.0.1", 50000))
     r = client.post("/api/sync/chaoxing", headers={"Origin": "http://127.0.0.1:8788"})
     assert r.status_code == 200
     assert r.json() == {"synced": 0, "platform": "chaoxing"}

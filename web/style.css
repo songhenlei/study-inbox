@@ -863,6 +863,37 @@ button.primary:focus-visible {
   overflow-wrap: anywhere;
   white-space: normal;
 }
+.pairing-secret-box {
+  margin-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+.pairing-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pairing-code-label {
+  flex: 0 0 auto;
+  font-size: var(--f13);
+  color: var(--label-secondary);
+}
+.pairing-code-input {
+  flex: 1 1 0;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--f13);
+  padding: 6px 8px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--label);
+}
+.agent-unavailable {
+  max-width: 640px;
+  margin: 24px auto;
+}
 .settings-status.is-offline,
 .settings-status.is-expired { color: #9a4d00; font-weight: 600; }
 .settings-status.is-error { color: var(--red); font-weight: 600; }

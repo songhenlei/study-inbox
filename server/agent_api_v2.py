@@ -54,9 +54,10 @@ def build_v2_manifest() -> dict:
         ),
         'auth': {
             'read': {
-                'mode': 'host_middleware',
-                'token_required': False,
-                'note': 'GET 接口与纯计算 POST /tasks/parse 沿用现有 Host 中间件策略（默认仅本机，STUDY_INBOX_LAN=1 时放行私网与 Tailscale）。',
+                'mode': 'loopback_or_token_or_lan_cookie',
+                'loopback_exempt': True,
+                'token_required_remote': True,
+                'note': '本机回环免 token；非回环读取（含 POST /tasks/parse）需要有效 Agent Token 或局域网配对 Cookie。',
             },
             'write': {
                 'loopback_exempt': True,

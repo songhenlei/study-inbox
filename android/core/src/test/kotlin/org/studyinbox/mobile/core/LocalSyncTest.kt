@@ -624,6 +624,57 @@ class LocalSyncTest {
         assertEquals("done", book.platformSnapshot("yiban", listOf(observed), now).single().status)
     }
 
+    @Test
+    fun probePcRequiresAuthorizedProtectedEndpointBeforeReportingOnline() = runBlocking {
+        val secret = "android-probe-secret"
+        var settings = PcSettings("http://192.168.1.8:8789", "")
+        val transport = RecordingTransport { request ->
+            when (request.url.substringAfter("http://192.168.1.8:8789")) {
+                "/api/health" -> HttpResponse(200, """{"ok":true}""")
+                "/api/device/overview" -> {
+                    val direct = request.headers["X-Study-Inbox-Agent-Token"]
+                    val bearer = request.headers["Authorization"]
+                    when {
+                        direct.isNullOrBlank() && bearer.isNullOrBlank() ->
+                            HttpResponse(401, """{"detail":{"code":"unauthorized","message":"missing"}}""")
+                        direct == secret && bearer == "Bearer $secret" ->
+                            HttpResponse(200, """{"ok":true,"revision":5}""")
+                        else ->
+                            HttpResponse(403, """{"detail":{"code":"forbidden","message":"invalid"}}""")
+                    }
+                }
+                "/api/revision" -> HttpResponse(200, """{"rev":2,"store_version":5}""")
+                else -> HttpResponse(404, """{"detail":"not found"}""")
+            }
+        }
+        val model = PhoneInboxModel(
+            LocalTaskBook(MemoryPersistence()), FakeSessions(), FakeFetcher(FetchResult.Tasks(emptyList())),
+            transport, { settings }, "android-test",
+        )
+
+        model.onPcChanged()
+        val missingConn = model.state.value.connection
+        assertTrue(missingConn is Connection.Offline)
+        assertTrue((missingConn as Connection.Offline).message.contains("需要同步令牌"))
+
+        settings = PcSettings("http://192.168.1.8:8789", "wrong")
+        model.onPcChanged()
+        val invalidConn = model.state.value.connection
+        assertTrue(invalidConn is Connection.Offline)
+        assertTrue((invalidConn as Connection.Offline).message.contains("同步令牌无效"))
+
+        settings = PcSettings("http://192.168.1.8:8789", secret)
+        model.onPcChanged()
+        val onlineConn = model.state.value.connection
+        assertTrue(onlineConn is Connection.Online)
+        assertEquals(5L, (onlineConn as Connection.Online).report.storeVersion)
+        assertTrue(transport.calls.any {
+            it.url.endsWith("/api/device/overview") &&
+                it.headers["X-Study-Inbox-Agent-Token"] == secret &&
+                it.headers["Authorization"] == "Bearer $secret"
+        })
+    }
+
     private fun sample(
         source: String = "yiban",
         nativeId: String,

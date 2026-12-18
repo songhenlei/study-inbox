@@ -234,7 +234,7 @@ def test_chaoxing_incomplete_sync_keeps_previous_rows(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 1, b"", "INCOMPLETE: 离散数学B".encode())
 
     monkeypatch.setattr(srv.subprocess, "run", incomplete)
-    with TestClient(srv.app, base_url="http://127.0.0.1:8788") as client:
+    with TestClient(srv.app, base_url="http://127.0.0.1:8788", client=("127.0.0.1", 50000)) as client:
         response = client.post("/api/sync/chaoxing", headers={"Origin": "http://127.0.0.1:8788"})
         assert response.status_code == 503
         assert response.json()["detail"] == "学习通同步不完整，已保留上次数据，请稍后重试"

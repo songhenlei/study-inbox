@@ -392,7 +392,7 @@ def test_api_tasks_and_ics_export_with_special_chars_and_exam_matrix(tmp_path, m
     db.upsert_many([c["task"] for c in generate_task_matrix()])
     monkeypatch.setattr(srv, "store", db)
     monkeypatch.setattr(srv, "DEMO_MODE", False)
-    client = TestClient(srv.app, base_url="http://127.0.0.1:8789")
+    client = TestClient(srv.app, base_url="http://127.0.0.1:8789", client=("127.0.0.1", 50000))
 
     r_tasks = client.get("/api/tasks")
     assert r_tasks.status_code == 200
@@ -418,7 +418,7 @@ def test_api_sync_error_matrix_reauth_vpn_and_generic(tmp_path, monkeypatch):
     cookie = tmp_path / "c.json"
     cookie.write_text("[]", encoding="utf-8")
     monkeypatch.setenv("STUDY_INBOX_COOKIES", str(cookie))
-    client = TestClient(srv.app, base_url="http://127.0.0.1:8789")
+    client = TestClient(srv.app, base_url="http://127.0.0.1:8789", client=("127.0.0.1", 50000))
 
     for plat, stderr, exp_code, exp_state in [
         ("chaoxing", b"NEEDS_REAUTH: expired", 401, "needs_reauth"),
@@ -649,7 +649,7 @@ def test_regression_api_empty_sync_and_invalid_due_rejected(tmp_path, monkeypatc
     db = Store(tmp_path / "api_edge.sqlite3")
     monkeypatch.setattr(srv, "store", db)
     monkeypatch.setattr(srv, "DEMO_MODE", False)
-    client = TestClient(srv.app, base_url="http://127.0.0.1:8789")
+    client = TestClient(srv.app, base_url="http://127.0.0.1:8789", client=("127.0.0.1", 50000))
 
     # 非法 due_at 字符串必须被 422 拒绝，不能写入脏日期
     r_bad = client.post(

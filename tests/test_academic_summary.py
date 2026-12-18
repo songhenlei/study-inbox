@@ -147,7 +147,7 @@ def test_academic_summary_api_sync_and_fallback(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(srv.subprocess, "run", fake_run)
-    client = TestClient(srv.app, base_url="http://127.0.0.1:8788")
+    client = TestClient(srv.app, base_url="http://127.0.0.1:8788", client=("127.0.0.1", 50000))
     origin = {"Origin": "http://127.0.0.1:8788"}
     endpoint = "/api/academic-summary"
     assert client.get(endpoint).json() == {"source": "jw", "source_label": "教务官方", "summary": None}

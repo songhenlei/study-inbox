@@ -287,16 +287,17 @@ def test_agent_schedule_read_apply_dry_run_rollback_and_auth(agent):
     root = agent['root']
     headers = {TOKEN_HEADER: TOKEN}
 
-    empty = client.get('/api/agent/v2/schedule')
+    assert client.get('/api/agent/v2/schedule').status_code == 401
+    empty = client.get('/api/agent/v2/schedule', headers=headers)
     assert empty.status_code == 200
     assert empty.json() == {'revision': 0, 'count': 0, 'events': []}
-    ops = {item['op'] for item in client.get('/api/agent/v2/manifest').json()['operations']}
+    ops = {item['op'] for item in client.get('/api/agent/v2/manifest', headers=headers).json()['operations']}
     assert {'schedule.add', 'schedule.update', 'schedule.delete'} <= ops
-    state = client.get('/api/agent/v2/state').json()
+    state = client.get('/api/agent/v2/state', headers=headers).json()
     assert state['schedule_count'] == 0 and state['counts']['schedule'] == 0
 
     ver0 = store.version
-    sse0 = client.get('/api/revision').json()['rev']
+    sse0 = client.get('/api/revision', headers=headers).json()['rev']
     preview = client.post('/api/agent/v2/apply', headers=headers, json={'operations': [_op_add()]})
     assert preview.status_code == 200
     body = preview.json()
@@ -307,7 +308,7 @@ def test_agent_schedule_read_apply_dry_run_rollback_and_auth(agent):
     assert body['results'][0]['after']['source'] == 'agent'
     assert body['results'][0]['after']['id'] is None
     assert store.list_schedule_events() == []
-    assert client.get('/api/revision').json()['rev'] == sse0
+    assert client.get('/api/revision', headers=headers).json()['rev'] == sse0
     assert not (root / '.cache' / 'tmp' / 'agent-backups').exists()
 
     missing = client.post('/api/agent/v2/apply', json={'dry_run': True, 'operations': [_op_add()]})
@@ -343,8 +344,8 @@ def test_agent_schedule_read_apply_dry_run_rollback_and_auth(agent):
     saved = store.list_schedule_events()
     assert [row['title'] for row in saved] == ['答辩', '重叠答辩']
     assert {row['source'] for row in saved} == {'agent'}
-    assert client.get('/api/agent/v2/schedule').json()['count'] == 2
-    assert client.get('/api/revision').json()['rev'] == sse0 + 1
+    assert client.get('/api/agent/v2/schedule', headers=headers).json()['count'] == 2
+    assert client.get('/api/revision', headers=headers).json()['rev'] == sse0 + 1
     backup = json.loads((root / done['backup_path']).read_text(encoding='utf-8'))
     assert backup['schedule_events'] == []
 
@@ -387,7 +388,7 @@ def test_agent_schedule_read_apply_dry_run_rollback_and_auth(agent):
     left = store.list_schedule_events()
     assert [row['title'] for row in left] == ['重叠答辩']
 
-    sse_before_fail = client.get('/api/revision').json()['rev']
+    sse_before_fail = client.get('/api/revision', headers=headers).json()['rev']
     ver_before_fail = store.version
     rolled = client.post(
         '/api/agent/v2/apply',
@@ -407,7 +408,7 @@ def test_agent_schedule_read_apply_dry_run_rollback_and_auth(agent):
     assert rolled.json()['detail']['index'] == 2
     assert [row['title'] for row in store.list_schedule_events()] == ['重叠答辩']
     assert store.version == ver_before_fail
-    assert client.get('/api/revision').json()['rev'] == sse_before_fail
+    assert client.get('/api/revision', headers=headers).json()['rev'] == sse_before_fail
 
     missing_id = client.post(
         '/api/agent/v2/apply',

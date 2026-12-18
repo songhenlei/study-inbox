@@ -63,7 +63,7 @@ fun SettingsScreen(
                 else -> Unit
             }
             if (state.baseUrl.isNotBlank() && !state.agentTokenSet) {
-                Text("通过局域网连接时，修改电脑数据需要同步令牌。", style = MaterialTheme.typography.bodySmall)
+                Text("通过局域网连接时，读取和同步电脑数据都需要同步令牌（可在电脑端设置或启动窗口复制）。", style = MaterialTheme.typography.bodySmall)
             }
             state.addressWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

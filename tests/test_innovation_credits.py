@@ -112,7 +112,7 @@ def test_innovation_api_sync_and_fallback(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(cmd, returncode, stderr="NEEDS_REAUTH")
 
     monkeypatch.setattr(srv.subprocess, "run", fake_run)
-    client = TestClient(srv.app, base_url="http://127.0.0.1:8788")
+    client = TestClient(srv.app, base_url="http://127.0.0.1:8788", client=("127.0.0.1", 50000))
     origin = {"Origin": "http://127.0.0.1:8788"}
     endpoint = "/api/innovation-credits"
     sync = "/api/sync/jw"

@@ -316,7 +316,7 @@ def test_sync_jw_endpoint_updates_tasks_timetable_grades_and_calendar(tmp_path, 
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(srv.subprocess, "run", fake_run)
-    client = TestClient(srv.app, base_url="http://127.0.0.1:8788")
+    client = TestClient(srv.app, base_url="http://127.0.0.1:8788", client=("127.0.0.1", 50000))
 
     r = client.post("/api/sync/jw", headers={"Origin": "http://127.0.0.1:8788"})
     assert r.status_code == 200
