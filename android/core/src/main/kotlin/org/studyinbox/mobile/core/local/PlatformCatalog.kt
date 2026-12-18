@@ -75,14 +75,32 @@ object PlatformCatalog {
         return cookieHeaderHas(cookieHeader, spec.cookieNames)
     }
 
+    fun cookieExpirations(platform: String): List<Pair<String, String>> {
+        val spec = get(platform) ?: return emptyList()
+        if (platform != "jw") {
+            return spec.cookieUrls.flatMap { url ->
+                spec.cookieNames.flatMap { name -> expireCookieHeaders(url, name).map { url to it } }
+            }
+        }
+        return listOf(
+            Triple("https://jwglxt.zstu.edu.cn/jwglxt/", "JSESSIONID", "/jwglxt"),
+            Triple("https://jwglxt.zstu.edu.cn/", "JSESSIONID", "/"),
+            Triple("https://jwglxt.zstu.edu.cn/", "route", "/"),
+            Triple("https://sso.zstu.edu.cn/", "SOURCEID_TGC", "/"),
+            Triple("https://sso.zstu.edu.cn/", "SESSION", "/"),
+        ).flatMap { (url, name, path) ->
+            expireCookieHeaders(url, name, path, includeParentDomain = false).map { url to it }
+        }
+    }
+
     /** 让 CookieManager 既能清掉 host-only，也能清掉 Domain=.example.com 这种登录 cookie。 */
-    fun expireCookieHeaders(url: String, name: String): List<String> {
-        val base = "$name=; Max-Age=0; Path=/"
+    fun expireCookieHeaders(url: String, name: String, path: String = "/", includeParentDomain: Boolean = true): List<String> {
+        val base = "$name=; Max-Age=0; Path=$path"
         val host = runCatching { URI(url).host }.getOrNull()?.trim().orEmpty()
         if (host.isEmpty()) return listOf(base)
         val domains = linkedSetOf(host, ".$host")
         val parent = host.substringAfter('.', "")
-        if (parent.contains('.')) domains += ".$parent"
+        if (includeParentDomain && parent.contains('.')) domains += ".$parent"
         return listOf(base) + domains.map { "$base; Domain=$it" }
     }
 

@@ -37,7 +37,7 @@ fun SettingsScreen(
             Button(onClick = onSyncAll, enabled = !state.busy, shape = MaterialTheme.shapes.small) {
                 Text(if (state.sync?.running == true) "正在同步" else "全部同步")
             }
-            Text("登录后会自动同步作业、考试和成绩", style = MaterialTheme.typography.bodySmall)
+            Text("登录后会自动同步学习任务", style = MaterialTheme.typography.bodySmall)
             state.adapters.forEach { platform ->
                 HorizontalDivider()
                 PlatformRow(platform, !state.busy, onSync, onLogin, onClear)
@@ -51,11 +51,14 @@ fun SettingsScreen(
                 label = { Text("电脑地址") }, placeholder = { Text("http://192.168.1.8:8789") })
             OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("同步令牌") }, visualTransformation = PasswordVisualTransformation())
-            when (state.connection) {
+            when (val connection = state.connection) {
                 Connection.Checking -> Text("正在测试连接…")
                 is Connection.Online -> Text("已连接电脑")
-                is Connection.Offline -> Text("电脑暂时连不上")
+                is Connection.Offline -> Text(connection.message, color = MaterialTheme.colorScheme.error)
                 else -> Unit
+            }
+            if (state.baseUrl.isNotBlank() && !state.agentTokenSet) {
+                Text("通过局域网连接时，修改电脑数据需要同步令牌。", style = MaterialTheme.typography.bodySmall)
             }
             state.addressWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -64,7 +67,7 @@ fun SettingsScreen(
                     Text(if (data.loading) "正在刷新…" else "刷新数据")
                 }
             }
-            if (data.online && !data.loading) Text("日程、成绩和网课已刷新", style = MaterialTheme.typography.bodySmall)
+            if (data.online && !data.loading && data.error == null) Text("日程、成绩和网课已刷新", style = MaterialTheme.typography.bodySmall)
             data.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             TextButton(onClick = onWeb) { Text("电脑版（备用）") }
         }
@@ -80,7 +83,6 @@ fun SettingsScreen(
                     ?: (state.connection as? Connection.Online)?.report?.storeVersion ?: state.localRevision))
                 Text("待同步操作 " + state.pendingOpCount + " 条")
                 Text("设备 ID " + state.deviceId.ifBlank { "—" })
-                (state.connection as? Connection.Offline)?.let { Text(it.message) }
                 state.sync?.lines?.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         }

@@ -8,11 +8,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-val StudyOrange = Color(0xFFFF9500)
-val StudyGreen = Color(0xFF34C759)
+val StudyOrange = Color(0xFF9B5100)
+val StudyGreen = Color(0xFF23783A)
 
 private val Colors = lightColorScheme(
-    primary = Color(0xFF007AFF),
+    primary = Color(0xFF005FC7),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE4F0FE),
     onPrimaryContainer = Color(0xFF0057BD),
@@ -23,10 +23,10 @@ private val Colors = lightColorScheme(
     surface = Color.White,
     onSurface = Color(0xFF1C1C1E),
     surfaceVariant = Color(0xFFE5E5EA),
-    onSurfaceVariant = Color(0xFF8E8E93),
+    onSurfaceVariant = Color(0xFF55555D),
     outlineVariant = Color(0xFFE5E5EA),
     surfaceContainerLow = Color.White,
-    error = Color(0xFFFF3B30),
+    error = Color(0xFFBC221B),
 )
 
 private val StudyShapes = Shapes(

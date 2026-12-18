@@ -1,5 +1,6 @@
 package org.studyinbox.mobile.core.sync
 
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +31,8 @@ import org.studyinbox.mobile.core.local.PlatformCatalog
 import org.studyinbox.mobile.core.sourceLabel
 import kotlin.coroutines.cancellation.CancellationException
 
+data class PcSettings(val address: String, val token: String)
+
 interface PlatformSessions {
     fun loggedIn(platform: String): Boolean
     fun markLoggedIn(platform: String) {}
@@ -58,21 +61,21 @@ class PhoneInboxModel(
     private val sessions: PlatformSessions,
     private val fetcher: PlatformFetcher,
     private val transport: HttpTransport,
-    private val pcUrl: () -> String,
-    private val pcToken: () -> String,
+    private val pcSettings: () -> PcSettings,
     private val deviceId: String,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val _state = MutableStateFlow(
+    private val probeGeneration = AtomicLong()
+    private val _state = MutableStateFlow(pcSettings().let { settings ->
         AppState(
-            baseUrl = (ServerAddress.normalize(pcUrl()) as? AddressResult.Ok)?.origin.orEmpty(),
+            baseUrl = (ServerAddress.normalize(settings.address) as? AddressResult.Ok)?.origin.orEmpty(),
             connection = Connection.LocalOnly,
             tasksPhase = LoadPhase.Loading,
             deviceId = deviceId,
-            agentToken = pcToken(),
-            agentTokenSet = pcToken().isNotBlank(),
-        ),
-    )
+            agentToken = settings.token,
+            agentTokenSet = settings.token.isNotBlank(),
+        )
+    })
     val state: StateFlow<AppState> = _state.asStateFlow()
 
     suspend fun bootstrap() {
@@ -110,7 +113,7 @@ class PhoneInboxModel(
     }
 
     suspend fun refreshTasks(fromPull: Boolean = false) {
-        if (fromPull) syncAll(announceEmpty = true) else reloadLocal()
+        if (fromPull) syncAll(announceEmpty = true, fromPull = true) else reloadLocal()
     }
 
     fun refreshPlatforms() {
@@ -191,7 +194,8 @@ class PhoneInboxModel(
         reloadLocal()
     }
 
-    suspend fun syncAll(announceEmpty: Boolean = true) = exclusive(Unit) {
+    suspend fun syncAll(announceEmpty: Boolean = true, fromPull: Boolean = false) = exclusive(Unit) {
+        if (fromPull) update { it.copy(refreshing = true) }
         val manual = pushAgentEdits(AgentFileBridge.AGENT_QUEUE)
         val targets = PlatformCatalog.ALL.filter { sessions.loggedIn(it.id) }
         if (targets.isEmpty()) {
@@ -245,8 +249,8 @@ class PhoneInboxModel(
     }
 
     private suspend fun pushPc(platform: String, fetched: List<StudyTask>): String {
-        val raw = pcUrl().trim()
-        if (raw.isEmpty()) return " · 未配置电脑，只保存在手机"
+        val settings = pcSettings()
+        if (settings.address.isBlank()) return " · 未配置电脑，只保存在手机"
         val nowMillis = clockMillis()
         val stamp = now()
         val fetchedIdentity = fetched.associateBy { TaskRules.prepare(it, stamp).id }
@@ -257,7 +261,8 @@ class PhoneInboxModel(
                 task.copy(title = original.title, course = original.course, type = original.type)
             } else task
         }
-        val request = DeviceSyncClient(transport, pcUrl, pcToken).requestFor(
+        val client = DeviceSyncClient(transport, { settings.address }, { settings.token })
+        val request = client.requestFor(
             deviceId = deviceId,
             platform = platform,
             items = snapshot,
@@ -266,7 +271,7 @@ class PhoneInboxModel(
         )
         return try {
             val response = withContext(Dispatchers.IO) {
-                DeviceSyncClient(transport, pcUrl, pcToken).push(request)
+                client.push(request)
             }
             book.replacePlatform(platform, response.items, response.ignored, response.deleted, now())
             book.clearOps(platform)
@@ -278,10 +283,11 @@ class PhoneInboxModel(
     }
 
     private suspend fun pushAgentEdits(platform: String): String? {
-        if (pcUrl().isBlank()) return null
+        val settings = pcSettings()
+        if (settings.address.isBlank()) return null
         return try {
             val count = withContext(Dispatchers.IO) {
-                AgentTaskSync(transport, book).push(platform, pcUrl(), pcToken())
+                AgentTaskSync(transport, book).push(platform, settings.address, settings.token)
             }
             if (count > 0) "已同步 $count 条文件桥操作" else null
         } catch (error: ApiException) {
@@ -311,60 +317,41 @@ class PhoneInboxModel(
     private fun findTask(id: String): StudyTask? = book.task(id)
 
     private suspend fun probePc(showChecking: Boolean) {
-        val raw = pcUrl().trim()
-        if (raw.isEmpty()) {
-            update {
-                it.copy(
-                    baseUrl = "",
-                    addressWarning = null,
-                    connection = Connection.LocalOnly,
-                    agentTokenSet = pcToken().isNotBlank(),
-                    agentToken = pcToken(),
+        val generation = probeGeneration.incrementAndGet()
+        val settings = pcSettings()
+        val parsed = ServerAddress.normalize(settings.address)
+        val address = (parsed as? AddressResult.Ok)?.origin.orEmpty()
+        val warning = (parsed as? AddressResult.Ok)?.warning
+        fun publish(connection: Connection) {
+            update { current ->
+                if (generation != probeGeneration.get() || settings != pcSettings()) current
+                else current.copy(
+                    baseUrl = address,
+                    addressWarning = warning,
+                    connection = connection,
+                    agentTokenSet = settings.token.isNotBlank(),
+                    agentToken = settings.token,
                 )
             }
+        }
+        if (settings.address.isBlank()) {
+            publish(Connection.LocalOnly)
             return
         }
-        when (val parsed = ServerAddress.normalize(raw)) {
-            is AddressResult.Invalid -> update {
-                it.copy(
-                    baseUrl = "",
-                    addressWarning = null,
-                    connection = Connection.Offline(parsed.message),
-                    agentTokenSet = pcToken().isNotBlank(),
-                agentToken = pcToken(),
-                )
-            }
-            is AddressResult.Ok -> {
-                val token = pcToken()
-                update {
-                    it.copy(baseUrl = parsed.origin, agentToken = token, agentTokenSet = token.isNotBlank(),
-                        connection = if (showChecking) Connection.Checking else it.connection)
-                }
-                val report = try {
-                    withContext(Dispatchers.IO) { InboxRepository(transport) { parsed.origin }.probe(token) }
-                } catch (error: ApiException) {
-                    update {
-                        it.copy(
-                            baseUrl = parsed.origin,
-                            addressWarning = parsed.warning,
-                            connection = Connection.Offline(error.message ?: "无法连接电脑。手机上的收件箱仍可使用。"),
-                            agentTokenSet = pcToken().isNotBlank(),
-                agentToken = pcToken(),
-                        )
-                    }
-                    return
-                }
-                update {
-                    it.copy(
-                        baseUrl = parsed.origin,
-                        addressWarning = parsed.warning,
-                        connection = Connection.Online(report),
-                        agentTokenSet = pcToken().isNotBlank(),
-                agentToken = pcToken(),
-                    )
-                }
-            }
+        if (parsed is AddressResult.Invalid) {
+            publish(Connection.Offline(parsed.message))
+            return
         }
+        if (showChecking) publish(Connection.Checking)
+        val connection = try {
+            val report = withContext(Dispatchers.IO) {
+                InboxRepository(transport) { address }.probe(settings.token)
+            }
+            Connection.Online(report)
+        } catch (error: ApiException) {
+            Connection.Offline(error.message ?: "无法连接电脑。手机上的学习任务仍可使用。")
+        }
+        publish(connection)
     }
 
     fun reloadLocal() {
@@ -398,8 +385,6 @@ class PhoneInboxModel(
                 localRevision = book.revision(),
                 pendingOpCount = book.pendingCount(),
                 deviceId = deviceId,
-                agentTokenSet = pcToken().isNotBlank(),
-                agentToken = pcToken(),
                 overview = null,
             )
         }

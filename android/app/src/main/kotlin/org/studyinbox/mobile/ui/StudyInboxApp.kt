@@ -27,6 +27,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.ui.unit.dp
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -64,12 +66,19 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
             Toast.makeText(context, if (ok) "日程已保存" else "日程保存失败", Toast.LENGTH_SHORT).show()
         }
     }
-    val exportCalendar: () -> Unit = {
-        vm.fetchCalendar { ready ->
-            if (ready) calendar.launch("study-inbox-schedule.ics")
-            else Toast.makeText(context, "导出失败，请检查电脑连接", Toast.LENGTH_SHORT).show()
+    val calendarReady by vm.calendarReady.collectAsStateWithLifecycle()
+    LaunchedEffect(calendarReady) {
+        if (calendarReady) {
+            vm.calendarPickerOpened()
+            try {
+                calendar.launch("study-inbox-schedule.ics")
+            } catch (_: ActivityNotFoundException) {
+                vm.saveCalendar(null) {}
+                Toast.makeText(context, "找不到系统文件保存器", Toast.LENGTH_LONG).show()
+            }
         }
     }
+    val exportCalendar = vm::fetchCalendar
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(vm::importTimetable)
     }
@@ -148,10 +157,7 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
                         overview = pageData,
                         onRefreshData = { if (state.baseUrl.isNotBlank()) vm.refreshOverview() },
                         onIgnore = { vm.ignoreTask(it) },
-                        onOpen = { id ->
-                            vm.selectTask(id)
-                            nav.navigate("detail")
-                        },
+                        onOpen = { id -> nav.navigate("detail/${Uri.encode(id)}") },
                         onRefresh = { vm.refreshTasks(true) },
                         onSettings = {
                             nav.navigate("settings") {
@@ -162,9 +168,9 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
                         },
                     )
                 }
-                composable("detail") {
+                composable("detail/{id}") { detail ->
                     DetailScreen(
-                        state = state,
+                        state = state.copy(selectedId = detail.arguments?.getString("id")),
                         onStatus = vm::setStatus,
                         onIgnore = { id -> vm.ignoreTask(id) { ok -> if (ok) nav.popBackStack() } },
                         onDelete = { id -> vm.deleteTask(id) { ok -> if (ok) nav.popBackStack() } },
@@ -199,7 +205,7 @@ fun StudyInboxApp(vm: StudyInboxAndroidViewModel) {
                 }
                 composable("grades") {
                     Column {
-                        OverviewHeader(pageData, vm::refreshOverview, state.baseUrl.isNotBlank(), compactOffline = true)
+                        OverviewHeader(pageData, vm::refreshOverview, state.baseUrl.isNotBlank())
                         GradesScreen(pageData, vm)
                     }
                 }
@@ -232,13 +238,13 @@ private fun RowScope.BarItem(
                 restoreState = true
             }
         },
-        icon = { Icon(icon, contentDescription = label) },
+        icon = { Icon(icon, contentDescription = null) },
         label = { Text(label) },
     )
 }
 
 private fun titleFor(route: String) = when (route) {
-    "detail" -> "事务详情"
+    "detail/{id}" -> "事务详情"
     "ignored" -> "已忽略"
     "settings" -> "设置"
     "schedule" -> "日程表"
