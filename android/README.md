@@ -105,7 +105,7 @@ Debug APK 在 `android/app/build/outputs/apk/debug/app-debug.apk`。明文 HTTP 
 
 ## 最终构建与模拟器记录（2026-12-18）
 
-Android 原生 v3 与 12-18 审计修复已合入 main。Android 15 模拟器已用合成后端复验，真机验收按用户决定略过。主会话在最终 main 复跑 `:core:test` 66 项和 `:app:testDebugUnitTest` 4 项，`:app:assembleDebug` 成功。最终 APK 为 `下载目录\CourseSail-final-Android.apk`（28,934,220 字节，SHA256 `0B577F4C0873F2B017C611A7EDADC0EAC358C392352EF03424273CBDD9E2D6B5`）。由于构建非确定性，SHA256 与先前 HD 构建不同，以此处主会话产物为准。
+Android 原生 v3 与 12-18 审计修复已合入 main。Android 15 模拟器已用合成后端复验，真机验收按用户决定略过。主会话在最终 main 复跑 `:core:test` 66 项和 `:app:testDebugUnitTest` 4 项，`:app:assembleDebug` 成功。最终 APK 为 `下载目录\CourseSail-final-Android.apk`（28,839,538 字节，SHA256 `BB71CFB91A630A300CCE9066081CED6B1D1EF930F24F3F5E3F0B19122FA3207E`）。由于构建非确定性，SHA256 与先前 HD 构建不同，以此处主会话产物为准。
 
 审计阶段模拟器以合成后端复验了 401 与双 token 写鉴权、SAF 导入 PDF（2 条课程）、03:00 日程和切周、旋转后保留草稿、ICS 409 提示及文件桥 `ok=true/applied=1`。HC 修复了按任务标识编辑无 native ID 的任务时丢行的问题。
 

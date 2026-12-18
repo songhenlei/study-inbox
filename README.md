@@ -1,4 +1,4 @@
-﻿# 课帆 CourseSail
+# 课帆 CourseSail
 
 <img align="right" src="web/icons/coursesail-128.png" width="88" height="88" alt="课帆的双帆与书页图标">
 
@@ -88,11 +88,11 @@ python -m venv .venv
 默认只听 `127.0.0.1:8789`。要给同一 Wi-Fi 或 Tailscale 上的手机看：
 
 1. 如果刚才已经双击过 `start.cmd`，先运行 `stop.cmd`。8789 上已有网关时，`start.cmd lan` 只会发现「已经在运行」，**不会**改成局域网监听。
-2. 运行 `.\start.cmd lan`（或先设 `STUDY_INBOX_LAN=1` 再运行 `python -m server.launch --lan`）。这是 Python 进程，绑定 `0.0.0.0:8789`，窗口会打印局域网地址。防火墙提示时只允许专用网络。
-3. iPhone 用 Safari 打开该地址，可用「添加到主屏幕」。原生客户端见 [Android](android/README.md) 和 [iOS](ios/README.md)，可选连接电脑同步。
+2. 运行 `.\start.cmd lan`（或先设 `STUDY_INBOX_LAN=1` 再运行 `python -m server.launch --lan`）。这是 Python 进程，绑定 `0.0.0.0:8789`；窗口会打印**配对链接** `http://<局域网IP>:8789/web/?pair=<访问码>`（以及访问码/同步令牌）。防火墙提示时只允许专用网络。
+3. iPhone 用 Safari 打开窗口里的**配对链接**（或访问 `http://<IP>:8789/web/` 后输入访问码），配对 cookie 生效后可用「添加到主屏幕」。未配对时页面只显示配对表单，非回环的 `/api/*` 读写/导出/SSE 都要求配对 cookie 或 Agent Token；本机回环不受影响。原生客户端见 [Android](android/README.md) 和 [iOS](ios/README.md)，可选连接电脑同步（首次同步令牌在本机设置的「连接手机与局域网配对」查看/复制，或见启动窗口）。
 4. 电脑和手机在同一个 Tailscale 账号下时，若本机能跑通 `tailscale ip -4`，窗口会多打一行 Tailscale 地址。
 
-手机端可以看作业、考试、网课、日程表、成绩、已忽略，并做忽略、删除和手动导入。登录按钮在远程页面上不可用。点开原平台链接会在手机浏览器打开，不带电脑上的 cookie。「全部同步」打的是电脑上的服务。用完执行 `stop.cmd`。公网来源的写请求会被拒绝；同一局域网里的设备能读到本机数据。**写请求鉴权**：浏览器从合法同源页面发起的写请求（带 `Origin`）可用；不带 `Origin` 的写请求（原生客户端、脚本、`curl`）必须携带 `X-Study-Inbox-Agent-Token` 或 `Authorization: Bearer <token>`（token 优先取 `STUDY_INBOX_AGENT_TOKEN`，否则 `.cache/agent-token`），只有本机回环来源免 token。iOS 网页端的真机验收清单和 PWA 待办见 [`docs/ios-web.md`](docs/ios-web.md)（**尚未在真机 Safari 验收**）。
+手机端可以看作业、考试、网课、日程表、成绩、已忽略，并做忽略、删除和手动导入。登录按钮在远程页面上不可用。点开原平台链接会在手机浏览器打开，不带电脑上的 cookie。「全部同步」打的是电脑上的服务。用完执行 `stop.cmd`。公网来源的写请求会被拒绝；**非回环访问一律需要配对**：浏览器须先打开启动窗口打印的 `?pair=` 配对链接取得 HttpOnly cookie；原生客户端、脚本、`curl` 须携带 `X-Study-Inbox-Agent-Token` 或 `Authorization: Bearer <token>`（token 优先取 `STUDY_INBOX_AGENT_TOKEN`，否则 `.cache/agent-token`）。写请求仍校验同源 `Origin`；只有本机回环来源免配对。要轮换访问码，删除 `.cache/lan-token` 后重启 `start.cmd lan`。iOS 网页端的真机验收清单和 PWA 待办见 [`docs/ios-web.md`](docs/ios-web.md)（**尚未在真机 Safari 验收**）。
 
 ## 无真实账号的演示
 
@@ -152,6 +152,6 @@ samples/      合成样例（不含真实数据）
 
 ## 测试
 
-2026-12-18 审计收口（最终验证）：pytest **465 passed, 1 skipped**，Rust **69 项**（桌面壳 8 + 网关 61），Android **core 67 + app 4**，iOS **45 项 XCTest**（GitHub Actions run `50274599946`），Web 四资源 `?v=20261218d`。`check_grades_ui.cjs`、`check_schedule_ui.py`、`check_agent_chat_ui.py`（12 组）、`check_audit_web_ui.py`（11 组）均通过。pytest 跳过项为 `tests/test_timetable.py::test_sample_pdf`（需要有效的 `STUDY_INBOX_SAMPLE_PDF`）。当前提交以 `git log -1` 为准，历史 hash 说明见 [进展](docs/进展.md)。
+2026-12-18 审计收口（最终验证）：pytest **468 passed, 1 skipped**，Rust **69 项**（桌面壳 8 + 网关 61），Android **core 70 + app 4**，iOS **45 项 XCTest**（GitHub Actions run `50274599946`），Web 四资源 `?v=20261218e`。`check_grades_ui.cjs`、`check_schedule_ui.py`、`check_agent_chat_ui.py`（12 组）、`check_audit_web_ui.py`（11 组）均通过。pytest 跳过项为 `tests/test_timetable.py::test_sample_pdf`（需要有效的 `STUDY_INBOX_SAMPLE_PDF`）。当前提交以 `git log -1` 为准，历史 hash 说明见 [进展](docs/进展.md)。
 
 Windows 最终分发包待主会话重打，`final4` 和 `fixed.zip` 为 12-17 历史包。[分发包与验收记录](docs/Windows-打包验收-2026-12-17.md)

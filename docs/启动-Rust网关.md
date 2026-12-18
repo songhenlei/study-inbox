@@ -49,7 +49,7 @@
 
 仓库里有 `rust-core/launcher.py` 时，`start.cmd demo` 才是 8791。若这份文件不在，`start.cmd` 会改调 `python -m server.launch --demo`，端口回到 8790。
 
-8789 上如果已经有网关，再跑 `start.cmd lan` **不会**改成局域网监听：健康检查认为服务已在，Python 直接返回。要给手机用，先 `stop.cmd`，再 `start.cmd lan`。防火墙若询问，只放行专用网络的 8789。同一 Wi-Fi 里的设备都能打开本机数据；公网来源的写请求仍会被拒绝。用完执行 `stop.cmd`。
+8789 上如果已经有网关，再跑 `start.cmd lan` **不会**改成局域网监听：健康检查认为服务已在，Python 直接返回。要给手机用，先 `stop.cmd`，再 `start.cmd lan`。防火墙若询问，只放行专用网络的 8789。**LAN 模式访问需要配对**：窗口打印 `http://<局域网IP>:8789/web/?pair=<访问码>`，手机打开后设置 HttpOnly 配对 cookie；未配对非回环访问只看到最小配对页，除 `/api/health` 外所有 `/api/*`（含读、写、SSE、导出）要求配对 cookie 或 Agent Token；写请求仍校验同源 Origin。本机回环不受影响；访问码在 `.cache/lan-token`（删除并重启可轮换），同步令牌在 `.cache/agent-token`（本机设置的「连接手机与局域网配对」可查看/复制，或见启动窗口）。用完执行 `stop.cmd`。
 
 ## 浏览器分别开在哪
 
