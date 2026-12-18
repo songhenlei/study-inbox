@@ -146,6 +146,7 @@ const timetable = (() => {
   let calendarLoaded = false;
   let termApiSupported = true;
   let termMigrationAttempted = false;
+  let termHintShown = false;
   let storedTerm = loadStoredTerm();
   let term = resolveTerm();
   let week, selectedDay, entries;
@@ -980,10 +981,20 @@ const timetable = (() => {
     const total = term.weeks;
     const hasSource = Boolean(serverCalendar?.start || isManualTerm());
     if (!hasSource) {
+      if (entries?.length) {
+        badge.hidden = false;
+        badge.classList.remove("is-manual");
+        badge.classList.add("is-out");
+        badge.textContent = "未设开学日期";
+        badge.title = "请在「学期设置」填写第一周的周一，以准确排周和导出日程";
+        return;
+      }
       badge.hidden = true;
+      badge.title = "";
       return;
     }
     badge.hidden = false;
+    badge.title = "";
     badge.classList.remove("is-out", "is-manual");
     if (realWeek < 1) {
       badge.textContent = "未开学";
@@ -1096,6 +1107,10 @@ const timetable = (() => {
       if (rows.length && !rows.some(r => r.day === selectedDay)) selectedDay = rows[0].day;
     }
     render();
+    if (entries.length && !serverCalendar?.start && !isManualTerm() && !termHintShown && currentTab === "timetable" && !afterImport) {
+      termHintShown = true;
+      showToast("尚未设置开学日期，请点击「学期设置」确认第一周的周一，以便准确排周和导出日程。", { duration: 5000 });
+    }
     if (promptImport && currentTab === "timetable") showImport();
     await refreshSchedule();
   }
@@ -1261,9 +1276,14 @@ const timetable = (() => {
     form.reset();
     $("#tt-import-date").value = term.start;
     $("#tt-filename").textContent = "选择日程表 PDF";
+    const hasTermStart = Boolean(serverCalendar?.start || isManualTerm());
     $("#tt-import-note").textContent = entries?.length
-      ? "仅替换上次导入的课程，保留人工添加和教务同步的课程。已删除的排课会自动跳过。"
-      : "请按校历核对开学日期。仅在本机解析和保存课程信息。";
+      ? (hasTermStart
+        ? "仅替换上次导入的课程，保留人工添加和教务同步的课程。已删除的排课会自动跳过。"
+        : "仅替换上次导入的课程，保留人工添加和教务同步的课程。当前尚未设置开学日期，请核对第一周的周一。")
+      : (hasTermStart
+        ? "请按校历核对开学日期。仅在本机解析和保存课程信息。"
+        : "当前尚未设置开学日期，请按校历核对第一周的周一（上方为默认估算日期）。仅在本机解析和保存课程信息。");
     selectMode("file");
     modal.showModal();
   }
@@ -1321,6 +1341,7 @@ const timetable = (() => {
         setError(form, "导入响应格式异常，请重新读取日程表确认。");
         return;
       }
+      const hadTermStart = Boolean(serverCalendar?.start || isManualTerm());
       const termResult = await saveTerm({ ...term, start }, { manual: true });
       if (!termResult.ok) {
         setError(form, "日程表已导入（" + data.count + " 个时段），但开学日期保存失败：" + termResult.error);
@@ -1329,7 +1350,12 @@ const timetable = (() => {
         return;
       }
       modal.close();
-      showToast("已导入 " + data.count + " 个上课时段", { type: "success" });
+      showToast(
+        hadTermStart
+          ? "已导入 " + data.count + " 个上课时段"
+          : "已导入 " + data.count + " 个上课时段，已保存开学日期 " + start + "（可在学期设置修改）",
+        { type: "success" }
+      );
     } catch {
       setError(form, "未收到导入结果，请检查本地服务并重新读取日程表。");
       return;

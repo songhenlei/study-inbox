@@ -66,17 +66,102 @@ def _timetable_ref(row):
 
 
 def _timetable_slot(row):
-    return (int(row['day']), int(row['start']), int(row['end']), row['name'],
-            row['weeks'] or '', row['room'] or '', row['teacher'] or '')
+    weeks = (row['weeks'] or '').strip()
+    try:
+        week_key = tuple(_weeks(weeks))
+    except ValueError:
+        week_key = weeks
+    return (
+        int(row['day']),
+        int(row['start']),
+        int(row['end']),
+        (row['name'] or '').strip(),
+        week_key,
+        (row['room'] or '').strip(),
+        (row['teacher'] or '').strip(),
+    )
 
 
-def _timetable_notes(rows):
-    by_ref, by_slot = {}, {}
+def _timetable_slot_key(row) -> str:
+    slot = _timetable_slot(row)
+    payload = [
+        slot[0], slot[1], slot[2], slot[3],
+        list(slot[4]) if isinstance(slot[4], tuple) else slot[4],
+        slot[5], slot[6],
+    ]
+    return 'slot:' + hashlib.sha1(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def _timetable_ref_key(ref: str) -> str:
+    return 'ref:' + ref
+
+
+def _timetable_note_keys(row: dict, *, ref: str | None = None) -> list[str]:
+    keys: list[str] = []
+    actual_ref = ref or row.get('source_ref') or _timetable_ref(row)
+    if actual_ref:
+        keys.append(_timetable_ref_key(actual_ref))
+    keys.append(_timetable_slot_key(row))
+    return keys
+
+
+def _timetable_notes(rows, persisted: dict[str, str] | None = None):
+    by_ref: dict[str, str] = {}
+    by_slot: dict[str, str] = {}
+    if persisted:
+        for key, note in persisted.items():
+            if not note:
+                continue
+            if key.startswith('ref:'):
+                by_ref[key[4:]] = note
+            elif key.startswith('slot:'):
+                by_slot[key] = note
     for row in rows:
         if row['note']:
-            by_ref[row['source_ref'] or _timetable_ref(row)] = row['note']
-            by_slot[_timetable_slot(row)] = row['note']
+            by_ref[row.get('source_ref') or _timetable_ref(row)] = row['note']
+            by_slot[_timetable_slot_key(row)] = row['note']
     return by_ref, by_slot
+
+
+def _load_persisted_timetable_notes(db: sqlite3.Connection) -> dict[str, str]:
+    return {
+        r['key']: r['note']
+        for r in db.execute('SELECT key, note FROM timetable_notes')
+        if r['note']
+    }
+
+
+def _sync_timetable_note(
+    db: sqlite3.Connection,
+    row: dict,
+    stamp: str,
+    *,
+    previous: dict | None = None,
+    ref: str | None = None,
+) -> None:
+    """持久化非 manual 排课的用户备注；清空备注时同步清理关联键。"""
+    if row.get('source') == 'manual':
+        return
+    actual_ref = ref or row.get('source_ref') or (previous.get('source_ref') if previous else None) or _timetable_ref(row)
+    keys: list[str] = []
+    for key in _timetable_note_keys(row, ref=actual_ref):
+        if key not in keys:
+            keys.append(key)
+    if previous is not None:
+        for key in _timetable_note_keys(previous, ref=previous.get('source_ref') or actual_ref):
+            if key not in keys:
+                keys.append(key)
+    note = row.get('note')
+    if note:
+        db.executemany(
+            'INSERT INTO timetable_notes (key, ref, note, updated_at) VALUES (?, ?, ?, ?) '
+            'ON CONFLICT(key) DO UPDATE SET ref=excluded.ref, note=excluded.note, updated_at=excluded.updated_at',
+            ((key, actual_ref, note, stamp) for key in keys),
+        )
+    else:
+        db.executemany('DELETE FROM timetable_notes WHERE key = ?', ((key,) for key in keys))
+        if actual_ref:
+            db.execute('DELETE FROM timetable_notes WHERE ref = ?', (actual_ref,))
 
 
 def normalize_due(value):
@@ -763,6 +848,15 @@ class Store:
                 db.execute(f'INSERT INTO timetable (id, {TIMETABLE_COLUMNS}, source_ref) '
                            f'SELECT rowid, {TIMETABLE_COLUMNS}, source_ref FROM timetable_without_id')
                 db.execute('DROP TABLE timetable_without_id')
+            db.execute('''CREATE TABLE IF NOT EXISTS timetable_notes (
+                key TEXT PRIMARY KEY,
+                ref TEXT,
+                note TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )''')
+            tt_note_cols = {r['name'] for r in db.execute('PRAGMA table_info(timetable_notes)')}
+            if 'ref' not in tt_note_cols:
+                db.execute('ALTER TABLE timetable_notes ADD COLUMN ref TEXT')
             db.execute('''CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
@@ -862,11 +956,13 @@ class Store:
         return res
 
     def update_timetable_entry(self, entry_id: int, fields: dict) -> dict | None:
+        stamp = now()
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT * FROM timetable WHERE id = ?', (entry_id,)).fetchone()
-            if row is None:
+            row_raw = db.execute('SELECT * FROM timetable WHERE id = ?', (entry_id,)).fetchone()
+            if row_raw is None:
                 return None
+            row = dict(row_raw)
             values = _entry({k: fields.get(k, row[k]) for k in TIMETABLE_FIELDS})
             # 分段编辑后再删除时，仍要拦住来源中的原始排课。老库记录在首次编辑时补指纹。
             ref = row['source_ref']
@@ -876,8 +972,10 @@ class Store:
             res = dict(db.execute(
                 f'UPDATE timetable SET {assignments}, updated_at=:updated_at, source_ref=:source_ref '
                 f'WHERE id=:id RETURNING id, {TIMETABLE_COLUMNS}',
-                dict(values, id=entry_id, updated_at=now(), source_ref=ref),
+                dict(values, id=entry_id, updated_at=stamp, source_ref=ref),
             ).fetchone())
+            if row['source'] != 'manual' and ('note' in fields or res.get('note')):
+                _sync_timetable_note(db, {**res, 'source_ref': ref}, stamp, previous=row, ref=ref)
         self._bump()
         return res
 
@@ -900,22 +998,66 @@ class Store:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             deleted = {r['ref'] for r in db.execute("SELECT ref FROM ignored WHERE kind = 'timetable'")}
-            existing = db.execute("SELECT * FROM timetable WHERE source <> 'manual' ORDER BY id").fetchall()
-            notes_by_ref, notes_by_slot = _timetable_notes(existing)
+            existing = [dict(r) for r in db.execute("SELECT * FROM timetable WHERE source <> 'manual' ORDER BY id")]
+            persisted_notes = _load_persisted_timetable_notes(db)
+            notes_by_ref, notes_by_slot = _timetable_notes(existing, persisted_notes)
+            other_non_manual = [r for r in existing if r['source'] != source]
+            other_by_ref = {r['source_ref'] or _timetable_ref(r): r for r in other_non_manual}
+            other_by_slot: dict[tuple, dict] = {}
+            for r in other_non_manual:
+                other_by_slot.setdefault(_timetable_slot(r), r)
+
+            to_insert: list[dict] = []
+            incoming_slots: set[tuple] = set()
+            matched_other_ids: set[int] = set()
             for row in rows:
                 values = {'room': '', 'teacher': '', 'kch': None, 'credit': None, 'note': None, **row,
                           'source': source, 'updated_at': stamp}
                 ref = values['source_ref'] = _timetable_ref(values)
-                if ref not in deleted:
-                    preserved = notes_by_ref.get(ref) or notes_by_slot.get(_timetable_slot(values))
-                    values['note'] = preserved or _field(values.get('note'), '备注', limit=1000) or None
-                    accepted.append(values)
+                if ref in deleted:
+                    continue
+                slot = _timetable_slot(values)
+                slot_key = _timetable_slot_key(values)
+                explicit_note = _field(values.get('note'), '备注', limit=1000) or None
+                preserved = notes_by_ref.get(ref) or notes_by_slot.get(slot_key)
+                values['note'] = preserved or explicit_note
+
+                if source == 'import':
+                    # 导入课表只替换上次 import 行，绝不物理删除教务等已有来源课程；
+                    # 同槽位重叠时保留原教务课程（代码/学分/来源/备注），不插入重复幽灵行。
+                    kept_other = other_by_ref.get(ref) or other_by_slot.get(slot)
+                    if kept_other is not None:
+                        kept = dict(kept_other)
+                        if not kept.get('note') and values['note']:
+                            db.execute(
+                                'UPDATE timetable SET note = ?, updated_at = ? WHERE id = ?',
+                                (values['note'], stamp, kept['id']),
+                            )
+                            kept['note'] = values['note']
+                            kept['updated_at'] = stamp
+                            kept_other['note'] = values['note']
+                        if kept.get('note'):
+                            _sync_timetable_note(db, kept, stamp, ref=kept.get('source_ref') or _timetable_ref(kept))
+                        if kept['id'] not in matched_other_ids:
+                            matched_other_ids.add(kept['id'])
+                            accepted.append(kept)
+                        continue
+
+                to_insert.append(values)
+                incoming_slots.add(slot)
+                accepted.append(values)
+
             db.execute('DELETE FROM timetable WHERE source = ?', (source,))
-            # PDF/粘贴和教务可能重叠，跨来源去重时也带上备注。
-            incoming = {_timetable_slot(v) for v in accepted}
-            db.executemany('DELETE FROM timetable WHERE id = ?',
-                           ((r['id'],) for r in existing if r['source'] != source and _timetable_slot(r) in incoming))
-            db.executemany(TIMETABLE_INSERT, accepted)
+            if source != 'import' and incoming_slots:
+                # 教务等权威来源覆盖到曾手动导入的同槽位课程时，移除 import 影子行（备注已继承），避免重复。
+                db.executemany(
+                    'DELETE FROM timetable WHERE id = ?',
+                    ((r['id'],) for r in other_non_manual if r['source'] == 'import' and _timetable_slot(r) in incoming_slots),
+                )
+            db.executemany(TIMETABLE_INSERT, to_insert)
+            for values in to_insert:
+                if values.get('note'):
+                    _sync_timetable_note(db, values, stamp, ref=values['source_ref'])
         self._bump()
         return accepted
 
@@ -923,6 +1065,7 @@ class Store:
         with self.connect() as db:
             db.execute('DELETE FROM timetable')
             db.execute("DELETE FROM ignored WHERE kind = 'timetable'")
+            db.execute('DELETE FROM timetable_notes')
         self._bump()
 
     def list_schedule_events(self, *, date_from: str | None = None, date_to: str | None = None) -> list[dict]:
@@ -1090,6 +1233,8 @@ class Store:
                 f'WHERE id=:id RETURNING id, {TIMETABLE_COLUMNS}, source_ref',
                 dict(validated, id=int(existing['id']), updated_at=stamp, source_ref=ref),
             ).fetchone())
+            if existing['source'] != 'manual' and ('note' in fields or saved.get('note')):
+                _sync_timetable_note(db, saved, stamp, previous=existing, ref=ref)
             rows_by_id[int(saved['id'])] = saved
             return before, public_timetable_row(saved)
 
@@ -2270,6 +2415,7 @@ class Store:
         online_courses_rows: list[dict] = [dict(r) for r in state['online_courses']]
         term_stored: dict | None = dict(state['term_stored']) if state['term_stored'] is not None else None
         sched_by_id: dict[int, dict] = {int(r['id']): dict(r) for r in state.get('schedule_events', [])}
+        tt_persisted_notes: dict[str, str] = dict(state.get('timetable_notes', {}))
         next_virtual_tt_id = -1
         next_virtual_sched_id = -1
 
@@ -2334,6 +2480,14 @@ class Store:
             if simulate:
                 updated = {**existing, **validated, 'source_ref': ref}
                 tt_by_id[int(existing['id'])] = updated
+                if existing['source'] != 'manual' and ('note' in fields or updated.get('note')):
+                    sync_keys = _timetable_note_keys(updated, ref=ref) + _timetable_note_keys(existing, ref=ref)
+                    if updated.get('note'):
+                        for k in sync_keys:
+                            tt_persisted_notes[k] = updated['note']
+                    else:
+                        for k in sync_keys:
+                            tt_persisted_notes.pop(k, None)
                 after = public_timetable_row(updated)
                 if int(existing['id']) < 0:
                     after = {**after, 'id': None, 'updated_at': None}
@@ -2345,6 +2499,15 @@ class Store:
                 f'WHERE id=:id RETURNING id, {TIMETABLE_COLUMNS}, source_ref',
                 dict(validated, id=int(existing['id']), updated_at=stamp, source_ref=ref),
             ).fetchone())
+            if existing['source'] != 'manual' and ('note' in fields or saved.get('note')):
+                _sync_timetable_note(db, saved, stamp, previous=existing, ref=ref)
+                sync_keys = _timetable_note_keys(saved, ref=ref) + _timetable_note_keys(existing, ref=ref)
+                if saved.get('note'):
+                    for k in sync_keys:
+                        tt_persisted_notes[k] = saved['note']
+                else:
+                    for k in sync_keys:
+                        tt_persisted_notes.pop(k, None)
             tt_by_id[int(saved['id'])] = saved
             return before, public_timetable_row(saved)
 
@@ -2738,22 +2901,57 @@ class Store:
                             continue
                         accepted.append((validated, sref))
 
-                    incoming_loose = {_timetable_slot(v) for v, _ in accepted}
+                    non_manual_existing = [r for r in tt_by_id.values() if r['source'] != 'manual']
+                    notes_by_ref, notes_by_slot = _timetable_notes(non_manual_existing, tt_persisted_notes)
                     to_remove = [
                         r for r in list(tt_by_id.values())
-                        if r['source'] == 'import' or (r['source'] != 'manual' and _timetable_slot(r) in incoming_loose)
+                        if r['source'] == 'import'
                     ]
-                    notes_by_ref, notes_by_slot = _timetable_notes(to_remove)
                     for r in to_remove:
                         tt_by_id.pop(int(r['id']), None)
                         deleted_old += 1
                         if not simulate:
                             assert db is not None
                             db.execute('DELETE FROM timetable WHERE id = ?', (int(r['id']),))
+
+                    other_non_manual = [r for r in tt_by_id.values() if r['source'] not in ('manual', 'import')]
+                    other_by_ref = {r.get('source_ref') or _timetable_ref(r): r for r in other_non_manual}
+                    other_by_slot: dict[tuple, dict] = {}
+                    for r in other_non_manual:
+                        other_by_slot.setdefault(_timetable_slot(r), r)
+
                     for validated, sref in accepted:
-                        validated['note'] = (notes_by_ref.get(sref) or notes_by_slot.get(_timetable_slot(validated))
-                                             or validated['note'])
+                        slot = _timetable_slot(validated)
+                        slot_key = _timetable_slot_key(validated)
+                        validated['note'] = (
+                            notes_by_ref.get(sref) or notes_by_slot.get(slot_key) or validated['note']
+                        )
+                        kept_other = other_by_ref.get(sref) or other_by_slot.get(slot)
+                        if kept_other is not None:
+                            if not kept_other.get('note') and validated['note']:
+                                kept_other['note'] = validated['note']
+                                kept_other['updated_at'] = stamp
+                                if not simulate:
+                                    assert db is not None
+                                    db.execute(
+                                        'UPDATE timetable SET note = ?, updated_at = ? WHERE id = ?',
+                                        (validated['note'], stamp, int(kept_other['id'])),
+                                    )
+                            if kept_other.get('note'):
+                                kref = kept_other.get('source_ref') or _timetable_ref(kept_other)
+                                for k in _timetable_note_keys(kept_other, ref=kref):
+                                    tt_persisted_notes[k] = kept_other['note']
+                                if not simulate:
+                                    assert db is not None
+                                    _sync_timetable_note(db, kept_other, stamp, ref=kref)
+                            continue
                         saved = tt_insert(validated, source='import', source_ref=sref)
+                        if saved.get('note'):
+                            for k in _timetable_note_keys({**validated, 'source_ref': sref}, ref=sref):
+                                tt_persisted_notes[k] = saved['note']
+                            if not simulate:
+                                assert db is not None
+                                _sync_timetable_note(db, {**validated, 'source': 'import', 'source_ref': sref}, stamp, ref=sref)
                         afters.append(saved)
                         ids.append(saved['id'])
 
@@ -2784,12 +2982,14 @@ class Store:
                 cleared_entries = len(tt_by_id)
                 tt_ignored_keys = [k for k in list(ignored_map.keys()) if k[0] == 'timetable']
                 tt_by_id.clear()
+                tt_persisted_notes.clear()
                 for k in tt_ignored_keys:
                     ignored_map.pop(k, None)
                 if not simulate:
                     assert db is not None
                     db.execute('DELETE FROM timetable')
                     db.execute("DELETE FROM ignored WHERE kind = 'timetable'")
+                    db.execute('DELETE FROM timetable_notes')
                 summary['deleted'] += cleared_entries
                 affected.add('timetable')
                 results.append({
@@ -3425,8 +3625,10 @@ class Store:
             dict(r)
             for r in db.execute(f'SELECT {SCHEDULE_SELECT} FROM schedule_events ORDER BY start_at, id')
         ]
+        timetable_notes = _load_persisted_timetable_notes(db)
         return {
             'timetable': tt_rows,
+            'timetable_notes': timetable_notes,
             'tasks': task_rows,
             'ignored': ignored_rows,
             'deleted': deleted_rows,

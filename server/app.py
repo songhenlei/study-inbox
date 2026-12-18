@@ -697,19 +697,43 @@ def export_schedule():
 
 
 def _build_schedule_ics(store: Store) -> Response:
+    timetable_rows = store.list_timetable()
+    schedule_rows = store.list_schedule_events()
+    fixed_exams: list[tuple[dict, datetime, datetime]] = []
+    for row in store.list():
+        if row['type'] != 'exam' or not row['start_at']:
+            continue
+        try:
+            start_at = datetime.fromisoformat(normalize_due(row['start_at']))
+        except ValueError:
+            continue
+        try:
+            due = normalize_due(row['due_at'])
+        except ValueError:
+            due = None
+        end_at = datetime.fromisoformat(due) if due else start_at
+        if end_at <= start_at:
+            end_at = start_at + timedelta(hours=2)
+        fixed_exams.append((row, start_at, end_at))
+
     term = store.get_term_with_calendar()
     start = term['start'] if term['manual'] else term['calendar']['start'] or term['start']
-    if not start:
+    first = None
+    times: list[time] = []
+    duration = timedelta()
+    if start:
+        first = date.fromisoformat(start)
+        first -= timedelta(days=first.weekday())
+        try:
+            times = [time.fromisoformat(value) for value in term['times']]
+            duration = timedelta(minutes=term['duration'])
+            if not times or duration <= timedelta():
+                raise ValueError
+        except (TypeError, ValueError):
+            raise HTTPException(409, '请先在学期设置里填写有效的上课时间和节次时长') from None
+    elif timetable_rows or not (schedule_rows or fixed_exams):
+        # 有课程需要按周展开、或当前没有任何可导出的日程/定时考试时，仍提示先配置学期起点。
         raise HTTPException(409, '请先在学期设置里填写开学第一周周一')
-    first = date.fromisoformat(start)
-    first -= timedelta(days=first.weekday())
-    try:
-        times = [time.fromisoformat(value) for value in term['times']]
-        duration = timedelta(minutes=term['duration'])
-        if not times or duration <= timedelta():
-            raise ValueError
-    except (TypeError, ValueError):
-        raise HTTPException(409, '请先在学期设置里填写有效的上课时间和节次时长') from None
 
     lines = [
         'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Study Inbox//CN',
@@ -736,38 +760,26 @@ def _build_schedule_ics(store: Store) -> Response:
             lines.extend(['BEGIN:VALARM', 'TRIGGER:-PT24H', 'ACTION:DISPLAY', f'DESCRIPTION:{summary}', 'END:VALARM'])
         lines.append('END:VEVENT')
 
-    for row in store.list_timetable():
-        try:
-            weeks = _weeks(row['weeks'])
-        except ValueError:
-            continue
-        if row['end'] > len(times):
-            raise HTTPException(409, '请先在学期设置里补全课程使用的节次时间')
-        for week in weeks:
-            day = first + timedelta(days=(week - 1) * 7 + row['day'] - 1)
-            event(f"course-{row['id']}-{day:%Y%m%d}", row['name'],
-                  datetime.combine(day, times[row['start'] - 1]),
-                  datetime.combine(day, times[row['end'] - 1]) + duration,
-                  location=row['room'], note='\n'.join(filter(None, (row['teacher'], row['note']))))
+    if first is not None:
+        for row in timetable_rows:
+            try:
+                weeks = _weeks(row['weeks'])
+            except ValueError:
+                continue
+            if row['end'] > len(times):
+                raise HTTPException(409, '请先在学期设置里补全课程使用的节次时间')
+            for week in weeks:
+                day = first + timedelta(days=(week - 1) * 7 + row['day'] - 1)
+                event(f"course-{row['id']}-{day:%Y%m%d}", row['name'],
+                      datetime.combine(day, times[row['start'] - 1]),
+                      datetime.combine(day, times[row['end'] - 1]) + duration,
+                      location=row['room'], note='\n'.join(filter(None, (row['teacher'], row['note']))))
 
-    for row in store.list_schedule_events():
+    for row in schedule_rows:
         event(f"schedule-{row['id']}", row['title'], datetime.fromisoformat(row['start_at']),
               datetime.fromisoformat(row['end_at']), location=row['location'], note=row['note'], alarm=True)
 
-    for row in store.list():
-        if row['type'] != 'exam' or not row['start_at']:
-            continue
-        try:
-            start_at = datetime.fromisoformat(normalize_due(row['start_at']))
-        except ValueError:
-            continue
-        try:
-            due = normalize_due(row['due_at'])
-        except ValueError:
-            due = None
-        end_at = datetime.fromisoformat(due) if due else start_at
-        if end_at <= start_at:
-            end_at = start_at + timedelta(hours=2)
+    for row, start_at, end_at in fixed_exams:
         event(f"task-{row['id']}", row['title'], start_at, end_at,
               note='\n'.join(filter(None, (row['course'], row['source'], row['url']))),
               url=row['url'], alarm=True)
