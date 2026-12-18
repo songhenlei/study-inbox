@@ -484,3 +484,41 @@ def test_schedule_export_rejects_missing_period_times(api, monkeypatch):
     result = client.get('/api/export/schedule.ics')
     assert result.status_code == 409
     assert '上课时间' in result.json()['detail']
+
+
+def test_schedule_export_allows_schedule_and_exam_without_term_start_when_no_courses(api):
+    client, store = api
+    url = '/api/export/schedule.ics'
+    # 完全空库且无学期起点 -> 仍返回 409
+    assert client.get(url).status_code == 409
+
+    # 没有课程但有日程与固定考试 -> 不要求学期起点，允许导出 200
+    store.create_schedule_event({
+        'title': '无课表日程',
+        'start_at': '2026-12-18T10:00:00',
+        'end_at': '2026-12-18T11:00:00',
+        'note': '单独导出',
+    })
+    store.upsert({
+        'id': 'fixed-no-term',
+        'source': 'jw',
+        'type': 'exam',
+        'title': '定时考试',
+        'course': '线性代数',
+        'start_at': '2026-12-19T14:00:00',
+        'due_at': '2026-12-19T16:00:00',
+    })
+    ok = client.get(url)
+    assert ok.status_code == 200
+    text = ok.text.replace('\r\n ', '')
+    assert text.count('BEGIN:VEVENT') == 2
+    assert 'SUMMARY:无课表日程' in text and 'DESCRIPTION:单独导出' in text
+    assert 'SUMMARY:定时考试' in text and 'DTSTART;TZID=Asia/Shanghai:20261219T140000' in text
+
+    # 一旦存在课程但仍未配置开学第一周周一（如手机首导 PDF 无校历），必须返回 409 提醒设置，不静默排错周
+    store.replace_timetable([{
+        'day': 1, 'start': 1, 'end': 2, 'name': '高等数学', 'weeks': '1-16周', 'room': 'A101', 'teacher': '王老师',
+    }], source='import')
+    blocked = client.get(url)
+    assert blocked.status_code == 409
+    assert '第一周周一' in blocked.json()['detail']

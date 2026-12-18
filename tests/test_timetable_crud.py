@@ -205,7 +205,82 @@ def test_course_notes_validate_and_survive_replacement(client):
     store.replace_timetable([ROW], source='jw')
     imported, = [row for row in client.get(URL).json() if row['source'] == 'jw']
     assert imported['note'] == '保留'
-    store.replace_timetable([dict(ROW, kch='different')], source='import')
-    imported, = [row for row in client.get(URL).json() if row['source'] == 'import']
-    assert imported['note'] == '保留'
+    # 导入同槽位课程不覆盖教务来源、课程代码、学分与备注，也不产生重复行。
+    store.replace_timetable([dict(ROW, kch='different', credit=None)], source='import')
+    kept_jw, = [row for row in client.get(URL).json() if row['source'] == 'jw']
+    assert kept_jw['kch'] == '00123' and kept_jw['credit'] == '2.0' and kept_jw['note'] == '保留'
+    assert [row for row in client.get(URL).json() if row['source'] == 'import'] == []
     assert len(client.get(URL).json()) == 2
+
+    # 反向：先导入再加备注，后续教务同步同槽位时继承备注并取代 import 影子行。
+    other = dict(ROW, day=4, name='概率论', kch=None, credit=None)
+    store.replace_timetable([other], source='import')
+    imp_other, = [row for row in client.get(URL).json() if row['source'] == 'import']
+    assert client.patch(f'{URL}/{imp_other["id"]}', json={'note': '带公式表'}).status_code == 200
+    store.replace_timetable([ROW, dict(other, kch='00999', credit='3.0')], source='jw')
+    by_name = {row['name']: row for row in client.get(URL).json() if row['source'] != 'manual'}
+    assert set(by_name) == {'线性代数', '概率论'}
+    assert by_name['概率论']['source'] == 'jw'
+    assert by_name['概率论']['kch'] == '00999' and by_name['概率论']['credit'] == '3.0'
+    assert by_name['概率论']['note'] == '带公式表'
+
+
+def test_import_preserves_jw_course_metadata_and_notes_across_sequence(client):
+    from server.app import store
+
+    # 1) 教务同步课程 A（带课程代码、学分）并添加用户备注
+    store.replace_timetable([ROW], source='jw')
+    jw_a, = client.get(URL).json()
+    assert client.patch(f'{URL}/{jw_a["id"]}', json={'note': '带教材'}).status_code == 200
+
+    # 2) 导入同名同槽位但缺课程代码与学分的 A（模拟 PDF/文本导入）
+    import_a = {k: ROW[k] for k in ('day', 'start', 'end', 'name', 'weeks', 'room', 'teacher')}
+    res_a = client.post(URL + '/import', json=[import_a])
+    assert res_a.status_code == 200 and res_a.json() == {'count': 1}
+    after_a = client.get(URL).json()
+    assert len(after_a) == 1
+    assert after_a[0]['source'] == 'jw'
+    assert after_a[0]['kch'] == '00123' and after_a[0]['credit'] == '2.0'
+    assert after_a[0]['note'] == '带教材'
+
+    # 3) 再导入仅含 B 的课表：A（教务）不能消失，且保留代码/学分/备注；B 为 import
+    import_b = dict(day=5, start=1, end=2, name='大学物理', weeks='1-16周', room='B205', teacher='周老师')
+    res_b = client.post(URL + '/import', json=[import_b])
+    assert res_b.status_code == 200 and res_b.json() == {'count': 1}
+    after_b = {row['name']: row for row in client.get(URL).json()}
+    assert set(after_b) == {'线性代数', '大学物理'}
+    assert after_b['线性代数']['source'] == 'jw'
+    assert after_b['线性代数']['kch'] == '00123' and after_b['线性代数']['credit'] == '2.0'
+    assert after_b['线性代数']['note'] == '带教材'
+    assert after_b['大学物理']['source'] == 'import'
+
+    # 4) 重新同步教务 A：A 的教务来源/代码/学分/备注仍在，B 也在，无重复幽灵行
+    store.replace_timetable([ROW], source='jw')
+    final_rows = client.get(URL).json()
+    assert len(final_rows) == 2
+    by_name = {row['name']: row for row in final_rows}
+    assert by_name['线性代数']['source'] == 'jw'
+    assert by_name['线性代数']['kch'] == '00123' and by_name['线性代数']['credit'] == '2.0'
+    assert by_name['线性代数']['note'] == '带教材'
+    assert by_name['大学物理']['source'] == 'import'
+
+    # 5) 导出 ICS：A 按周展开不重复，且保留备注
+    store.set_term_settings({'manual': True, 'start': '2026-09-07', 'weeks': 16})
+    ics = client.get('/api/export/schedule.ics')
+    assert ics.status_code == 200
+    text = ics.text.replace('\r\n ', '')
+    assert text.count('SUMMARY:线性代数') == 8  # 1-16周(双) 共 8 周，无重复行
+    assert text.count('SUMMARY:大学物理') == 16
+    assert r'DESCRIPTION:林老师\n带教材' in text
+
+    # 6) 教务暂时同步空列表后再同步回 A，持久化备注仍可恢复
+    store.replace_timetable([], source='jw')
+    store.replace_timetable([ROW], source='jw')
+    recovered, = [row for row in client.get(URL).json() if row['name'] == '线性代数']
+    assert recovered['note'] == '带教材'
+
+    # 7) 用户显式清空备注后，重同步不应复活旧备注
+    assert client.patch(f'{URL}/{recovered["id"]}', json={'note': ''}).json()['note'] is None
+    store.replace_timetable([ROW], source='jw')
+    cleared, = [row for row in client.get(URL).json() if row['name'] == '线性代数']
+    assert cleared['note'] is None

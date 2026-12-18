@@ -508,6 +508,70 @@ def test_timetable_v2_replace_with_manual_import_text_clear_and_ignore_restore(e
     assert r_imp.json()['results'][0]['added_count'] == 1
     assert any(r['name'] == '计算机网络' and r['source'] == 'manual' for r in st.list_timetable())
 
+    # replace_import 保留已有教务课程及其代码/学分/备注，不产生重复行
+    jw_row = next(r for r in st.list_timetable() if r['source'] == 'jw')
+    r_note = client.post(
+        '/api/agent/v2/apply',
+        headers=headers,
+        json={
+            'dry_run': False,
+            'operations': [{'op': 'timetable.update', 'id': jw_row['id'], 'fields': {'note': '带讲义'}}],
+        },
+    )
+    assert r_note.status_code == 200
+    overlap_text = (
+        '周二 线性代数 (3-4节)1-16周(双)/场地:A302/教师:林老师\n'
+        '周五 大学物理 (1-2节)1-16周/场地:B205/教师:周老师'
+    )
+    r_rep_dry = client.post(
+        '/api/agent/v2/apply',
+        headers=headers,
+        json={'dry_run': True, 'operations': [{'op': 'timetable.import_text', 'text': overlap_text, 'mode': 'replace_import'}]},
+    )
+    assert r_rep_dry.status_code == 200
+    assert r_rep_dry.json()['results'][0]['deleted_count'] == 0
+    assert r_rep_dry.json()['results'][0]['added_count'] == 1
+
+    r_rep = client.post(
+        '/api/agent/v2/apply',
+        headers=headers,
+        json={'dry_run': False, 'operations': [{'op': 'timetable.import_text', 'text': overlap_text, 'mode': 'replace_import'}]},
+    )
+    assert r_rep.status_code == 200
+    assert r_rep.json()['results'][0]['deleted_count'] == 0
+    assert r_rep.json()['results'][0]['added_count'] == 1
+    jw_after = [r for r in st.list_timetable() if r['name'] == '线性代数' and r['source'] != 'manual']
+    assert len(jw_after) == 1
+    assert jw_after[0]['source'] == 'jw' and jw_after[0]['kch'] == '00123'
+    assert jw_after[0]['credit'] == '2.0' and jw_after[0]['note'] == '带讲义'
+
+    # 再次 replace_import 仅含 C：只替换 import 行 B，教务课程 A 与备注仍在
+    r_rep2 = client.post(
+        '/api/agent/v2/apply',
+        headers=headers,
+        json={
+            'dry_run': False,
+            'operations': [{
+                'op': 'timetable.import_text',
+                'text': '周四 离散数学 (6-7节)1-16周/场地:C101/教师:赵老师',
+                'mode': 'replace_import',
+            }],
+        },
+    )
+    assert r_rep2.status_code == 200
+    assert r_rep2.json()['results'][0]['deleted_count'] == 1
+    names_by_source = {(r['source'], r['name']): r for r in st.list_timetable()}
+    assert ('jw', '线性代数') in names_by_source
+    assert names_by_source[('jw', '线性代数')]['note'] == '带讲义'
+    assert ('import', '离散数学') in names_by_source
+    assert ('import', '大学物理') not in names_by_source
+
+    # 重同步教务 A，备注仍在且离散数学保留
+    st.replace_timetable([SAMPLE_JW_TT], source='jw')
+    names_after_sync = {(r['source'], r['name']): r for r in st.list_timetable()}
+    assert names_after_sync[('jw', '线性代数')]['note'] == '带讲义'
+    assert ('import', '离散数学') in names_after_sync
+
     # 4) timetable.clear 缺少 confirm: true -> 422 confirmation_required
     r_clr_no = client.post(
         '/api/agent/v2/apply',
