@@ -25,7 +25,6 @@ import org.studyinbox.mobile.core.SyncSnapshot
 import org.studyinbox.mobile.core.TaskQuery
 import org.studyinbox.mobile.core.local.LocalTaskBook
 import org.studyinbox.mobile.core.local.AgentFileBridge
-import org.studyinbox.mobile.core.local.TaskRules
 import org.studyinbox.mobile.core.local.PendingOp
 import org.studyinbox.mobile.core.local.PcTaskTypes
 import org.studyinbox.mobile.core.local.PlatformCatalog
@@ -254,14 +253,7 @@ class PhoneInboxModel(
         if (settings.address.isBlank()) return " · 未配置电脑，只保存在手机"
         val nowMillis = clockMillis()
         val stamp = now()
-        val fetchedIdentity = fetched.associateBy { TaskRules.prepare(it, stamp).id }
-        val snapshot = book.platformSnapshot(platform).map { task ->
-            val original = fetchedIdentity[task.id]
-            // Hash IDs are validated against snapshot identity fields before the Agent patch is applied.
-            if (task.nativeId.isNullOrBlank() && original != null) {
-                task.copy(title = original.title, course = original.course, type = original.type)
-            } else task
-        }
+        val snapshot = book.platformSnapshot(platform, fetched, stamp)
         val client = DeviceSyncClient(transport, { settings.address }, { settings.token })
         val pending = book.pendingOps(platform)
         val draft = client.requestFor(
@@ -284,7 +276,10 @@ class PhoneInboxModel(
             val response = withContext(Dispatchers.IO) {
                 client.push(request)
             }
-            book.replacePlatform(platform, response.items, response.ignored, response.deleted, now(), unseededEditIds, sentOps)
+            book.replacePlatform(
+                platform, response.items, response.ignored, response.deleted, now(),
+                unseededEditIds, sentOps, response.statusOverrides,
+            )
             book.putMeta("pc.revision.$platform", response.revision.toString())
             " · 已同步到电脑" + pushAgentEdits(platform)?.let { " · $it" }.orEmpty()
         } catch (error: ApiException) {

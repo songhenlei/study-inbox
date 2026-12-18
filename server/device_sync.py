@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from adapters.registry import ADAPTERS
-from core.store import AgentValidationError, FIELDS, make_id, normalize_due
+from core.store import AgentValidationError, DEVICE_TASK_TYPES, FIELDS, make_id, normalize_due
 from server.agent_api import _require_agent_write_auth
 
 
@@ -65,7 +65,7 @@ def create_device_router(*, get_store, get_root, notify_change, task_model):
                 invalid('任务字段或 source 无效')
             if any(value is not None and not isinstance(value, str) for value in raw.values()):
                 invalid('Task fields must be strings or null')
-            if raw.get('type') not in {'homework', 'exam', 'notice'}:
+            if raw.get('type') not in DEVICE_TASK_TYPES:
                 invalid('v1 仅支持作业、考试、通知')
             if not isinstance(raw.get('title'), str) or not raw['title'].strip():
                 invalid('任务 title 必须非空')
@@ -92,7 +92,7 @@ def create_device_router(*, get_store, get_root, notify_change, task_model):
             if op['op'] == 'status' and (not isinstance(op.get('status'), str) or op.get('status') not in {'done', 'todo', 'unknown'}):
                 invalid('无效 status')
         try:
-            result = await run_in_threadpool(get_store().device_sync, platform, validated, ops, claim=payload.get('claim', False))
+            result = await run_in_threadpool(get_store().device_sync, platform, validated, ops)
         except AgentValidationError as exc:
             raise HTTPException(422, detail=exc.to_detail()) from None
         except sqlite3.Error:

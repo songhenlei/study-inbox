@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel
 from core.paste import parse
 from core.store import (
+    DEVICE_TASK_TYPES,
     FIELDS,
     QUIZ_FILTER_SOURCES,
     ManualDeadlineConflict,
@@ -1010,8 +1011,6 @@ def sync_platform(platform: str):
     cfg = ADAPTERS.get(platform)
     if cfg is None:
         raise HTTPException(404, f'unknown platform: {platform}')
-    if store.platform_owner(platform) == 'phone':
-        return {'synced': 0, 'platform': platform, 'skipped': 'phone_owned'}
     with sync_lock:
         previous = sync_state.get(platform, {})
         if previous.get('state') == 'running':
@@ -1042,7 +1041,7 @@ def sync_platform(platform: str):
     with sync_lock:
         sync_state[platform] = dict(
             state, state='ok', last_success_at=datetime.now(timezone.utc).isoformat(timespec='seconds'),
-            count=result['synced'],
+            count=result['synced'], skipped=result.get('skipped'),
         )
     _notify_change(f'sync:{platform}')
     return result
@@ -1163,6 +1162,9 @@ def _sync_platform_data(platform, cfg):
     except (OSError, subprocess.SubprocessError, ValueError):
         raise HTTPException(502, '适配器启动失败或输出无效') from None
     try:
+        phone_owned = store.platform_owner(platform) == 'phone'
+        if phone_owned:
+            items = [item for item in items if item['type'] not in DEVICE_TASK_TYPES]
         if items:
             store.upsert_many(items)
             store.prune_completed()
@@ -1186,7 +1188,10 @@ def _sync_platform_data(platform, cfg):
         raise HTTPException(502, '适配器输出无效') from None
     except sqlite3.Error:
         raise HTTPException(503, '同步写入失败，请稍后重试') from None
-    return {'synced': len(items), 'platform': platform}
+    result = {'synced': len(items), 'platform': platform}
+    if phone_owned:
+        result['skipped'] = 'phone_owned'
+    return result
 
 
 

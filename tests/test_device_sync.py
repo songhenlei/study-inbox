@@ -1,6 +1,8 @@
 """Offline device-sync contract and transaction tests (synthetic data only)."""
 import json
 import sqlite3
+import subprocess
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -44,18 +46,76 @@ def sync(c, payload):
 
 
 @pytest.mark.parametrize('platform', ['yiban', 'yuketang', 'jw', 'mooc', 'chaoxing'])
-def test_platform_claim_and_return_to_pc(env, monkeypatch, platform):
+def test_legacy_claim_does_not_stop_pc_after_upgrade_or_return(env, monkeypatch, platform):
     c, st, srv = env
-    p = body([task(platform=platform)], claim=True); p['platform'] = platform
-    result = sync(c, p)
-    assert result['owner'] == 'phone' and result['owns_platform'] is True
-    assert Store(st.path).platform_owner(platform) == 'phone'
-    assert c.post('/api/sync/' + platform).json() == dict(synced=0, platform=platform, skipped='phone_owned')
-    assert next(x for x in c.get('/api/adapters').json() if x['platform'] == platform)['owner'] == 'phone'
-    assert c.put('/api/platform-owner/' + platform, json={'owner': 'pc'}).json() == dict(platform=platform, owner='pc')
+    monkeypatch.setattr(srv, 'sync_state', {})
     monkeypatch.setattr(srv, '_sync_platform_data', lambda p, cfg: dict(synced=17, platform=p))
+    with st.connect() as db:
+        st._device_meta(db, 'platform_owner', {platform: 'phone'})
+    payload = dict(body([task(platform=platform)], claim=True), platform=platform)
+    assert Store(st.path).platform_owner(platform) == 'pc'
+    # The PC can sync while the phone is absent, including after upgrade.
     assert c.post('/api/sync/' + platform).json()['synced'] == 17
-    assert sync(c, body())['owner'] == 'pc'
+    result = sync(c, payload)
+    assert result['owner'] == 'pc' and result['owns_platform'] is True
+
+    endpoint = '/api/platform-owner/' + platform
+    assert c.put(endpoint, json={'owner': 'phone'}).status_code == 200
+    assert Store(st.path).platform_owner(platform) == 'phone'
+    assert c.put(endpoint, json={'owner': 'pc'}).json() == dict(platform=platform, owner='pc')
+    assert sync(c, payload)['owner'] == 'pc'
+    assert c.post('/api/sync/' + platform).json()['synced'] == 17
+
+
+def test_explicit_phone_owner_still_updates_jw_grades_and_innovation(env, monkeypatch):
+    c, st, srv = env
+    cookie = srv.ROOT / 'synthetic.json'
+    cookie.write_text('[]', encoding='utf-8')
+    monkeypatch.setattr(srv, 'sync_state', {})
+    monkeypatch.setattr(srv, '_sync_cookie_path', lambda _: cookie)
+    row = task(platform='jw', type='exam')
+    credit = dict(category='Synthetic category', required='2', earned=1, returned=None)
+    payload = dict(tasks=[row], scores=[dict(course='Synthetic course', score='90')],
+                   innovation=[credit], innovation_complete=True,
+                   innovation_fetched_at='2040-01-01T12:00:00')
+
+    def run(cmd, **kwargs):
+        Path(cmd[cmd.index('--out') + 1]).write_text(json.dumps(payload), encoding='utf-8')
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(srv.subprocess, 'run', run)
+    assert c.put('/api/platform-owner/jw', json={'owner': 'phone'}).status_code == 200
+    assert c.post('/api/sync/jw').json() == dict(synced=0, platform='jw', skipped='phone_owned')
+    assert st.list_scores('jw')[0]['score'] == '90'
+    assert st.list_innovation()['items'] == [credit]
+    assert not st.list_tasks_agent()
+    adapter = next(x for x in c.get('/api/adapters').json() if x['platform'] == 'jw')
+    assert adapter['sync']['skipped'] == 'phone_owned'
+
+    with st.connect() as db:
+        db.execute("UPDATE meta SET updated_at='2000-01-01T00:00:00' WHERE key='phone_task_lease.jw'")
+    assert st.platform_owner('jw') == 'pc'
+    assert c.post('/api/sync/jw').json() == dict(synced=1, platform='jw')
+    assert st.list_tasks_agent()[0]['id'] == row['id']
+
+
+def test_platform_observation_advances_shared_task_and_survives_stale_snapshots(env):
+    c, st, _ = env
+    todo = task(platform='chaoxing')
+    done = dict(todo, status='done')
+    for row, expected in zip((todo, done, done, todo), ('todo', 'done', 'done', 'done')):
+        returned = sync(c, dict(body([row]), platform='chaoxing'))
+        assert returned['items'][0]['status'] == expected
+        assert returned['status_overrides'] == []
+        assert st.list_tasks_agent()[0]['status'] == expected
+    st.upsert_many([todo])
+    assert st.list_tasks_agent()[0]['status'] == 'done'
+
+    another = task('pc', platform='chaoxing')
+    sync(c, dict(body([another]), platform='chaoxing'))
+    st.upsert_many([dict(another, status='done')])
+    returned = sync(c, dict(body([another]), platform='chaoxing'))
+    assert next(r for r in returned['items'] if r['id'] == another['id'])['status'] == 'done'
 
 
 def test_status_flags_pc_return_and_deleted_shield(env):
@@ -93,7 +153,12 @@ def test_stale_phone_done_snapshot_preserves_pc_reopen(env):
     assert patched.status_code == 200, patched.text
     assert patched.json()['status'] == 'todo' and patched.json()['confirmed_at'] is None
 
-    returned = sync(c, body([stale]))['items'][0]
+    st = Store(st.path)
+    st.upsert_many([stale])
+    assert st.list_tasks_agent()[0]['status'] == 'todo'
+    result = sync(c, body([stale]))
+    assert result['status_overrides'] == [task_id]
+    returned = result['items'][0]
     stored = st.list_tasks_agent()[0]
     for merged in (returned, stored):
         assert merged['status'] == 'todo'

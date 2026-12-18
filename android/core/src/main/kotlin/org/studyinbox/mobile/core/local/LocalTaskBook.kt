@@ -110,8 +110,23 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
         tables.tasks.filter { it.source == source }
     }
 
-    internal fun platformSnapshot(source: String): List<StudyTask> = read { tables ->
-        tables.tasks.filter { it.source == source }.map(tables::restoreAgentIdentity)
+    internal fun platformSnapshot(source: String, fetched: List<StudyTask>, now: String): List<StudyTask> = read { tables ->
+        val deleted = tables.deleted.map { it.kind to it.ref }.toSet()
+        val observed = fetched.asSequence()
+            .filter { it.source == source && it.title.isNotBlank() && it.type in PcTaskTypes.v1 }
+            .map { TaskRules.prepare(it, now) }
+            .filterNot { TaskRules.blocked(it, deleted) || TaskRules.dropQuizHomework(it) }
+            .associateBy { it.id }
+        val cached = tables.tasks.filter { it.source == source }.map(tables::restoreAgentIdentity)
+        // Fresh observations can include completed rows already pruned by the local inbox.
+        val cachedIds = cached.map { it.id }.toSet()
+        cached.map { task ->
+            val observation = observed[task.id] ?: return@map task
+            val snapshot = task.copy(status = observation.status, confirmedAt = observation.confirmedAt)
+            if (task.nativeId.isNullOrBlank()) {
+                snapshot.copy(title = observation.title, course = observation.course, type = observation.type)
+            } else snapshot
+        } + observed.values.filter { it.id !in cachedIds }
     }
 
     fun pendingOps(platform: String? = null): List<PendingOp> = read { tables ->
@@ -139,6 +154,7 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
     fun upsertIncoming(items: List<StudyTask>, now: String) {
         edit { tables ->
             val deleted = tables.deleted.map { it.kind to it.ref }.toSet()
+            val overrides = mutableMapOf<String, Set<String>>()
             for (raw in items) {
                 if (raw.source.isBlank() || raw.title.isBlank() || raw.type.isBlank()) continue
                 val prepared = TaskRules.prepare(raw, now)
@@ -146,11 +162,17 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
                 if (TaskRules.dropQuizHomework(prepared)) continue
                 val index = tables.tasks.indexOfFirst { it.id == prepared.id }
                 val previous = tables.tasks.getOrNull(index)
-                val merged = TaskRules.merge(previous, prepared, now)
+                val explicit = overrides.getOrPut(prepared.source) {
+                    tables.meta["pc.status_overrides.${prepared.source}"].orEmpty().split('\n').toSet()
+                }
+                val platformTask = TaskRules.merge(previous, prepared, now)
+                val merged = if (previous != null && prepared.id in explicit) {
+                    platformTask.copy(status = previous.status, confirmedAt = previous.confirmedAt)
+                } else platformTask
                 if (tables.ops.any { it.platform == prepared.source && it.taskId == prepared.id && it.op == AgentFileBridge.AGENT_QUEUE }) {
                     tables.rememberAgentIdentity(prepared)
                 }
-                val overlaid = overlayAgentEdits(tables, merged)
+                val overlaid = overlayPendingStatus(tables, overlayAgentEdits(tables, merged))
                 if (index >= 0) tables.tasks[index] = overlaid else tables.tasks += overlaid
             }
             pruneIn(tables, now)
@@ -226,8 +248,10 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
         now: String,
         unseededEditIds: Set<String> = emptySet(),
         sentOps: List<PendingOp> = emptyList(),
+        statusOverrides: List<String> = emptyList(),
     ) {
         edit { tables ->
+            tables.meta["pc.status_overrides.$source"] = statusOverrides.joinToString("\n")
             val deleted = deletedIds.toSet()
             val received = items.filter { it.source == source && it.id.isNotBlank() && it.type in PcTaskTypes.v1 }
             val receivedIds = received.map { it.id }.toSet()
@@ -255,7 +279,7 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
             for (raw in received) {
                 if (raw.id in keepIds || raw.id in deleted) continue
                 val row = overlayAgentEdits(tables, TaskRules.prepare(raw, now).copy(id = raw.id))
-                tables.tasks += if (raw.id in unseededEditIds) overlayPendingStatus(tables, row) else row
+                tables.tasks += overlayPendingStatus(tables, row)
             }
             for (id in ignoredIds.distinct()) {
                 if (id in keepIgnored) continue

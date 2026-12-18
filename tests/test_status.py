@@ -29,14 +29,14 @@ def test_local_done_survives_sync(tmp_path):
     assert store.list()[0]["status"] == "done"
 
 
-def test_undo_clears_confirmation_and_sync_can_set_done(tmp_path):
+def test_undo_clears_confirmation_and_survives_platform_done(tmp_path):
     store = Store(tmp_path / "t.db")
     store.upsert(_task())
     store.patch("chaoxing:x1", {"status": "done"})
     store.patch("chaoxing:x1", {"status": "todo"})
     assert store.list()[0]["confirmed_at"] is None
     store.upsert(_task(status="done"))
-    assert store.list()[0]["status"] == "done"
+    assert store.list()[0]["status"] == "todo"
 
 
 def test_platform_done_sets_done(tmp_path):

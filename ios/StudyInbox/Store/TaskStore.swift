@@ -20,7 +20,8 @@ struct TaskState {
             let old = tasks[task.id]
             var merged = TaskRules.merge(old, task, now: now)
             // An explicit reopen must survive a stale platform snapshot, even if the PC is offline.
-            if localStatus.contains(task.id), let old {
+            let overrides = meta["pc.status_overrides." + task.source]?.split(separator: "\n") ?? []
+            if (localStatus.contains(task.id) || overrides.contains(Substring(task.id))), let old {
                 merged.status = old.status
                 merged.confirmed_at = old.confirmed_at
             }
@@ -57,8 +58,18 @@ struct TaskState {
         }
     }
 
+    func syncSnapshot(platform: String, fetched: [StudyTask]) -> [StudyTask] {
+        var items = tasks.filter { $0.value.source == platform && $0.value.shared }
+        for task in fetched where task.source == platform && task.shared && deleted[task.id] == nil && !TaskRules.quiz(task) {
+            // Include fetched completions even when local retention has already pruned them.
+            items[task.id] = task
+        }
+        return Array(items.values)
+    }
+
     mutating func accept(_ response: DeviceResponse, sent: Set<String>) {
         let platform = response.platform
+        meta["pc.status_overrides." + platform] = response.status_overrides?.joined(separator: "\n")
         let previous = tasks
         let knownLocal = Set(tasks.values.filter { !$0.shared }.map(\.id))
         tasks = tasks.filter { $0.value.source != platform || !$0.value.shared }

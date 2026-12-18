@@ -493,6 +493,9 @@ def make_id(task):
     value = json.dumps([task.get(k) or '' for k in ('source', 'title', 'course', 'type')])
     return hashlib.sha1(value.encode('utf-8')).hexdigest()[:12]
 
+DEVICE_TASK_TYPES = frozenset({'homework', 'exam', 'notice'})
+
+
 def prepare(data):
     task = {k: data.get(k) for k in FIELDS}
     task['start_at'] = normalize_due(task['start_at'])
@@ -716,6 +719,9 @@ class Store:
             db.execute('PRAGMA temp_store=MEMORY')
             db.execute('BEGIN IMMEDIATE')
             db.execute('CREATE TABLE IF NOT EXISTS tasks (' + ', '.join(f'{k} TEXT' + (' PRIMARY KEY' if k == 'id' else '') for k in FIELDS) + ')')
+            db.execute('CREATE TABLE IF NOT EXISTS task_status_merge (id TEXT PRIMARY KEY, kind TEXT NOT NULL)')
+            db.execute('''CREATE TRIGGER IF NOT EXISTS remove_task_status_merge
+                AFTER DELETE ON tasks BEGIN DELETE FROM task_status_merge WHERE id = OLD.id; END''')
             if 'due_date_hint' not in {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}:
                 db.execute('ALTER TABLE tasks ADD COLUMN due_date_hint TEXT')
             db.execute('CREATE TABLE IF NOT EXISTS ignored (kind TEXT NOT NULL, ref TEXT NOT NULL, created_at TEXT, PRIMARY KEY (kind, ref))')
@@ -1532,7 +1538,7 @@ class Store:
 
     def upsert_many(
         self, items, *, protect_manual_deadline=False, expected_deadline=None,
-        preserve_existing_status=False, _db=None,
+        device_snapshot=False, _db=None,
     ):
         tasks = [prepare(item) for item in items]
         written: list[dict] = []
@@ -1547,6 +1553,11 @@ class Store:
                 ) in permanently_deleted:
                     continue
                 previous = db.execute('SELECT * FROM tasks WHERE id = ?', (task['id'],)).fetchone()
+                observed_done = task['status'] == 'done'
+                status_merge = db.execute(
+                    'SELECT kind FROM task_status_merge WHERE id = ?', (task['id'],)
+                ).fetchone() if previous else None
+                kind = status_merge['kind'] if status_merge else None
                 if previous:
                     if protect_manual_deadline and task['source'] == previous['source'] == 'manual':
                         saved = previous['due_at'], previous['due_date_hint']
@@ -1559,9 +1570,16 @@ class Store:
                         task['status'], task['confirmed_at'] = previous['status'], previous['confirmed_at']
                     task['created_at'] = previous['created_at']
                     task['updated_at'] = now()
-                    # 平台也报 done 时仍保留历史本地确认，后续同步才不会覆盖它。
-                    if preserve_existing_status or (previous['confirmed_at'] and previous['status'] == 'done'):
+                    keep_done = previous['status'] == 'done' and (
+                        previous['confirmed_at'] or kind == 'device_done' or device_snapshot
+                    )
+                    if kind == 'explicit' or keep_done or (device_snapshot and not observed_done):
                         task['status'], task['confirmed_at'] = previous['status'], previous['confirmed_at']
+                if device_snapshot and observed_done and (not previous or previous['status'] != 'done') and kind != 'explicit':
+                    # Hold a phone completion until the PC adapter also observes it.
+                    db.execute("INSERT OR IGNORE INTO task_status_merge VALUES (?, 'device_done')", (task['id'],))
+                elif not device_snapshot and observed_done and kind == 'device_done':
+                    db.execute('DELETE FROM task_status_merge WHERE id = ?', (task['id'],))
                 db.execute('INSERT INTO tasks (' + ','.join(FIELDS) + ') VALUES (' + ','.join('?' for _ in FIELDS) + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in FIELDS if k not in ('id', 'created_at')), tuple(task[k] for k in FIELDS))
                 written.append(task)
             hashed = [t for t in written if ':' not in t['id'] and t['source'] != 'manual']
@@ -1969,6 +1987,9 @@ class Store:
             'UPDATE tasks SET status=?, due_at=?, due_date_hint=?, confirmed_at=?, updated_at=? WHERE id=?',
             (task['status'], task['due_at'], task['due_date_hint'], task['confirmed_at'], task['updated_at'], task_id),
         )
+        if 'status' in updates and task['source'] != 'manual':
+            db.execute("INSERT INTO task_status_merge VALUES (?, 'explicit') "
+                       "ON CONFLICT(id) DO UPDATE SET kind=excluded.kind", (task_id,))
         return task
 
     def list_deleted(self) -> list[dict]:
@@ -2378,7 +2399,7 @@ class Store:
                 )
             return dict(task_row)
 
-        def task_save_update(task_row: dict) -> dict:
+        def task_save_update(task_row: dict, fields: dict) -> dict:
             tasks_by_id[task_row['id']] = dict(task_row)
             if not simulate:
                 assert db is not None
@@ -2387,6 +2408,9 @@ class Store:
                     'UPDATE tasks SET ' + ', '.join(f'{k}=?' for k in cols) + ' WHERE id=?',
                     tuple(task_row[k] for k in cols) + (task_row['id'],),
                 )
+                if 'status' in fields and task_row['source'] != 'manual':
+                    db.execute("INSERT INTO task_status_merge VALUES (?, 'explicit') "
+                               "ON CONFLICT(id) DO UPDATE SET kind=excluded.kind", (task_row['id'],))
             return dict(task_row)
 
         def public_sched(row: dict) -> dict:
@@ -2849,7 +2873,7 @@ class Store:
                     raise AgentValidationError('not_found', f'未找到 id={task_id} 的任务', index=idx, extra={'id': task_id})
                 before = dict(existing)
                 updated = self._validate_task_fields(fields_in, idx, is_add=False, existing=existing, stamp=stamp)
-                after = task_save_update(updated)
+                after = task_save_update(updated, fields_in)
                 risk = existing['source'] != 'manual'
                 summary['updated'] += 1
                 affected.add('tasks')
@@ -2884,7 +2908,7 @@ class Store:
                     if existing is not None:
                         before = dict(existing)
                         updated = self._validate_task_fields(entry_in, idx, is_add=False, existing=existing, stamp=stamp)
-                        after = task_save_update(updated)
+                        after = task_save_update(updated, entry_in)
                         risk = existing['source'] != 'manual'
                         summary['updated'] += 1
                         affected.add('tasks')
@@ -2962,7 +2986,7 @@ class Store:
                         existing = matched[0]
                         before = dict(existing)
                         updated = self._validate_task_fields(entry_in, idx, is_add=False, existing=existing, stamp=stamp)
-                        after = task_save_update(updated)
+                        after = task_save_update(updated, entry_in)
                         risk = existing['source'] != 'manual'
                         summary['updated'] += 1
                         item = {
@@ -3529,16 +3553,25 @@ class Store:
 
     @staticmethod
     def _platform_owners(db) -> dict:
-        row = db.execute("SELECT value FROM meta WHERE key='platform_owner'").fetchone()
+        row = db.execute("SELECT value FROM meta WHERE key='explicit_platform_owner'").fetchone()
         try:
             value = json.loads(row['value']) if row else {}
         except (ValueError, TypeError):
             return {}
         return value if isinstance(value, dict) else {}
 
+    @staticmethod
+    def _active_phone_owner(db, platform: str) -> bool:
+        row = db.execute(
+            'SELECT updated_at FROM meta WHERE key=?', (f'phone_task_lease.{platform}',)
+        ).fetchone()
+        cutoff = (datetime.fromisoformat(now()) - timedelta(minutes=15)).isoformat(timespec='seconds')
+        return row is not None and row['updated_at'] > cutoff
+
     def platform_owner(self, platform: str) -> str:
         with contextlib.closing(self.connect()) as db:
-            return 'phone' if self._platform_owners(db).get(platform) == 'phone' else 'pc'
+            active = self._platform_owners(db).get(platform) == 'phone' and self._active_phone_owner(db, platform)
+            return 'phone' if active else 'pc'
 
     @staticmethod
     def _device_meta(db, key, value):
@@ -3554,24 +3587,25 @@ class Store:
                 db.execute('BEGIN IMMEDIATE')
                 owners = self._platform_owners(db)
                 owners[platform] = owner
-                self._device_meta(db, 'platform_owner', owners)
+                self._device_meta(db, 'explicit_platform_owner', owners)
+                self._device_meta(db, f'phone_task_lease.{platform}', owner)
                 revision = self._write_revision_in_tx(db)
             self._version = revision
 
-    def device_sync(self, platform: str, items: list[dict], ops: list[dict], *, claim=False) -> dict:
+    def device_sync(self, platform: str, items: list[dict], ops: list[dict]) -> dict:
         # One connection/transaction for every existing merge, operation and cleanup.
         with self._write_lock:
             with contextlib.closing(self.connect()) as db, db:
                 db.execute('BEGIN IMMEDIATE')
                 owners = self._platform_owners(db)
-                if claim:
-                    owners[platform] = 'phone'
-                    self._device_meta(db, 'platform_owner', owners)
+                phone_owned = owners.get(platform) == 'phone'
+                if phone_owned:
+                    self._device_meta(db, f'phone_task_lease.{platform}', 'phone')
                 row = db.execute("SELECT value FROM meta WHERE key='device_task_platforms'").fetchone()
                 mapping = json.loads(row['value']) if row else {}
                 for task in list(db.execute('SELECT id,source FROM tasks')) + items:
                     mapping[task['id']] = task['source']
-                self.upsert_many(items, preserve_existing_status=True, _db=db)
+                self.upsert_many(items, device_snapshot=True, _db=db)
                 for index, op in enumerate(ops):
                     task_id = op['id']
                     target = db.execute('SELECT source FROM tasks WHERE id=?', (task_id,)).fetchone()
@@ -3600,11 +3634,18 @@ class Store:
                 revision = self._write_revision_in_tx(db)
                 result = {
                     'ok': True, 'platform': platform,
-                    'owner': 'phone' if owners.get(platform) == 'phone' else 'pc',
+                    'owner': 'phone' if phone_owned else 'pc',
                     'revision': revision, 'server_time': datetime.now(BEIJING_TZ).isoformat(timespec='seconds'),
-                    'items': [dict(r) for r in db.execute('SELECT * FROM tasks WHERE source=? ORDER BY id', (platform,))],
+                    'items': [dict(r) for r in db.execute(
+                        'SELECT * FROM tasks WHERE source=? ORDER BY id', (platform,)
+                    ) if r['type'] in DEVICE_TASK_TYPES],
                     'owns_platform': True,
                 }
+                overridden = {r['id'] for r in db.execute(
+                    "SELECT o.id FROM task_status_merge o JOIN tasks t ON t.id=o.id WHERE t.source=? AND o.kind='explicit'",
+                    (platform,),
+                )}
+                result['status_overrides'] = [task['id'] for task in result['items'] if task['id'] in overridden]
                 for table in ('ignored', 'deleted'):
                     result[table] = sorted(r['ref'] for r in db.execute(
                         f"SELECT ref FROM {table} WHERE kind='task'"

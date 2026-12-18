@@ -38,13 +38,13 @@ PC 是任务共享 hub；Android 自己登录、抓取并维护本地库，通�
 
 ## POST /api/device/sync
 
-请求体上限 2 MiB。必填 `device_id`（非空字符串）、`platform`、`items` 数组、`ops` 数组、`client_time`（ISO 时间）；`claim` 是可选布尔值，默认 false。不支持额外字段。
+请求体上限 2 MiB。必填 `device_id`（非空字符串）、`platform`、`items` 数组、`ops` 数组、`client_time`（ISO 时间）；`claim` 是兼容旧客户端的可选布尔值。平台归属由 PUT 接口设置。不支持额外字段。
 
 ```json
 {
   "device_id": "android-example",
   "platform": "yiban",
-  "claim": true,
+  "claim": false,
   "items": [{
     "id": "yiban:hw:123",
     "source": "yiban",
@@ -88,7 +88,7 @@ ID 必须已由客户端生成并与 PC `make_id` 一致：native_id 非空时�
 {
   "ok": true,
   "platform": "yiban",
-  "owner": "phone",
+  "owner": "pc",
   "revision": 123,
   "server_time": "2026-12-17T09:00:05+08:00",
   "items": [{
@@ -102,35 +102,36 @@ ID 必须已由客户端生成并与 PC `make_id` 一致：native_id 非空时�
   }],
   "ignored": [],
   "deleted": [],
+  "status_overrides": ["yiban:hw:123"],
   "owns_platform": true
 }
 ```
 
-items 是事务内该平台最终全部任务行，包含任务级忽略项，以便手机保存完整快照并单独应用 flags。ignored/deleted 只包含该平台任务级 ID，不包含课程级或课表级标记。`owns_platform` 固定 true，实际抓取归属看 `owner`。
+items 是事务内该平台协议覆盖的最终任务行，包含任务级忽略项，以便手机保存完整快照并单独应用 flags。ignored/deleted 只包含该平台任务级 ID，不包含课程级或课表级标记。`status_overrides` 列出当前存在的显式状态覆盖任务 ID，供移动端离线保留手动状态。`owns_platform` 为兼容字段，固定 true，归属看 `owner`。
 
 ## 平台归属
 
-`meta['platform_owner']` 是 JSON 对象，缺省 owner 为 pc。`claim:true` 原子地将本次平台置为 phone；不传或 false 均不改变既有归属。
+默认由电脑采集。升级后旧归属记录与手机快照中的 `claim` 字段均仅作兼容，由 PUT 写入的明确归属保存在 `meta['explicit_platform_owner']`。
 
 `PUT /api/platform-owner/yiban` 请求 `{"owner":"pc"}` 或 `{"owner":"phone"}`，返回 `{"platform":"yiban","owner":"pc"}`。平台名和 owner 无效返回 422；鉴权、Host/Origin 写保护同上。成功持久化 revision 并发布 tasks 变更通知。
 
-phone 归属下，`POST /api/sync/yiban` 在启动适配器前返回 HTTP 200：
+phone 归属下，电脑仍执行适配器并保存成绩、二课、课表、校历、网课等数据。作业、考试和通知由手机提供。响应带 `skipped: phone_owned`，其中 `synced` 为电脑写入流程接收的其他任务数，例如：
 
 ```json
 {"synced":0,"platform":"yiban","skipped":"phone_owned"}
 ```
 
-交回 pc 后恢复现有 PC 同步流程。`GET /api/adapters` 增加每项 owner；Agent v2 adapters 保持原有字段集合。归属控制后续 PC 抓取请求，不会取消已开始运行的适配器。device/sync 本身不要求 owner 已为 phone，因此可用 claim 首次接管，也可在 owner=pc 时交换任务。
+手机归属在设置时生效，每次成功的设备同步续期 15 分钟。过期时电脑恢复写入全部数据。可用同一 PUT 接口传 `{"owner":"pc"}` 立即交回。手机仍可继续交换任务。Web 连接状态可通过 `GET /api/adapters` 看到 owner 和最近同步的 skipped 标记。
 
 ## 合并、事务与冲突
 
-先校验整批请求，再以 `BEGIN IMMEDIATE` 单事务执行：claim → upsert_many → ops → prune_completed → prune_expired_exams → 当前平台 quiz 清理（学习通/雨课堂）→ 持久化来源映射和 revision → 读取响应快照 → commit。所有被复用的方法接受内部 `_db` 参数；在设备事务内不另行提交或递增 revision，其他原有调用保持行为。
+先校验整批请求，再以 `BEGIN IMMEDIATE` 单事务执行：upsert_many → ops → prune_completed → prune_expired_exams → 当前平台 quiz 清理（学习通/雨课堂）→ 持久化来源映射和 revision → 读取响应快照 → commit。所有被复用的方法接受内部 `_db` 参数；在设备事务内不另行提交或递增 revision，其他原有调用保持行为。
 
 沿用 PC 规则：永久删除的任务/课程不再写入；保留 PC 已确认 done 及确认时间；忽略任务仍入库；已完成且无截止或已过截止的作业/通知清理（被忽略项保留）；考试按原有结束时间规则保留 7 天；章节测验/练习按原有过滤规则清理。清理沿用 PC 同步的全库 completed/exam 清理范围，quiz 限本次适用平台。
 
 手机快照通过 upsert 合并，不因缺少某条自动删 PC 行；删除必须发送 delete op。成功后手机用响应替换本地该平台任务集合并应用 ignored/deleted，再清已确认提交的 pending ops。没有增量游标，也不以 client_time 做字段时间戳竞争。
 
-`items` 是平台快照，负责更新普通平台字段，并为新任务提供初始 `status` 和 `confirmed_at`。已有任务的这两个字段以 PC 当前值为准。因此，手机抓取到的「已交」如果仅通过快照上报，只能为新任务设置初始状态。
+`items` 是平台快照，负责更新普通平台字段，并为新任务提供初始 `status` 和 `confirmed_at`。平台观察到 done 会推进已存在的待办。已有 done 可以抵御旧手机快照。手机首先观察到的 done 也会抵御电脑的旧待办，直到电脑适配器也观察到 done；显式状态覆盖（包括重开的 todo）优先于平台快照。升级前带确认时间的 done 继续保护。旧库未记录 todo 的来源，因此升级前普通待办和手动重开无法可靠区分。
 
 `ops` 是手机尚待同步的显式用户操作，在合入快照后按数组顺序执行。`status` op 优先于快照合并后的状态，按 PC PATCH 规则设置或清空 `confirmed_at`。永久删除优先于快照和状态操作。手机以 PC 返回的最终状态为准。网络响应丢失可重发，revision 每个成功请求递增一次。
 

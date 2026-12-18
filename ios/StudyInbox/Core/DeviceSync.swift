@@ -9,7 +9,7 @@ struct DeviceOp: Codable {
 struct DeviceRequest: Encodable {
     let device_id: String
     let platform: String
-    let claim = true
+    let claim = false
     let items: [StudyTask]
     let ops: [DeviceOp]
     var client_time = TaskRules.clock() + "+08:00"
@@ -22,6 +22,7 @@ struct DeviceResponse: Decodable {
     let items: [StudyTask]
     let ignored: [String]
     let deleted: [String]
+    var status_overrides: [String]? = nil
 }
 
 enum DeviceSync {

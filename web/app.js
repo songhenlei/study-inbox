@@ -3193,6 +3193,7 @@ function platformStatus(item) {
     const last = state.last_success_at ? " · 上次成功 " + relativeTime(timestamp(state.last_success_at)) : "";
     return "同步失败 · 旧记录还在" + last;
   }
+  if (state?.state === "ok" && state.skipped === "phone_owned") return "手机负责作业、考试和通知 · 电脑已同步其他数据";
   if (state?.state === "ok") return "同步成功 · 本次读到 " + state.count + " 条";
   return item.logged_in ? "已登录 · 还没同步过" : "未登录";
 }
@@ -3520,7 +3521,7 @@ async function syncPlatform(platform) {
   }
   const result = await response.json();
   if (!Number.isInteger(result?.synced) || result.synced < 0) throw new Error("服务返回的同步条数异常");
-  return result.synced;
+  return result;
 }
 
 async function syncTasks(items) {
@@ -3544,8 +3545,12 @@ async function syncTasks(items) {
     const results = await Promise.all(items.map(async (item) => {
       const name = Object.hasOwn(sources, item.platform) ? sources[item.platform] : item.label;
       try {
-        const count = await syncPlatform(item.platform);
-        showToast(name + "本次读到 " + count + " 条", { type: "success", duration: 2500 });
+        const result = await syncPlatform(item.platform);
+        if (result.skipped === "phone_owned") {
+          showToast(name + "作业、考试和通知由手机负责，本次电脑跳过这些任务", { duration: 3500 });
+        } else {
+          showToast(name + "本次读到 " + result.synced + " 条", { type: "success", duration: 2500 });
+        }
         return true;
       } catch (error) {
         const reason = error instanceof TypeError ? "无法连接本机服务" : error.name === "TimeoutError" ? "请求超时" : error.message;

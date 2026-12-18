@@ -83,9 +83,26 @@ final class StudyInboxTests: XCTestCase {
         let data = try JSONEncoder().encode(payload)
         let row = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? Row)
         XCTAssertEqual(row["device_id"] as? String, "ios-example")
-        XCTAssertEqual(row["claim"] as? Bool, true)
+        XCTAssertEqual(row["claim"] as? Bool, false)
         XCTAssertEqual((row["ops"] as? [Row])?.first?["status"] as? String, "done")
         XCTAssertThrowsError(try JSONDecoder().decode(DeviceResponse.self, from: Data(#"{"ok":true,"platform":"yiban","revision":1,"ignored":[],"deleted":[]}"#.utf8)))
+    }
+
+    func testSyncSnapshotSeparatesPlatformCompletionFromExplicitReopen() throws {
+        let date = try XCTUnwrap(TaskRules.formatter().date(from: now))
+        let done = StudyTask("chaoxing", "1", "homework", "第一章作业", status: "done", now: now)
+        var todo = done
+        todo.status = "todo"
+        var state = TaskState()
+        state.ingest([done], at: date)
+        XCTAssertNil(state.tasks[done.id])
+        XCTAssertEqual(state.syncSnapshot(platform: "chaoxing", fetched: [done]).first?.status, "done")
+
+        state.accept(DeviceResponse(ok: true, platform: "chaoxing", revision: 1, items: [todo],
+                                    ignored: [], deleted: [], status_overrides: [todo.id]), sent: [])
+        state.ingest([done], at: date)
+        XCTAssertEqual(state.tasks[todo.id]?.status, "todo")
+        XCTAssertEqual(state.syncSnapshot(platform: "chaoxing", fetched: [done]).first?.status, "done")
     }
 
     func testLoginDetection() throws {
