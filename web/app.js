@@ -2306,8 +2306,9 @@ const assistantPage = (() => {
     configForm.elements.model.value = configState.model;
     configForm.elements.key.value = "";
     keySavedEl.hidden = !configState.key_saved;
+    keySavedEl.textContent = "已保存 Key（本机）· 同一服务可留空";
     configForm.elements.key.placeholder = configState.key_saved
-      ? "留空保存则保持已保存的 key 不变"
+      ? "同一服务可留空，切换服务须重新填写"
       : "输入 API Key";
     updateConfigIndicators();
   }
@@ -2357,18 +2358,25 @@ const assistantPage = (() => {
     if (!/^https?:\/\//i.test(data.base_url) || !data.model) {
       return status(configStatus, "请输入 HTTP 或 HTTPS 地址和模型名。", true);
     }
-    if (key.trim()) data.key = key.trim();
+    let sameOrigin = false;
+    try {
+      const origin = new URL(data.base_url).origin;
+      sameOrigin = configState.key_saved && origin === new URL(configState.base_url).origin;
+    } catch {
+      return status(configStatus, "请输入有效的模型地址。", true);
+    }
+    if (key.trim()) {
+      data.key = key.trim();
+    } else if (!sameOrigin) {
+      configForm.elements.key.focus();
+      return status(configStatus, "请为当前服务重新填写 API Key。", true);
+    }
     setConfigBusy(true);
     status(configStatus, "保存中…");
     try {
       const saved = await jsonApi(endpoint + "config", { method: "PUT", data });
       loadedConfig = true;
-      showConfig({
-        ...data,
-        key_saved: data.key ? true : configState.key_saved,
-        configured: Boolean(data.key || configState.key_saved),
-        ...saved,
-      });
+      showConfig(saved);
       status(configStatus, "配置已保存。");
     } catch (error) {
       status(configStatus, error.message, true);
@@ -3004,7 +3012,11 @@ const assistantPage = (() => {
       activeSessionId = targetSessionId;
       loadedSessionId = targetSessionId;
 
-      const userEntry = { role: "user", content: input, filenames: files.map(file => file.name) };
+      const userEntry = {
+        role: "user",
+        content: result.user_message ?? "",
+        filenames: result.filenames ?? [],
+      };
       activeMessages.push(userEntry);
       messagesEl.append(createMessageNode(userEntry));
 

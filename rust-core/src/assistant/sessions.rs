@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
-use super::{ApiError, ApiResult, random_id};
+use super::{ApiError, ApiResult, random_id, redact_text};
 
 const FILE: &str = "assistant-sessions.json";
 const DEFAULT_TITLE: &str = "新会话";
@@ -29,6 +29,36 @@ impl Sessions {
         Ok(result)
     }
 
+    pub(super) fn scrub(&self, cache: &Path, secrets: &[&str]) -> ApiResult<()> {
+        let _guard = self.0.lock().unwrap();
+        let mut sessions = load(cache)?;
+        let mut changed = false;
+        for session in &mut sessions {
+            let title = session["title"].as_str().unwrap().to_owned();
+            let mut clean_title = redact_text(&title, secrets);
+            let messages = session["messages"].as_array_mut().unwrap();
+            if let Some(first) = messages.iter().find(|message| message["role"] == "user") {
+                let content = first["content"].as_str().unwrap();
+                let clean = redact_text(content, secrets);
+                // Older auto-titles can contain a truncated prefix of a credential.
+                if clean != content && title == auto_title(content) {
+                    clean_title = auto_title(&clean);
+                }
+            }
+            for message in messages {
+                changed |= scrub_text(&mut message["content"], secrets);
+            }
+            if clean_title != title {
+                session["title"] = json!(clean_title);
+                changed = true;
+            }
+        }
+        if changed {
+            save(cache, sessions)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn list(&self, cache: &Path) -> ApiResult<Value> {
         self.read(cache, |sessions| {
             let mut ordered: Vec<_> = sessions.iter().collect();
@@ -37,8 +67,8 @@ impl Sessions {
         })
     }
 
-    pub(super) fn create(&self, cache: &Path, title: Option<&Value>) -> ApiResult<Value> {
-        let title = checked_title(title, true)?;
+    pub(super) fn create(&self, cache: &Path, title: Option<&Value>, secrets: &[&str]) -> ApiResult<Value> {
+        let title = redact_text(checked_title(title, true)?, secrets);
         self.update(cache, |sessions| {
             let id = loop {
                 let id = random_id("无法生成会话编号")?;
@@ -58,11 +88,11 @@ impl Sessions {
         self.read(cache, |sessions| Ok(sessions[index(sessions, id)?].clone()))
     }
 
-    pub(super) fn rename(&self, cache: &Path, id: &str, title: Option<&Value>) -> ApiResult<Value> {
+    pub(super) fn rename(&self, cache: &Path, id: &str, title: Option<&Value>, secrets: &[&str]) -> ApiResult<Value> {
         self.update(cache, |sessions| {
             let index = index(sessions, id)?;
             let session = &mut sessions[index];
-            session["title"] = json!(checked_title(title, false)?);
+            session["title"] = json!(redact_text(checked_title(title, false)?, secrets));
             session["updated_at"] = json!(now());
             Ok(summary(session))
         })
@@ -96,12 +126,26 @@ impl Sessions {
             ]);
             let title = message.trim();
             if first_user && default_title && !title.is_empty() {
-                session["title"] = json!(title.chars().take(30).collect::<String>().trim_end());
+                session["title"] = json!(auto_title(title));
             }
             session["updated_at"] = json!(now);
             Ok(session["title"].clone())
         })
     }
+}
+
+fn auto_title(message: &str) -> String {
+    message.trim().chars().take(30).collect::<String>().trim_end().to_owned()
+}
+
+fn scrub_text(value: &mut Value, secrets: &[&str]) -> bool {
+    let text = value.as_str().unwrap();
+    let clean = redact_text(text, secrets);
+    if clean == text {
+        return false;
+    }
+    *value = json!(clean);
+    true
 }
 
 fn index(sessions: &[Value], id: &str) -> ApiResult<usize> {
