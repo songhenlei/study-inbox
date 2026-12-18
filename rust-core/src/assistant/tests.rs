@@ -17,7 +17,7 @@ fn config_at(base_url: &str) -> Value {
 fn config_roundtrip_preserves_key_without_exposing_it() {
     let dir = tempfile::tempdir().unwrap();
     let assistant = Assistant::new(dir.path().join(".cache"));
-    assert_eq!(assistant.load_config().unwrap().public()["configured"], false);
+    assert_eq!(assistant.load_config().unwrap().public("")["configured"], false);
     let saved = assistant.save_config(&config_at("https://example.invalid/v1/")).unwrap();
     assert_eq!(saved, json!({"configured":true,"base_url":"https://example.invalid/v1",
         "model":"synthetic-model","key_saved":true}));
@@ -102,6 +102,7 @@ fn respond(req: Request, status: u16, message: Value) {
 
 #[test]
 fn openai_chat_executes_whitelist_and_keeps_last_successful_dry_run() {
+    const TOKEN: &str = "synthetic-test-key-sync-token";
     let server = tiny();
     let endpoint = format!("http://{}/v1", server.server_addr());
     let thread = thread::spawn(move || {
@@ -115,13 +116,17 @@ fn openai_chat_executes_whitelist_and_keeps_last_successful_dry_run() {
             assert_eq!(data["tools"].as_array().unwrap().len(), 7);
             assert!(data.get("reasoning_effort").is_none());
             assert!(!data.to_string().contains(KEY));
+            assert!(!data.to_string().contains("-sync-token"));
             let message = if round == 0 {
                 json!({"content":null,"tool_calls":[
                     tool_call("call_1","get_tasks",json!({"type":"exam&extra=true","include_ignored":true})),
                     tool_call("call_2","propose_schedule_ops",json!({"operations":[operation()]})),
                     tool_call("call_3","propose_schedule_ops",json!({"operations":[{"op":"schedule.delete","id":456}]})),
                     tool_call("call_4","propose_schedule_ops",json!({"operations":[{"op":"timetable.clear"}]})),
-                    tool_call("call_5","shell",json!({}))
+                    tool_call("call_5","shell",json!({})),
+                    tool_call("call_6","propose_schedule_ops",json!({
+                        "operations":[{"op":"schedule.add","title":TOKEN}]
+                    }))
                 ]})
             } else {
                 let messages = data["messages"].as_array().unwrap();
@@ -129,6 +134,8 @@ fn openai_chat_executes_whitelist_and_keeps_last_successful_dry_run() {
                 assert_eq!(messages[3]["tool_call_id"], "call_1");
                 assert!(messages[6]["content"].as_str().unwrap().contains("422"));
                 assert!(messages[7]["content"].as_str().unwrap().contains("422"));
+                assert!(messages[8]["content"].as_str().unwrap().contains("不得包含凭据"));
+                assert!(messages[3]["content"].as_str().unwrap().contains("[已隐藏]"));
                 json!({"content":format!("请确认预览 {KEY}")})
             };
             respond(req, 200, json!({"choices":[{"message":message}]}));
@@ -141,7 +148,7 @@ fn openai_chat_executes_whitelist_and_keeps_last_successful_dry_run() {
     let mock = |path: &str, body: Option<&Value>| {
         calls.borrow_mut().push(path.to_owned());
         match path {
-            "/tasks?type=exam%26extra%3Dtrue&include_ignored=true" => Ok(json!({"revision":7,"tasks":[]})),
+            "/tasks?type=exam%26extra%3Dtrue&include_ignored=true" => Ok(json!({"revision":7,"tasks":[{"title":TOKEN}]})),
             "/apply" => {
                 let body = body.unwrap();
                 assert_eq!(body["dry_run"], true);
@@ -151,8 +158,8 @@ fn openai_chat_executes_whitelist_and_keeps_last_successful_dry_run() {
             _ => panic!("unexpected call"),
         }
     };
-    let result = assistant.chat(&json!({"message":"规划日程"}), &mock, "").unwrap();
-    assert!(!result["reply"].as_str().unwrap().contains(KEY));
+    let result = assistant.chat(&json!({"message":"规划日程"}), &mock, TOKEN).unwrap();
+    assert!(!result.to_string().contains(KEY));
     assert_eq!(result["pending"]["operations"][0]["id"], 456);
     assert_eq!(*calls.borrow(), ["/tasks?type=exam%26extra%3Dtrue&include_ignored=true", "/apply", "/apply"]);
     thread.join().unwrap();
@@ -196,7 +203,7 @@ fn deepseek_provider_detection_uses_model_prefix_or_exact_api_host() {
     ] {
         let mut settings = config_at(base);
         settings["model"] = json!(model);
-        let config = Config::from_json(&settings, String::new()).unwrap();
+        let config = bound_test_config(&settings);
         assert_eq!(Provider::new(&config).unwrap().deepseek, expected);
     }
 }
@@ -298,7 +305,7 @@ fn deepseek_task_add_previews_then_confirms_through_worker_v2() {
 #[test]
 fn provider_error_hides_the_entire_upstream_error_body() {
     let server = tiny();
-    let config = Config::from_json(&config_at(&format!("http://{}", server.server_addr())), String::new()).unwrap();
+    let config = bound_test_config(&config_at(&format!("http://{}", server.server_addr())));
     let thread = thread::spawn(move || {
         let req = server.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         respond(req, 401, json!({"error": KEY}));
@@ -529,7 +536,7 @@ fn session_chat_uses_last_40_saved_messages_and_persists_success_only() {
     let message = format!("  {}  ", "提问".repeat(20));
     let result = response_json(client.post(&url).json(&json!({"session_id":id, "message":message,
         "history":{"ignored":true}})), 200);
-    assert_eq!(result, json!({"reply":"合成答复","pending":null,"session_id":id,"title":"提问".repeat(15)}));
+    assert_eq!(result, json!({"reply":"合成答复","pending":null,"session_id":id,"title":"提问".repeat(15), "user_message":message, "filenames":[]}));
 
     let detail = response_json(client.get(format!("{base}/sessions/{id}")), 200);
     let messages = detail["messages"].as_array().unwrap();
@@ -596,7 +603,7 @@ fn session_routes_apply_host_origin_fetch_site_and_write_token_guards() {
 fn session_store_serializes_concurrent_writes_and_recovers_after_restart() {
     let temp = tempfile::tempdir().unwrap();
     let assistant = Assistant::new(temp.path().join(".cache"));
-    let session = assistant.sessions.create(&assistant.cache, None).unwrap();
+    let session = assistant.sessions.create(&assistant.cache, None, &[]).unwrap();
     let id = session["id"].as_str().unwrap();
     let file = assistant.cache.join("assistant-sessions.json");
     let original_snapshot = temp.path().join("original.json");
@@ -635,6 +642,153 @@ fn session_store_serializes_concurrent_writes_and_recovers_after_restart() {
     assert_eq!(original["sessions"][0]["messages"], json!([]));
     assert_eq!(fs::read_dir(&reopened.cache).unwrap().count(), 1);
     fs::write(&file, "null").unwrap();
-    assert_eq!(reopened.sessions.create(&reopened.cache, None).unwrap_err().0, 500);
+    assert_eq!(reopened.sessions.create(&reopened.cache, None, &[]).unwrap_err().0, 500);
     assert_eq!(fs::read_to_string(file).unwrap(), "null");
+}
+
+fn bound_test_config(data: &Value) -> Config {
+    let mut config = Config::from_json(data).unwrap();
+    config.key_origin = Some(config.endpoint().unwrap().origin().ascii_serialization());
+    config
+}
+
+#[test]
+fn switching_provider_requires_new_key_and_checks_binding_before_requests() {
+    const NEW_KEY: &str = "synthetic-provider-b-key";
+    let temp = tempfile::tempdir().unwrap();
+    let model_a = tiny();
+    let model_b = tiny();
+    let url_a = format!("http://{}", model_a.server_addr());
+    let url_b = format!("http://{}", model_b.server_addr());
+    let client = input::client(Duration::from_secs(5)).build().unwrap();
+    let (base, gateway) = session_gateway(temp.path(), 12);
+    let config = format!("{base}/config");
+    let put = |data: Value| client.put(&config).json(&data);
+    let chat = || client.post(format!("{base}/chat")).json(&json!({"message":"正常对话"}));
+    let path = temp.path().join("assistant-config.json");
+
+    let settings_a = config_at(&url_a);
+    // A legacy file has no evidence that its key belongs to the current URL.
+    fs::write(&path, settings_a.to_string()).unwrap();
+    let legacy = response_json(client.get(&config), 200);
+    assert_eq!(legacy["key_saved"], false);
+    assert_eq!(legacy["configured"], false);
+    response_json(chat(), 422);
+    assert!(model_a.try_recv().unwrap().is_none());
+    response_json(put(settings_a.clone()), 200);
+    let before = fs::read(&path).unwrap();
+    for (other, key) in [
+        (url_b.clone(), json!(" ")),
+        (url_a.replace("http:", "https:"), Value::Null),
+        (url_a.replace("127.0.0.1", "localhost"), Value::Null),
+        (url_b.clone(), json!(KEY)),
+    ] {
+        let mut data = json!({"base_url":other, "model":"will-not-save"});
+        if !key.is_null() {
+            data["key"] = key;
+        }
+        let rejected = response_json(put(data), 422);
+        assert!(rejected["detail"].as_str().unwrap().contains("API Key"));
+        assert!(!rejected.to_string().contains(KEY));
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(model_b.try_recv().unwrap().is_none());
+    let updated = response_json(put(json!({"base_url":format!("{url_a}/next"),"model":"same-origin"})), 200);
+    assert_eq!(updated["key_saved"], true);
+    let upstream_a = thread::spawn(move || {
+        let req = model_a.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(req.url(), "/next/chat/completions");
+        assert_eq!(header(&req, "Authorization"), Some(format!("Bearer {KEY}").as_str()));
+        respond(req, 200, json!({"choices":[{"message":{"content":"来自 A"}}]}));
+    });
+    assert_eq!(response_json(chat(), 200)["reply"], "来自 A");
+    upstream_a.join().unwrap();
+
+    // Editing only the saved URL must not make an already-bound key usable at B.
+    let mut mismatched: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    mismatched["base_url"] = json!(url_b);
+    fs::write(&path, mismatched.to_string()).unwrap();
+    response_json(chat(), 422);
+    assert!(model_b.try_recv().unwrap().is_none());
+
+    let saved = response_json(put(json!({"base_url":url_b,"model":"service-b","key":NEW_KEY})), 200);
+    assert_eq!(saved["key_saved"], true);
+    assert!(!saved.to_string().contains(NEW_KEY));
+    let upstream_b = thread::spawn(move || {
+        let req = model_b.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(header(&req, "Authorization"), Some(format!("Bearer {NEW_KEY}").as_str()));
+        respond(req, 200, json!({"choices":[{"message":{"content":"来自 B"}}]}));
+    });
+    assert_eq!(response_json(chat(), 200)["reply"], "来自 B");
+    upstream_b.join().unwrap();
+    gateway.join().unwrap();
+}
+
+#[test]
+fn credentials_are_scrubbed_from_chat_titles_and_legacy_sessions_across_restart() {
+    const CHAT_KEY: &str = "synthetic-chat-credential-longer-than-thirty-characters";
+    const TOKEN: &str = "synthetic-sync-token-for-session-check";
+    let temp = tempfile::tempdir().unwrap();
+    let sessions_file = temp.path().join("assistant-sessions.json");
+    fs::write(temp.path().join("agent-token"), TOKEN).unwrap();
+    let model = tiny();
+    let url = format!("http://{}", model.server_addr());
+    let assistant = Assistant::new(temp.path().to_owned());
+    assistant.save_config(&json!({"base_url":url,"model":"synthetic-model","key":CHAT_KEY})).unwrap();
+    assert!(assistant.token() == TOKEN, "run this test with STUDY_INBOX_AGENT_TOKEN unset");
+    let clean = |body: &str| {
+        assert!(!body.contains(CHAT_KEY));
+        assert!(!body.contains(TOKEN));
+    };
+    let old_title: String = CHAT_KEY.chars().take(30).collect();
+    let legacy = assistant.sessions.create(temp.path(), None, &[]).unwrap();
+    let legacy_id = legacy["id"].as_str().unwrap();
+    assistant.sessions.append(temp.path(), legacy_id, &format!("{CHAT_KEY} 旧内容"), TOKEN).unwrap();
+
+    let (base, gateway) = session_gateway(temp.path(), 5);
+    let client = input::client(Duration::from_secs(5)).build().unwrap();
+    let list = response_json(client.get(format!("{base}/sessions")), 200);
+    clean(&list.to_string());
+    assert_eq!(list["sessions"][0]["title"], "[已隐藏] 旧内容");
+    assert!(!fs::read_to_string(&sessions_file).unwrap().contains(&old_title));
+
+    let session = response_json(client.post(format!("{base}/sessions")).json(&json!({})), 201);
+    let id = session["id"].as_str().unwrap();
+    let item = format!("{base}/sessions/{id}");
+    let upstream = thread::spawn(move || {
+        let mut req = model.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
+        assert!(!body.to_string().contains(CHAT_KEY));
+        assert!(!body.to_string().contains(TOKEN));
+        respond(req, 200, json!({"choices":[{"message":{
+            "content":format!("正常答复 {CHAT_KEY} {TOKEN}")
+        }}]}));
+    });
+    let message = format!("{CHAT_KEY} {TOKEN} 正常提问");
+    let reply = response_json(client.post(format!("{base}/chat")).json(&json!({
+        "session_id":id, "message":message
+    })), 200);
+    upstream.join().unwrap();
+    clean(&reply.to_string());
+    assert_eq!(reply["user_message"], "[已隐藏] [已隐藏] 正常提问");
+    assert_eq!(reply["title"], "[已隐藏] [已隐藏] 正常提问");
+    assert_eq!(reply["reply"], "正常答复 [已隐藏] [已隐藏]");
+    let renamed = response_json(client.patch(&item).json(&json!({"title":format!("改名 {CHAT_KEY}")})), 200);
+    assert_eq!(renamed["title"], "改名 [已隐藏]");
+    let custom = response_json(client.post(format!("{base}/sessions")).json(&json!({"title":format!("新建 {TOKEN}")})), 201);
+    assert_eq!(custom["title"], "新建 [已隐藏]");
+    clean(&fs::read_to_string(&sessions_file).unwrap());
+    gateway.join().unwrap();
+
+    // Reopen the same files after a key rotation and a fresh gateway instance.
+    assistant.save_config(&config_at(&url)).unwrap();
+    let (base, reopened) = session_gateway(temp.path(), 2);
+    let detail = response_json(client.get(format!("{base}/sessions/{id}")), 200);
+    clean(&detail.to_string());
+    assert_eq!(detail["messages"][0]["content"], reply["user_message"]);
+    assert_eq!(detail["messages"][1]["content"], reply["reply"]);
+    assert_eq!(detail["title"], renamed["title"]);
+    clean(&response_json(client.get(format!("{base}/sessions")), 200).to_string());
+    clean(&fs::read_to_string(sessions_file).unwrap());
+    reopened.join().unwrap();
 }

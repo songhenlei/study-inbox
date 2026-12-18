@@ -43,11 +43,19 @@ fn random_id(error: &'static str) -> ApiResult<String> {
 }
 
 fn redact_text(text: &str, secrets: &[&str]) -> String {
-    let mut text = text.to_owned();
-    for secret in secrets.iter().copied().filter(|s| !s.is_empty()) {
-        text = text.replace(secret, "[已隐藏]");
+    let mut secrets: Vec<_> = secrets.iter().copied().filter(|s| !s.is_empty()).collect();
+    // A shorter key can be a prefix of a token. Mask the longer match first.
+    secrets.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.len()));
+    let mut marker = "[已隐藏]".to_owned();
+    if secrets.iter().any(|secret| marker.contains(secret)) {
+        marker = ('\u{e000}'..='\u{f8ff}').find(|&ch| secrets.iter().all(|s| !s.contains(ch)))
+            .map(|ch| ch.to_string()).unwrap_or_default();
     }
-    text
+    let mut clean = text.to_owned();
+    for secret in secrets {
+        clean = clean.replace(secret, &marker);
+    }
+    clean
 }
 
 fn sanitized(value: Value, secrets: &[&str]) -> Value {
@@ -65,10 +73,11 @@ struct Config {
     base_url: String,
     model: String,
     key: String,
+    key_origin: Option<String>,
 }
 
 impl Config {
-    fn from_json(value: &Value, old_key: String) -> ApiResult<Self> {
+    fn from_json(value: &Value) -> ApiResult<Self> {
         let base = value["base_url"].as_str().map(str::trim)
             .filter(|s| s.len() <= 2048)
             .and_then(input::http_url)
@@ -78,8 +87,7 @@ impl Config {
             .filter(|s| !s.is_empty() && s.len() <= 512)
             .ok_or_else(|| ApiError::new(422, "请填写有效的模型名称"))?;
         let key = match value.get("key") {
-            None => old_key,
-            Some(Value::String(key)) if key.trim().is_empty() => old_key,
+            None => String::new(),
             Some(Value::String(key)) if key.len() <= 8192 && key.trim().bytes().all(|b| b.is_ascii_graphic()) => {
                 key.trim().to_owned()
             }
@@ -89,13 +97,26 @@ impl Config {
         if !key.is_empty() && (base_url.contains(&key) || model.contains(&key)) {
             return Err(ApiError::new(422, "请仅在 API Key 字段填写凭据"));
         }
-        Ok(Self { base_url, model: model.to_owned(), key })
+        Ok(Self { base_url, model: model.to_owned(), key, key_origin: None })
     }
 
-    fn public(&self) -> Value {
-        let key_saved = !self.key.is_empty();
+    fn key_matches(&self, url: &Url) -> bool {
+        !self.key.is_empty()
+            && self.key_origin.as_deref() == Some(url.origin().ascii_serialization().as_str())
+    }
+
+    fn check_key(&self, endpoint: &Url) -> ApiResult<()> {
+        if !self.key_matches(endpoint) {
+            return Err(ApiError::new(422, "请为当前服务重新填写 API Key"));
+        }
+        Ok(())
+    }
+
+    fn public(&self, token: &str) -> Value {
+        let key_saved = self.endpoint().is_ok_and(|endpoint| self.key_matches(&endpoint));
+        let secrets = &[self.key.as_str(), token];
         json!({"configured": key_saved && !self.base_url.is_empty() && !self.model.is_empty(),
-            "base_url": self.base_url, "model": self.model, "key_saved": key_saved})
+            "base_url": redact_text(&self.base_url, secrets), "model": redact_text(&self.model, secrets), "key_saved": key_saved})
     }
 
     fn endpoint(&self) -> ApiResult<Url> {
@@ -174,8 +195,12 @@ impl Assistant {
     fn load_config(&self) -> ApiResult<Config> {
         let bad = || ApiError::new(500, "无法读取本机 Agent 配置");
         match fs::read(self.cache.join("assistant-config.json")) {
-            Ok(bytes) => Config::from_json(&serde_json::from_slice(&bytes).map_err(|_| bad())?, String::new())
-                .map_err(|_| bad()),
+            Ok(bytes) => {
+                let data: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+                let mut config = Config::from_json(&data).map_err(|_| bad())?;
+                config.key_origin = data["key_origin"].as_str().map(str::to_owned);
+                Ok(config)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(_) => Err(bad()),
         }
@@ -184,15 +209,39 @@ impl Assistant {
     fn save_config(&self, input: &Value) -> ApiResult<Value> {
         let failed = |_| ApiError::new(500, "无法保存本机 Agent 配置");
         let _guard = self.config_lock.lock().unwrap();
-        let config = Config::from_json(input, self.load_config()?.key)?;
+        let old = self.load_config()?;
+        let mut config = Config::from_json(input)?;
+        let endpoint = config.endpoint()?;
+        if config.key.is_empty() {
+            old.check_key(&endpoint)?;
+            config.key = old.key.clone();
+        } else if config.key == old.key
+            && match &old.key_origin {
+                Some(_) => !old.key_matches(&endpoint),
+                None => old.endpoint().is_ok_and(|previous| previous.origin() != endpoint.origin()),
+            }
+        {
+            return Err(ApiError::new(422, "切换模型服务时须填写新服务的 API Key"));
+        }
+        let token = self.token();
+        let secrets = &[old.key.as_str(), config.key.as_str(), token.as_str()];
+        if redact_text(&config.base_url, secrets) != config.base_url
+            || redact_text(&config.model, secrets) != config.model
+        {
+            return Err(ApiError::new(422, "请仅在 API Key 字段填写模型凭据，地址与模型名不能包含凭据"));
+        }
+        config.key_origin = Some(endpoint.origin().ascii_serialization());
+        // Scrub while the previous key is still known, before replacing the config.
+        self.sessions.scrub(&self.cache, secrets)?;
         fs::create_dir_all(&self.cache).map_err(failed)?;
         let mut temp = tempfile::NamedTempFile::new_in(&self.cache).map_err(failed)?;
-        let data = json!({"base_url": config.base_url, "model": config.model, "key": config.key});
+        let data = json!({"base_url": config.base_url, "model": config.model, "key": config.key,
+            "key_origin": config.key_origin});
         temp.write_all(data.to_string().as_bytes()).map_err(failed)?;
         temp.as_file().sync_all().map_err(failed)?;
         temp.persist(self.cache.join("assistant-config.json"))
             .map_err(|_| ApiError::new(500, "无法保存本机 Agent 配置"))?;
-        Ok(config.public())
+        Ok(config.public(&token))
     }
 
     fn token(&self) -> String {
@@ -244,17 +293,29 @@ impl Assistant {
         };
         let call = |route: &str, body: Option<&Value>| call_worker(worker, route, body, &token);
         let result = match (path, &method, session_id) {
-            ("/api/assistant/config", Method::Get, _) => self.load_config().map(|c| c.public()),
+            ("/api/assistant/config", Method::Get, _) => self.load_config().map(|c| c.public(&token)),
             ("/api/assistant/config", _, _) => self.save_config(&data),
             ("/api/assistant/chat", _, _) => self.chat(&data, &call, &token),
-            ("/api/assistant/confirm", _, _) => self.finish(&data, Some(&call)),
+            ("/api/assistant/confirm", _, _) => self.load_config().and_then(|config| {
+                let checked = |route: &str, body: Option<&Value>| {
+                    if let Some(body) = body
+                        && sanitized(body.clone(), &[config.key.as_str(), token.as_str()]) != *body
+                    {
+                        return Err(ApiError::new(422, "预览包含当前凭据，请重新生成"));
+                    }
+                    call(route, body)
+                };
+                self.finish(&data, Some(&checked))
+            }),
             ("/api/assistant/cancel", _, _) => self.finish(&data, None),
-            ("/api/assistant/sessions", Method::Get, _) => self.sessions.list(&self.cache),
-            ("/api/assistant/sessions", Method::Post, _) => self.sessions.create(&self.cache, data.get("title")),
-            (_, Method::Get, Some(id)) => self.sessions.get(&self.cache, id),
-            (_, Method::Patch, Some(id)) => self.sessions.rename(&self.cache, id, data.get("title")),
-            (_, Method::Delete, Some(id)) => self.sessions.delete(&self.cache, id),
-            _ => unreachable!(),
+            _ => self.with_clean_sessions(&token, |secrets| match (&method, session_id) {
+                (Method::Get, None) => self.sessions.list(&self.cache),
+                (Method::Post, None) => self.sessions.create(&self.cache, data.get("title"), secrets),
+                (Method::Get, Some(id)) => self.sessions.get(&self.cache, id),
+                (Method::Patch, Some(id)) => self.sessions.rename(&self.cache, id, data.get("title"), secrets),
+                (Method::Delete, Some(id)) => self.sessions.delete(&self.cache, id),
+                _ => unreachable!(),
+            }),
         };
         let key = self.load_config().ok().map(|config| config.key).unwrap_or_default();
         let secrets = &[key.as_str(), token.as_str()];
@@ -266,26 +327,58 @@ impl Assistant {
         crate::json(value.to_string().into_bytes()).with_status_code(status)
     }
 
+    fn with_clean_sessions(&self, token: &str, action: impl FnOnce(&[&str]) -> ApiResult<Value>) -> ApiResult<Value> {
+        let _guard = self.config_lock.lock().unwrap();
+        let config = self.load_config()?;
+        let secrets = &[config.key.as_str(), token];
+        self.sessions.scrub(&self.cache, secrets)?;
+        action(secrets)
+    }
+
     fn chat(&self, data: &Value, worker: &WorkerCall<'_>, token: &str) -> ApiResult<Value> {
         let session_id = data.get("session_id").map(|value| {
             value.as_str().ok_or_else(|| ApiError::new(422, "session_id 须为字符串"))
         }).transpose()?;
-        let stored_history = session_id.map(|id| self.sessions.history(&self.cache, id)).transpose()?;
-        let config = self.load_config()?;
-        if config.key.is_empty() {
-            return Err(ApiError::new(422, "请先配置模型地址、模型名称和 API Key"));
-        }
+        let (config, stored_history) = {
+            let _guard = self.config_lock.lock().unwrap();
+            let config = self.load_config()?;
+            let stored_history = session_id.map(|id| {
+                self.sessions.scrub(&self.cache, &[config.key.as_str(), token])?;
+                self.sessions.history(&self.cache, id)
+            }).transpose()?;
+            (config, stored_history)
+        };
         let secrets = &[config.key.as_str(), token];
-        let (message, messages) = prepare_messages(data, stored_history.as_ref(), secrets)?;
         let provider = Provider::new(&config)?;
+        if !token.is_empty() && (config.base_url.contains(token) || config.model.contains(token)) {
+            return Err(ApiError::new(422, "模型地址与模型名不能包含同步令牌"));
+        }
+        let (message, messages) = prepare_messages(data, stored_history.as_ref(), secrets)?;
         let (reply, draft) = converse(messages, &provider, worker, secrets)?;
-        let pending = draft.map(Pending::new).transpose()?;
+
+        let _guard = self.config_lock.lock().unwrap();
+        let current = self.load_config()?;
+        let current_token = self.token();
+        let secrets = &[config.key.as_str(), token, current.key.as_str(), current_token.as_str()];
+        let message = redact_text(&message, secrets);
+        let reply = redact_text(&reply, secrets);
+        let pending = draft.filter(|draft| sanitized(draft.operations.clone(), secrets) == draft.operations)
+            .map(Pending::new).transpose()?;
         let mut result = json!({"reply": reply});
         if let Some(id) = session_id {
+            self.sessions.scrub(&self.cache, secrets)?;
             result["session_id"] = json!(id);
-            result["title"] = self.sessions.append(&self.cache, id, message, &reply)?;
+            result["title"] = self.sessions.append(&self.cache, id, &message, &reply)?;
+            result["user_message"] = json!(message);
+            result["filenames"] = json!(data["files"].as_array().into_iter().flatten()
+                .filter_map(|file| file["name"].as_str())
+                .map(|name| redact_text(name, secrets)).collect::<Vec<_>>());
         }
-        result["pending"] = pending.map_or(Value::Null, |pending| self.plans.lock().unwrap().insert(pending));
+        result["pending"] = pending.map_or(Value::Null, |pending| {
+            let mut preview = self.plans.lock().unwrap().insert(pending);
+            preview["summary"] = json!(redact_text(preview["summary"].as_str().unwrap_or_default(), secrets));
+            preview
+        });
         Ok(result)
     }
 
@@ -339,9 +432,9 @@ fn call_worker(worker: Option<&Worker>, path: &str, body: Option<&Value>, token:
     Err(ApiError(if (400..600).contains(&status) { status } else { 502 }, detail))
 }
 
-fn prepare_messages<'a>(
-    data: &'a Value, stored_history: Option<&Value>, secrets: &[&str],
-) -> ApiResult<(&'a str, Vec<Value>)> {
+fn prepare_messages(
+    data: &Value, stored_history: Option<&Value>, secrets: &[&str],
+) -> ApiResult<(String, Vec<Value>)> {
     let message = data["message"].as_str().filter(|s| s.chars().count() <= 20_000)
         .ok_or_else(|| ApiError::new(422, "message 须为最多 20,000 字的字符串"))?;
     let files = input::attachments(data.get("files"))?;
@@ -375,8 +468,8 @@ fn prepare_messages<'a>(
     }
     let links = input::links(message, secrets);
     let context = sanitized(json!({"files":files, "links":links}), secrets);
-    messages.push(json!({"role":"user", "content":format!("{}\n\n附件与链接资料（JSON）\n{context}",
-        redact_text(message, secrets))}));
+    let message = redact_text(message, secrets);
+    messages.push(json!({"role":"user", "content":format!("{message}\n\n附件与链接资料（JSON）\n{context}")}));
     Ok((message, messages))
 }
 
@@ -466,15 +559,17 @@ struct Provider<'a> {
 
 impl<'a> Provider<'a> {
     fn new(config: &'a Config) -> ApiResult<Self> {
+        let endpoint = config.endpoint()?;
+        config.check_key(&endpoint)?;
         let client = input::client(Duration::from_secs(60)).build()
             .map_err(|_| ApiError::new(502, "无法初始化模型连接"))?;
-        let endpoint = config.endpoint()?;
         let deepseek = config.model.to_ascii_lowercase().starts_with("deepseek")
             || endpoint.host_str() == Some("api.deepseek.com");
         Ok(Self { client, config, endpoint, deepseek })
     }
 
     fn complete(&self, messages: &[Value], tools: &Value, allow_tools: bool) -> ApiResult<Value> {
+        self.config.check_key(&self.endpoint)?;
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.config.key))
             .map_err(|_| ApiError::new(422, "API Key 格式无效"))?;
         auth.set_sensitive(true);
