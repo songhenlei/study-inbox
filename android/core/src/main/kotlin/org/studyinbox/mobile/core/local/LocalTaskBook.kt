@@ -94,7 +94,10 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
             val index = tables.tasks.indexOfFirst { it.id == op.taskId }
             tables.ops.remove(op)
             if (op.platform != AgentFileBridge.AGENT_QUEUE && index >= 0 && saved?.id == op.taskId) {
-                tables.tasks[index] = overlayAgentEdits(tables, saved)
+                tables.tasks[index] = overlayPendingStatus(tables, overlayAgentEdits(tables, saved))
+            }
+            if (tables.ops.none { it.platform == op.platform && it.taskId == op.taskId && it.op == AgentFileBridge.AGENT_QUEUE }) {
+                tables.forgetAgentIdentity(op.platform, op.taskId)
             }
         }
     }
@@ -105,6 +108,10 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
 
     fun platformTasks(source: String): List<StudyTask> = read { tables ->
         tables.tasks.filter { it.source == source }
+    }
+
+    internal fun platformSnapshot(source: String): List<StudyTask> = read { tables ->
+        tables.tasks.filter { it.source == source }.map(tables::restoreAgentIdentity)
     }
 
     fun pendingOps(platform: String? = null): List<PendingOp> = read { tables ->
@@ -140,6 +147,9 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
                 val index = tables.tasks.indexOfFirst { it.id == prepared.id }
                 val previous = tables.tasks.getOrNull(index)
                 val merged = TaskRules.merge(previous, prepared, now)
+                if (tables.ops.any { it.platform == prepared.source && it.taskId == prepared.id && it.op == AgentFileBridge.AGENT_QUEUE }) {
+                    tables.rememberAgentIdentity(prepared)
+                }
                 val overlaid = overlayAgentEdits(tables, merged)
                 if (index >= 0) tables.tasks[index] = overlaid else tables.tasks += overlaid
             }
@@ -175,7 +185,9 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
 
     fun deleteTask(id: String, now: String): Int = edit { tables ->
         val before = tables.tasks.size
-        tables.ops.removeAll { it.taskId == id && it.op == AgentFileBridge.AGENT_QUEUE && it.platform != AgentFileBridge.AGENT_QUEUE }
+        for (op in tables.ops.filter { it.taskId == id && it.op == AgentFileBridge.AGENT_QUEUE && it.platform != AgentFileBridge.AGENT_QUEUE }) {
+            tables.discardAgentEdits(op.platform, id)
+        }
         tables.tasks.removeAll { it.id == id }
         tables.ignored.removeAll { it.kind == "task" && it.ref == id }
         if (tables.deleted.none { it.kind == "task" && it.ref == id }) {
@@ -212,10 +224,16 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
         ignoredIds: List<String>,
         deletedIds: List<String>,
         now: String,
+        unseededEditIds: Set<String> = emptySet(),
+        sentOps: List<PendingOp> = emptyList(),
     ) {
         edit { tables ->
+            val deleted = deletedIds.toSet()
+            val received = items.filter { it.source == source && it.id.isNotBlank() && it.type in PcTaskTypes.v1 }
+            val receivedIds = received.map { it.id }.toSet()
+            val retainedEditIds = unseededEditIds - receivedIds - deleted
             val keepIds = tables.tasks
-                .filter { it.source == source && it.type !in PcTaskTypes.v1 }
+                .filter { it.source == source && (it.type !in PcTaskTypes.v1 || it.id in retainedEditIds) }
                 .map { it.id }
                 .toSet()
             val replacedIds = tables.tasks
@@ -223,26 +241,32 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
                 .map { it.id }
                 .toSet()
             tables.tasks.removeAll { it.source == source && it.id !in keepIds }
+            val pendingIgnoreIds = tables.ops.filter {
+                it.platform == source && it.taskId in unseededEditIds && it.op in setOf("ignore", "unignore")
+            }.map { it.taskId }.toSet()
+            val keepIgnored = keepIds + (pendingIgnoreIds - deleted)
             tables.ignored.removeAll { row ->
-                row.kind == "task" && row.ref !in keepIds && (row.ref in replacedIds || row.ref.startsWith("$source:"))
+                row.kind == "task" && row.ref !in keepIgnored && (row.ref in replacedIds || row.ref.startsWith("$source:"))
             }
             tables.deleted.removeAll { row ->
                 row.kind == "task" && row.ref !in keepIds && (row.ref in replacedIds || row.ref.startsWith("$source:"))
             }
-            val deleted = deletedIds.toSet()
-            for (raw in items) {
-                if (raw.source != source || raw.id.isBlank() || raw.type !in PcTaskTypes.v1) continue
+            tables.ops.removeAll(sentOps.toSet())
+            for (raw in received) {
                 if (raw.id in keepIds || raw.id in deleted) continue
-                tables.tasks += overlayAgentEdits(tables, TaskRules.prepare(raw, now).copy(id = raw.id))
+                val row = overlayAgentEdits(tables, TaskRules.prepare(raw, now).copy(id = raw.id))
+                tables.tasks += if (raw.id in unseededEditIds) overlayPendingStatus(tables, row) else row
             }
             for (id in ignoredIds.distinct()) {
-                if (id in keepIds) continue
+                if (id in keepIgnored) continue
                 if (tables.ignored.none { it.kind == "task" && it.ref == id }) {
                     tables.ignored += FlagRow("task", id, now)
                 }
             }
             for (id in deletedIds.distinct()) {
                 if (id in keepIds) continue
+                tables.discardAgentEdits(source, id)
+                tables.ops.removeAll { it.platform == source && it.taskId == id }
                 tables.tasks.removeAll { it.id == id }
                 tables.ignored.removeAll { it.kind == "task" && it.ref == id }
                 if (tables.deleted.none { it.kind == "task" && it.ref == id }) {
@@ -268,6 +292,11 @@ class LocalTaskBook(private val persistence: TaskPersistence) {
                 val fields = (apiJson.parseToJsonElement(checkNotNull(op.status)) as JsonObject).obj("fields")
                 if (fields == null) row else AgentFileBridge.patch(row, fields, op.createdAt)
             }
+
+    private fun overlayPendingStatus(tables: TaskTables, task: StudyTask): StudyTask {
+        val op = tables.ops.lastOrNull { it.platform == task.source && it.taskId == task.id && it.op == "status" }
+        return if (op?.status != null) TaskRules.applyStatus(task, op.status, op.createdAt) else task
+    }
 
     private fun pruneIn(tables: TaskTables, now: String) {
         val ignoredTasks = tables.ignored.filter { it.kind == "task" }.map { it.ref }.toSet()

@@ -27,6 +27,7 @@ import org.studyinbox.mobile.core.local.LocalTaskBook
 import org.studyinbox.mobile.core.local.AgentFileBridge
 import org.studyinbox.mobile.core.local.TaskRules
 import org.studyinbox.mobile.core.local.PendingOp
+import org.studyinbox.mobile.core.local.PcTaskTypes
 import org.studyinbox.mobile.core.local.PlatformCatalog
 import org.studyinbox.mobile.core.sourceLabel
 import kotlin.coroutines.cancellation.CancellationException
@@ -254,27 +255,36 @@ class PhoneInboxModel(
         val nowMillis = clockMillis()
         val stamp = now()
         val fetchedIdentity = fetched.associateBy { TaskRules.prepare(it, stamp).id }
-        val snapshot = book.platformTasks(platform).map { task ->
+        val snapshot = book.platformSnapshot(platform).map { task ->
             val original = fetchedIdentity[task.id]
             // Hash IDs are validated against snapshot identity fields before the Agent patch is applied.
-            if (task.nativeId == null && original != null) {
+            if (task.nativeId.isNullOrBlank() && original != null) {
                 task.copy(title = original.title, course = original.course, type = original.type)
             } else task
         }
         val client = DeviceSyncClient(transport, { settings.address }, { settings.token })
-        val request = client.requestFor(
+        val pending = book.pendingOps(platform)
+        val draft = client.requestFor(
             deviceId = deviceId,
             platform = platform,
             items = snapshot,
-            ops = book.pendingOps(platform),
+            ops = pending,
             millis = nowMillis,
         )
+        // Older queued edits may lack their original hash fields. Wait for a valid
+        // snapshot before sending v1 operations that require the target to exist.
+        val snapshotIds = draft.items.map { it.id }.toSet()
+        val editedIds = pending.filter { it.op == AgentFileBridge.AGENT_QUEUE }.map { it.taskId }.toSet()
+        val unseededEditIds = snapshot.filter { it.type in PcTaskTypes.v1 && it.id in editedIds && it.id !in snapshotIds }
+            .map { it.id }.toSet()
+        val request = draft.copy(ops = draft.ops.filter { it.id !in unseededEditIds })
+        val sentIds = request.ops.map { it.id }.toSet()
+        val sentOps = pending.filter { it.op != AgentFileBridge.AGENT_QUEUE && it.taskId in sentIds }
         return try {
             val response = withContext(Dispatchers.IO) {
                 client.push(request)
             }
-            book.replacePlatform(platform, response.items, response.ignored, response.deleted, now())
-            book.clearOps(platform)
+            book.replacePlatform(platform, response.items, response.ignored, response.deleted, now(), unseededEditIds, sentOps)
             book.putMeta("pc.revision.$platform", response.revision.toString())
             " · 已同步到电脑" + pushAgentEdits(platform)?.let { " · $it" }.orEmpty()
         } catch (error: ApiException) {

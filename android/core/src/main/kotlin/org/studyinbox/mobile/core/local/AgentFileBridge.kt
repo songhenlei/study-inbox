@@ -115,6 +115,7 @@ class AgentFileBridge(private val book: LocalTaskBook) {
                 require(!platformSync || saved.type in PcTaskTypes.v1) { "平台同步任务的类型必须为作业、考试或通知" }
                 tables.tasks[position] = saved
                 if (manual || platformSync && edits.keys.any { it != "status" }) {
+                    if (platformSync) tables.rememberAgentIdentity(task)
                     val remoteFields = normalizedFields(saved, if (manual) edits.keys else edits.keys - "status")
                     queueAgent(tables, id, now, name, remoteFields, platform = if (manual) AGENT_QUEUE else task.source)
                 }
@@ -136,7 +137,7 @@ class AgentFileBridge(private val book: LocalTaskBook) {
                 tables.deleted += FlagRow("task", id, now)
                 if (manual) queueAgent(tables, id, now, "task.delete")
                 else if (platformSync) {
-                    tables.ops.removeAll { it.taskId == id && it.op == AGENT_QUEUE }
+                    tables.discardAgentEdits(task.source, id)
                     queue(tables, task, "delete", now)
                 }
             }

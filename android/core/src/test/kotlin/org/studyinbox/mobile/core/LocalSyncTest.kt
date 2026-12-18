@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -21,6 +22,7 @@ import org.studyinbox.mobile.core.adapters.JwParser
 import org.studyinbox.mobile.core.adapters.MoocParser
 import org.studyinbox.mobile.core.adapters.YibanParser
 import org.studyinbox.mobile.core.adapters.YuketangParser
+import org.studyinbox.mobile.core.local.AgentFileBridge
 import org.studyinbox.mobile.core.local.LocalTaskBook
 import org.studyinbox.mobile.core.local.MemoryPersistence
 import org.studyinbox.mobile.core.local.PendingOp
@@ -395,6 +397,133 @@ class LocalSyncTest {
         assertEquals(1, book.pendingOps("yiban").size)
         assertTrue(model.state.value.sync?.lines?.single()?.contains("电脑未同步") == true)
         assertTrue(model.state.value.connection is Connection.LocalOnly || model.state.value.tasks.isNotEmpty())
+    }
+
+    @Test
+    fun omittedHashTaskSurvivesFailedAgentPushAndReachesEmptyPc() = runBlocking {
+        val sync = HashBridgeSync()
+        sync.editOffline()
+        sync.rejectAgent = true
+        sync.sync()
+        assertEquals("Edited homework", sync.book.task(sync.id)?.title)
+        assertEquals("done", sync.book.task(sync.id)?.status)
+        assertEquals(AgentFileBridge.AGENT_QUEUE, sync.book.pendingOps("yiban").single().op)
+        assertEquals("Original homework", sync.pcRow?.get("title")?.jsonPrimitive?.content)
+
+        sync.rejectAgent = false
+        sync.sync()
+        assertEquals("Edited homework", sync.pcRow?.get("title")?.jsonPrimitive?.content)
+        assertEquals("done", sync.pcRow?.get("status")?.jsonPrimitive?.content)
+        assertEquals("Edited homework", sync.book.task(sync.id)?.title)
+        assertTrue(sync.book.pendingOps().isEmpty())
+    }
+
+    @Test
+    fun pcTombstoneDiscardsPendingHashTaskEdit() = runBlocking {
+        val sync = HashBridgeSync()
+        sync.editOffline()
+        sync.deleted = true
+        sync.sync()
+        assertNull(sync.book.task(sync.id))
+        assertTrue(sync.book.pendingOps().isEmpty())
+        assertEquals(0, sync.agentCalls)
+
+        sync.fetcher.next = FetchResult.Tasks(listOf(sync.original))
+        sync.sync()
+        assertNull(sync.book.task(sync.id))
+        assertNull(sync.pcRow)
+    }
+
+    @Test
+    fun legacyHashEditKeepsRowAndBothOperationsUntilIdentityIsFetchedAgain() = runBlocking {
+        val sync = HashBridgeSync()
+        sync.editOffline(legacy = true)
+        sync.sync()
+        assertNull(sync.pcRow)
+        assertEquals("Edited homework", sync.book.task(sync.id)?.title)
+        assertEquals("done", sync.book.task(sync.id)?.status)
+        assertEquals(setOf(AgentFileBridge.AGENT_QUEUE, "status"), sync.book.pendingOps().map { it.op }.toSet())
+
+        sync.fetcher.next = FetchResult.Tasks(listOf(sync.original))
+        sync.sync()
+        assertEquals("Edited homework", sync.pcRow?.get("title")?.jsonPrimitive?.content)
+        assertEquals("done", sync.pcRow?.get("status")?.jsonPrimitive?.content)
+        assertTrue(sync.book.pendingOps().isEmpty())
+    }
+
+    private inner class HashBridgeSync {
+        val original = sample(nativeId = "", title = "Original homework", status = "todo").copy(nativeId = null)
+        val id = TaskRules.prepare(original, now).id
+        private val persistence = MemoryPersistence()
+        var book = LocalTaskBook(persistence)
+            private set
+        val fetcher = FakeFetcher(FetchResult.Tasks(listOf(original)))
+        var pcRow: JsonObject? = null
+            private set
+        var agentCalls = 0
+            private set
+        var rejectAgent = false
+        var deleted = false
+        private var address = ""
+        private val transport = RecordingTransport { request ->
+            val body = Json.parseToJsonElement(request.body!!).jsonObject
+            if (request.url.endsWith("/api/device/sync")) {
+                val item = body.getValue("items").jsonArray.singleOrNull()?.jsonObject
+                if (item != null) {
+                    assertEquals(id, item.getValue("id").jsonPrimitive.content)
+                    assertEquals(original.title, item.getValue("title").jsonPrimitive.content)
+                    if (!deleted) pcRow = item
+                }
+                val ops = body.getValue("ops").jsonArray
+                if (ops.isNotEmpty() && !deleted) {
+                    val row = checkNotNull(pcRow) { "PC cannot apply status before the target exists" }
+                    val op = ops.single().jsonObject
+                    assertEquals(id, op.getValue("id").jsonPrimitive.content)
+                    assertEquals("done", op.getValue("status").jsonPrimitive.content)
+                    pcRow = JsonObject(row + ("status" to op.getValue("status")))
+                }
+                val items = pcRow?.toString().orEmpty()
+                val tombstones = if (deleted) "\"$id\"" else ""
+                HttpResponse(200, """{"ok":true,"platform":"yiban","owner":"phone","revision":1,"items":[$items],"ignored":[],"deleted":[$tombstones],"owns_platform":true}""")
+            } else {
+                assertTrue(request.url.endsWith("/api/agent/v2/apply"))
+                agentCalls++
+                val row = pcRow
+                when {
+                    row == null -> HttpResponse(422, """{"detail":{"code":"not_found"}}""")
+                    rejectAgent -> HttpResponse(503, """{"detail":"Try again"}""")
+                    else -> {
+                        val op = body.getValue("operations").jsonArray.single().jsonObject
+                        assertEquals(id, op.getValue("id").jsonPrimitive.content)
+                        val saved = JsonObject(row + op.getValue("fields").jsonObject)
+                        pcRow = saved
+                        HttpResponse(200, """{"ok":true,"results":[{"after":$saved}]}""")
+                    }
+                }
+            }
+        }
+
+        suspend fun editOffline(legacy: Boolean = false) {
+            sync()
+            assertTrue(AgentFileBridge(book).execute(
+                """{"version":1,"dry_run":false,"operations":[{"op":"task.update","id":"$id","fields":{"title":"Edited homework","status":"done"}}]}""",
+                now,
+            ).ok)
+            assertEquals(2, book.pendingCount())
+            if (legacy) {
+                val tables = persistence.load()
+                tables.meta.clear()
+                persistence.save(tables)
+            }
+            book = LocalTaskBook(persistence)
+            fetcher.next = FetchResult.Tasks(emptyList())
+            address = "http://192.0.2.1:8789"
+        }
+
+        suspend fun sync() {
+            PhoneInboxModel(book, FakeSessions("yiban"), fetcher, transport, { PcSettings(address, "") },
+                "android-test", { millis }).syncPlatform("yiban")
+        }
     }
 
     @Test
