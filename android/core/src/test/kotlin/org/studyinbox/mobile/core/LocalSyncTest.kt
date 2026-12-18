@@ -294,7 +294,7 @@ class LocalSyncTest {
             val root = Json.parseToJsonElement(request.body!!).jsonObject
             assertEquals("android-1", root["device_id"]!!.jsonPrimitive.content)
             assertEquals("yiban", root["platform"]!!.jsonPrimitive.content)
-            assertEquals("true", root["claim"]!!.jsonPrimitive.content)
+            assertEquals("false", root["claim"]!!.jsonPrimitive.content)
             assertEquals("2026-12-17T09:00:00+08:00", root["client_time"]!!.jsonPrimitive.content)
             assertEquals("yiban:hw:1", root["items"]!!.jsonArray.single().jsonObject["id"]!!.jsonPrimitive.content)
             assertEquals("status", root["ops"]!!.jsonArray.single().jsonObject["op"]!!.jsonPrimitive.content)
@@ -604,6 +604,24 @@ class LocalSyncTest {
         assertEquals(LoadPhase.Ready, model.state.value.tasksPhase)
         assertTrue(transport.calls.isEmpty())
         assertEquals(5, model.state.value.adapters.size)
+    }
+
+    @Test
+    fun syncSnapshotSeparatesPlatformCompletionFromExplicitReopen() {
+        val book = LocalTaskBook(MemoryPersistence())
+        val observed = sample(nativeId = "hw:1", title = "平台作业", status = "done")
+            .copy(id = "yiban:hw:1", dueAt = null)
+        book.upsertIncoming(listOf(observed), now)
+        assertTrue(book.platformTasks("yiban").isEmpty())
+        assertEquals("done", book.platformSnapshot("yiban", listOf(observed), now).single().status)
+
+        book.replacePlatform(
+            "yiban", listOf(observed.copy(status = "todo")), emptyList(), emptyList(), now,
+            statusOverrides = listOf(observed.id),
+        )
+        book.upsertIncoming(listOf(observed), now)
+        assertEquals("todo", book.platformTasks("yiban").single().status)
+        assertEquals("done", book.platformSnapshot("yiban", listOf(observed), now).single().status)
     }
 
     private fun sample(

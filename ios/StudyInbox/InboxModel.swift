@@ -158,7 +158,7 @@ final class InboxModel: ObservableObject {
                 if let address = UserDefaults.standard.string(forKey: "pcAddress"),
                    !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     do {
-                        try await push(platform, address: address)
+                        try await push(platform, address: address, fetched: result.items)
                         if !save({ $0.meta[key] = status + " · 电脑已同步" }) { success = false }
                     } catch {
                         if Task.isCancelled { return false }
@@ -189,13 +189,13 @@ final class InboxModel: ObservableObject {
         return success
     }
 
-    private func push(_ platform: Platform, address: String) async throws {
+    private func push(_ platform: Platform, address: String, fetched: [StudyTask]) async throws {
         let device = state.meta["device_id"] ?? "ios-" + UUID().uuidString.lowercased()
         if state.meta["device_id"] == nil {
             guard save({ $0.meta["device_id"] = device }) else { throw URLError(.cannotWriteToFile) }
         }
         let pending = state.pending.filter { $0.1.platform == platform.id }
-        let items = state.tasks.values.filter { $0.source == platform.id && $0.shared }
+        let items = state.syncSnapshot(platform: platform.id, fetched: fetched)
         let body = DeviceRequest(device_id: device, platform: platform.id, items: items, ops: pending.map { $0.1.wire })
         let token = UserDefaults.standard.string(forKey: "pcToken") ?? ""
         let response = try await DeviceSync.push(body, address: address, token: token)

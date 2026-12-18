@@ -36,7 +36,7 @@ data class DeviceOp(
 data class DeviceSyncRequest(
     @SerialName("device_id") val deviceId: String,
     val platform: String,
-    val claim: Boolean = true,
+    val claim: Boolean = false,
     val items: List<StudyTask>,
     val ops: List<DeviceOp>,
     @SerialName("client_time") val clientTime: String,
@@ -52,6 +52,7 @@ data class DeviceSyncResponse(
     val items: List<StudyTask> = emptyList(),
     val ignored: List<String> = emptyList(),
     val deleted: List<String> = emptyList(),
+    @SerialName("status_overrides") val statusOverrides: List<String> = emptyList(),
     @SerialName("owns_platform") val ownsPlatform: Boolean = false,
 )
 
@@ -151,7 +152,6 @@ class DeviceSyncClient(
         return DeviceSyncRequest(
             deviceId = deviceId,
             platform = platform,
-            claim = true,
             items = sending,
             ops = ops.filter { it.taskId !in stayHome && it.op != AgentFileBridge.AGENT_QUEUE }.map { DeviceOp(op = it.op, id = it.taskId, status = it.status) },
             clientTime = DeviceSyncClock.offset(millis),
